@@ -2,15 +2,15 @@
 
 The real-time video streaming runtime for AI, in Python. Push frames from OpenCV, Pillow, PyAV or FFmpeg, and get typed events, debounced states and a queryable timeline back from Span-03, Respan's real-time video understanding model.
 
-> **Status:** alpha pre-release (`0.1.0a5`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0a6`). The API is stabilizing.
 
 ## Install
 
 ```bash
-pip install openwatch==0.1.0a5       # Python 3.11+
+pip install openwatch==0.1.0a6       # Python 3.11+
 ```
 
-For RTSP cameras and video files, add the optional capture runtime: `pip install "openwatch[media]==0.1.0a5"`.
+For RTSP cameras and video files, add the optional capture runtime: `pip install "openwatch[media]==0.1.0a6"`.
 
 ## Quickstart
 

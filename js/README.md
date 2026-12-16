@@ -2,15 +2,15 @@
 
 The real-time video streaming runtime for AI, in TypeScript for Node, edge runtimes and the browser. Push frames from WebRTC, LiveKit, `<video>` or `<canvas>`, and get typed events, debounced states and a queryable timeline back from Span-03, Respan's real-time video understanding model.
 
-> **Status:** alpha pre-release (`0.1.0-alpha.5`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0-alpha.6`). The API is stabilizing.
 
 ## Install
 
 ```bash
-npm install openwatch@0.1.0-alpha.5
+npm install openwatch@0.1.0-alpha.6
 ```
 
-ESM only, with no runtime dependencies. Runs in Node 22.4+, edge runtimes and browsers. For RTSP cameras and video files in Node, also install `openwatch-media@0.1.0-alpha.5`.
+ESM only, with no runtime dependencies. Runs in Node 22.4+, edge runtimes and browsers. For RTSP cameras and video files in Node, also install `openwatch-media@0.1.0-alpha.6`.
 
 ## Quickstart
 

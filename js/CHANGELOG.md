@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0-alpha.6]
+
+- Install only the GStreamer runtime for the host OS and Node.js architecture with `npm install openwatch openwatch-media`. The SDK also supports the earlier combined media package.
+
 ## [0.1.0-alpha.5]
 
 - Ship the optional `openwatch-media` runtime and SDK through the same tagged release. The workflow checks a clean installation and local VP9 capture before publishing.

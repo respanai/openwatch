@@ -4,18 +4,19 @@ OpenWatch publishes six pure-native SDKs under a single coordinated version (`vX
 
 | SDK | Registry | Package / Coordinate | Version Format |
 |---|---|---|---|
-| **Python** | PyPI | `openwatch` | `0.1.0a5` (PEP 440) |
-| **TypeScript** | npm | `openwatch` | `0.1.0-alpha.5` |
-| **Rust** | crates.io | `openwatch` | `0.1.0-alpha.5` |
-| **Java 17+** | Maven Central & GitHub Packages | `dev.openwatch:openwatch` | `0.1.0-alpha.5` |
-| **Go** | Go Module Proxy (`pkg.go.dev`) | `github.com/respanai/openwatch/go` | tag `go/v0.1.0-alpha.5` |
-| **C++17** | GitHub Tag / CMake `FetchContent` | `respanai/openwatch` (`cpp/`) | tag `v0.1.0-alpha.5` |
+| **Python** | PyPI | `openwatch` | `0.1.0a6` (PEP 440) |
+| **TypeScript** | npm | `openwatch` | `0.1.0-alpha.6` |
+| **Rust** | crates.io | `openwatch` | `0.1.0-alpha.6` |
+| **Java 17+** | Maven Central & GitHub Packages | `dev.openwatch:openwatch` | `0.1.0-alpha.6` |
+| **Go** | Go Module Proxy (`pkg.go.dev`) | `github.com/respanai/openwatch/go` | tag `go/v0.1.0-alpha.6` |
+| **C++17** | GitHub Tag / CMake `FetchContent` | `respanai/openwatch` (`cpp/`) | tag `v0.1.0-alpha.6` |
 
 ## One-Time Registry Setup
 
 1. **PyPI (`openwatch` and `openwatch-media`)**
    - Configure PyPI Trusted Publishing for `respanai/openwatch`, workflow `release.yml`. Use `pypi` for `openwatch-media` and `pypi-sdk` for `openwatch`. These jobs must use distinct environments to keep their publishing credentials separate.
-2. **npm (`openwatch` and `openwatch-media`)**
+2. **npm (eight packages)**
+   - Register `openwatch`, `openwatch-media` and the six `openwatch-media-<os>-<cpu>` packages. Use `darwin`, `linux` and `win32` for the OS and `arm64` and `x64` for the CPU.
    - Configure trusted publishing for each npm package with repository `respanai/openwatch`, workflow `release.yml`, environment `npm` and publish permission. The default npm tag is `latest`, including during the initial alpha series.
 3. **crates.io (`openwatch`)**
    - Generate a publish API token on crates.io and add `CARGO_REGISTRY_TOKEN` to GitHub Actions Secrets.
@@ -34,28 +35,28 @@ OpenWatch publishes six pure-native SDKs under a single coordinated version (`vX
 ## Cutting a Release
 
 1. Verify that the SDK versions match:
-   - `python/src/openwatch/_version.py` and the media extra in `python/pyproject.toml` (`0.1.0a5`)
-   - `js/package.json` & `js/src/version.ts` (`0.1.0-alpha.5`)
-   - `rust/Cargo.toml` (`0.1.0-alpha.5`)
-   - `java/pom.xml` (`0.1.0-alpha.5`)
-   - `cpp/CMakeLists.txt` (numeric `0.1.0`, full SDK version `0.1.0-alpha.5`)
+   - `python/src/openwatch/_version.py` and the media extra in `python/pyproject.toml` (`0.1.0a6`)
+   - `js/package.json`, `js/package-lock.json` and `js/src/version.ts` (`0.1.0-alpha.6`)
+   - `rust/Cargo.toml` and `rust/Cargo.lock` (`0.1.0-alpha.6`)
+   - `java/pom.xml` (`0.1.0-alpha.6`)
+   - `cpp/CMakeLists.txt` (numeric `0.1.0`, full SDK version `0.1.0-alpha.6`)
 2. (Optional) Trigger **Actions → Release SDKs → Run workflow (`dry_run: true`)** to verify all builds without publishing.
 3. Push the root version tag. The workflow creates the matching Go module tag on the same commit.
 
 ```bash
-git tag v0.1.0-alpha.5
-git push origin v0.1.0-alpha.5
+git tag v0.1.0-alpha.6
+git push origin v0.1.0-alpha.6
 ```
 
 GitHub Actions (`.github/workflows/release.yml`) will verify version parity, build every package, publish to all configured registries, and create the GitHub Release.
 
 
-The worker matrix builds Windows, macOS and Linux archives and Python wheels for x64 and ARM64. The npm media package includes all six workers. SDK packages are tested with the local media packages before publishing. The release includes the ZIP files, Debian and Cerbero sources, and SHA-256 checksums. If updating GStreamer, update the source URL and checksums together.
+The worker matrix builds Windows, macOS and Linux archives and Python wheels for x64 and ARM64. The workflow tests `npm install openwatch openwatch-media` against a local registry for all six targets. It verifies that only one runtime tarball downloads and runs a capture test on the runner. It publishes the six platform packages and the SDK, checks their registry integrity, then publishes the loader with exact-version optional dependencies. Use the original run ID to resume an interrupted publication with identical tarballs. The release includes the ZIP files, Debian and Cerbero sources, and SHA-256 checksums. If updating GStreamer, update the source URL and checksums together.
 
 To retry a single registry, select the existing version tag in **Release SDKs**, disable the dry run, and choose the corresponding target. Check the individual publish steps for skipped registries. For example, after configuring npm credentials, run
 
 ```bash
-gh workflow run release.yml --ref v0.1.0-alpha.5 -f dry_run=false -f target=npm
+gh workflow run release.yml --ref v0.1.0-alpha.6 -f dry_run=false -f target=npm
 ```
 
 For a failed npm or Python SDK upload, select `main`, set `dry_run` to false,
