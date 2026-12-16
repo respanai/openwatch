@@ -1,0 +1,122 @@
+name: Multi-Language SDKs (Go / Java / Rust / C++)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "go/**"
+      - "java/**"
+      - "rust/**"
+      - "cpp/**"
+      - "spec/**"
+      - ".github/workflows/native.yml"
+  pull_request:
+    paths:
+      - "go/**"
+      - "java/**"
+      - "rust/**"
+      - "cpp/**"
+      - "spec/**"
+      - ".github/workflows/native.yml"
+
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache-dependency-path: go/go.sum
+      - name: Vet and test pure Go SDK (CGO_ENABLED=0 + race + shared mock)
+        working-directory: go
+        run: |
+          CGO_ENABLED=0 go build ./...
+          CGO_ENABLED=0 go vet ./...
+          go test -v -race ./...
+
+  java:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Compile (--release 17) and run JUnit 5 + shared mock tests
+        working-directory: java
+        run: mvn --batch-mode test
+
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Install FFmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install FFmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+      - name: Format, clippy, and test pure Rust SDK (+ shared mock)
+        working-directory: rust
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+  cpp:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install build deps (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cmake libssl-dev
+      - name: Install build deps (macOS)
+        if: runner.os == 'macOS'
+        run: brew install cmake openssl@3
+      - name: Build and test pure C++17 SDK (Release + install check)
+        run: |
+          cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release -DOPENWATCH_BUILD_TESTS=ON
+          cmake --build cpp/build -j
+          ctest --test-dir cpp/build --output-on-failure
+          cmake --install cpp/build --prefix cpp/install-prefix
+      - name: Build and test pure C++17 SDK (Debug + ASan/UBSan on Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S cpp -B cpp/build-asan -DCMAKE_BUILD_TYPE=Debug -DOPENWATCH_BUILD_TESTS=ON \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build cpp/build-asan -j
+          ctest --test-dir cpp/build-asan --output-on-failure

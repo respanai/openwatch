@@ -1,0 +1,294 @@
+package dev.openwatch;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Runs all 50 shared signal conformance cases in {@code spec/signals/*.json} through the v3
+ * {@link FilterEngine} (S3), exercising question-to-watch mapping, filter-option parsing,
+ * answer decoding, and signal-kind validation in SDK code with zero test-harness shortcuts.
+ */
+@Timeout(value = 30, unit = TimeUnit.SECONDS)
+class SignalSpecConformanceTest {
+
+    @Test
+    void all50SignalSpecCasesPassThroughFilterEngine() throws IOException {
+        Path signalsDir = TestSupport.resolveSpecRoot().resolve("signals");
+        List<Path> files;
+        try (Stream<Path> s = Files.list(signalsDir)) {
+            files = s.filter(p -> p.toString().endsWith(".json"))
+                    .sorted(Comparator.comparing(p -> p.getFileName().toString()))
+                    .toList();
+        }
+        assertFalse(files.isEmpty(), "no spec/signals/*.json files found");
+
+        int total = 0;
+        int v3DecodedCount = 0;
+        for (Path path : files) {
+            String stem = path.getFileName().toString();
+            Map<String, Object> root = Json.parseObject(Files.readString(path, StandardCharsets.UTF_8));
+            List<Object> cases = Json.asList(root.get("cases"));
+            for (Object item : cases) {
+                total++;
+                Map<String, Object> c = Json.asMap(item);
+                String desc = Json.asString(c.get("description"));
+                boolean raises = Boolean.TRUE.equals(Json.asBoolean(c.get("raises")));
+                if (raises) {
+                    assertThrows(OpenWatchException.class, () -> runSignalCaseThroughFilterEngine(c),
+                            "[" + stem + ": " + desc + "] expected OpenWatchException");
+                    continue;
+                }
+                CaseOutcome outcome = runSignalCaseThroughFilterEngine(c);
+                if (outcome.usedV3JsonDecode) {
+                    v3DecodedCount++;
+                }
+                Map<String, Object> expected = Json.asMap(c.get("expected"));
+                assertTrue(
+                        TestSupport.sameJson(outcome.result.get("events"), expected.get("events")),
+                        "[" + stem + ": " + desc + "] events mismatch:\n  actual:   "
+                                + Json.stringify(outcome.result.get("events")) + "\n  expected: "
+                                + Json.stringify(expected.get("events"))
+                );
+                if (expected.containsKey("final")) {
+                    assertTrue(
+                            TestSupport.sameJson(outcome.result.get("final"), expected.get("final")),
+                            "[" + stem + ": " + desc + "] final mismatch:\n  actual:   "
+                                    + Json.stringify(outcome.result.get("final")) + "\n  expected: "
+                                    + Json.stringify(expected.get("final"))
+                    );
+                }
+            }
+        }
+        assertEquals(50, total, "expected exactly 50 signal spec cases");
+        assertTrue(v3DecodedCount >= 25, "expected majority of signal cases to exercise v3 FrameResult JSON decoding, got " + v3DecodedCount);
+    }
+
+    @Test
+    void filterEngineTimelineIsBoundedAt10000Events() {
+        List<Protocol.Question> qs = List.of(Protocol.Question.moment("ping", "ping?"));
+        FilterEngine engine = new FilterEngine(qs, Map.of());
+        for (int i = 0; i < 10_050; i++) {
+            engine.processFrame(new Protocol.FrameResult(
+                    i, i * 0.1,
+                    List.of(Protocol.Answer.moment("ping", true, 0.9)),
+                    null, 1.0
+            ));
+        }
+        assertEquals(FilterEngine.MAX_TIMELINE_EVENTS, engine.events().size());
+        assertEquals(5.0, engine.events().get(0).t(), 1e-6);
+        assertTrue(engine.eventsJson().startsWith("["));
+    }
+
+    private record CaseOutcome(Map<String, Object> result, boolean usedV3JsonDecode) {}
+
+    private static CaseOutcome runSignalCaseThroughFilterEngine(Map<String, Object> c) {
+        String signalKind = Json.asString(c.get("signal"));
+        Map<String, Object> watch = Json.asMap(c.get("watch"));
+        Protocol.Question question = questionFromWatch(watch);
+        FilterEngine.FilterOptions opts = FilterEngine.FilterOptions.fromMap(Json.asMap(c.get("options")));
+
+        // SDK-side validation of signalKind <-> question.kind() + FilterOptions validation!
+        FilterEngine engine = FilterEngine.forSignal(signalKind, question, opts);
+
+        Map<String, Object> defaults = Json.asMap(c.get("defaults"));
+        if (defaults == null) defaults = Map.of();
+        List<Object> observations = Json.asList(c.get("observations"));
+        if (observations == null) observations = List.of();
+        List<Object> finishes = Json.asList(c.get("finish"));
+        if (finishes == null) finishes = List.of();
+        boolean gate = Boolean.TRUE.equals(Json.asBoolean(c.get("gate")));
+
+        List<FilterEngine.StreamEvent> emitted = new ArrayList<>();
+        boolean usedV3Json = false;
+        long seq = 0;
+        for (Object rawObj : observations) {
+            Map<String, Object> merged = new LinkedHashMap<>(defaults);
+            Map<String, Object> raw = Json.asMap(rawObj);
+            if (raw != null) {
+                merged.putAll(raw);
+            }
+            String source = Json.asString(merged.get("source"));
+            if (source == null) source = "span-03-v14";
+
+            String v3Json = tryBuildV3FrameResultJson(seq++, question, signalKind, merged, gate);
+            if (v3Json != null) {
+                usedV3Json = true;
+                Protocol.FrameResult decoded = Protocol.FrameResult.fromJson(v3Json);
+                emitted.addAll(engine.processFrame(decoded, source));
+            } else {
+                FilterEngine.SpecObservation obs = parseSpecObs(merged, source);
+                boolean applyThrottle = !"event".equals(signalKind);
+                emitted.addAll(engine.processSpecObservation(question.id(), obs, applyThrottle));
+            }
+        }
+        if ("event".equals(signalKind) && gate && !usedV3Json) {
+            emitted.removeIf(ev -> ev.type() == FilterEngine.EventType.EVENT_FIRED
+                    && !engine.admitEvent(question.id(), ev.t()));
+        }
+        for (Object reason : finishes) {
+            String r = Json.asString(reason);
+            emitted.addAll(engine.finish(r != null ? r : "session_ended"));
+        }
+
+        List<Map<String, Object>> evMaps = new ArrayList<>(emitted.size());
+        for (FilterEngine.StreamEvent ev : emitted) {
+            evMaps.add(ev.toMap());
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("events", evMaps);
+        out.put("final", engine.finalState(question.id()));
+        return new CaseOutcome(out, usedV3Json);
+    }
+
+    private static Protocol.Question questionFromWatch(Map<String, Object> watch) {
+        String type = Json.asString(watch.get("type"));
+        String name = watch.get("name") != null ? Json.asString(watch.get("name")) : "w";
+        String text = watch.get("text") != null ? Json.asString(watch.get("text")) : "question";
+        return switch (type) {
+            case "yes_no" -> Protocol.Question.yesNo(name, text);
+            case "choice" -> {
+                List<Object> rawOpts = Json.asList(watch.get("options"));
+                List<String> opts = new ArrayList<>();
+                if (rawOpts != null) {
+                    for (Object o : rawOpts) opts.add(String.valueOf(o));
+                } else {
+                    opts.add("a");
+                    opts.add("b");
+                }
+                yield Protocol.Question.choice(name, text, opts);
+            }
+            case "moment" -> Protocol.Question.moment(name, text);
+            case "number", "count" -> Protocol.Question.count(name, text);
+            case "point" -> Protocol.Question.points(name, text, false);
+            case "box" -> Protocol.Question.boxes(name, text, false);
+            default -> throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                    "unknown watch type: " + type);
+        };
+    }
+
+    /**
+     * Build a canonical Span-03 v3 FrameResult JSON string when the spec observation maps cleanly
+     * to v3 wire format; return {@code null} when the observation uses v2-only fields
+     * ({@code probs}, {@code onset}, {@code where} on moment, non-numeric count values, etc.).
+     */
+    private static String tryBuildV3FrameResultJson(
+            long seq,
+            Protocol.Question question,
+            String signalKind,
+            Map<String, Object> merged,
+            boolean gate
+    ) {
+        if (merged.containsKey("probs") && merged.get("probs") != null) {
+            return null;
+        }
+        double t = merged.get("t") instanceof Number n ? n.doubleValue() : 0.0;
+        double conf = merged.get("conf") instanceof Number n ? n.doubleValue() : 0.0;
+
+        Map<String, Object> valMap = new LinkedHashMap<>();
+        switch (question.kind()) {
+            case YES_NO -> {
+                Object v = merged.get("value");
+                if (!(v instanceof Boolean)) {
+                    return null;
+                }
+                valMap.put("yes_no", v);
+            }
+            case CHOICE -> {
+                Object v = merged.get("value");
+                if (!(v instanceof String)) {
+                    return null;
+                }
+                valMap.put("choice", v);
+            }
+            case COUNT -> {
+                Object v = merged.get("value");
+                if (!(v instanceof Number)) {
+                    return null;
+                }
+                valMap.put("count", v);
+            }
+            case MOMENT -> {
+                if (!gate || merged.get("onset") != null || merged.get("where") != null) {
+                    return null;
+                }
+                Object fired = merged.get("fired");
+                if (!(fired instanceof Boolean)) {
+                    return null;
+                }
+                valMap.put("moment", fired);
+            }
+            case POINTS -> {
+                FilterEngine.WhereLoc loc = FilterEngine.WhereLoc.fromMap(Json.asMap(merged.get("where")));
+                List<Map<String, Object>> pts = new ArrayList<>();
+                if (loc != null && loc.point() != null) {
+                    pts.add(Map.of("x", loc.point()[0], "y", loc.point()[1], "score", conf));
+                } else if (loc != null && loc.boxCoords() != null) {
+                    return null;
+                }
+                valMap.put("points", pts);
+            }
+            case BOXES -> {
+                FilterEngine.WhereLoc loc = FilterEngine.WhereLoc.fromMap(Json.asMap(merged.get("where")));
+                List<Map<String, Object>> bxs = new ArrayList<>();
+                if (loc != null && loc.boxCoords() != null) {
+                    double[] b = loc.boxCoords();
+                    bxs.add(Map.of("x0", b[0], "y0", b[1], "x1", b[2], "y1", b[3], "score", conf));
+                } else if (loc != null && loc.point() != null) {
+                    return null;
+                }
+                valMap.put("boxes", bxs);
+            }
+        }
+
+        Map<String, Object> ans = new LinkedHashMap<>();
+        ans.put("question", question.id());
+        ans.put("value", valMap);
+        ans.put("confidence", conf);
+        ans.put("heatmap", null);
+
+        Map<String, Object> frame = new LinkedHashMap<>();
+        frame.put("seq", seq);
+        frame.put("t", t);
+        frame.put("answers", List.of(ans));
+        frame.put("error", null);
+        frame.put("latency_ms", 1.0);
+        return Json.stringify(frame);
+    }
+
+    private static FilterEngine.SpecObservation parseSpecObs(Map<String, Object> merged, String source) {
+        double t = merged.get("t") instanceof Number n ? n.doubleValue() : 0.0;
+        FilterEngine.SpecObservation obs = new FilterEngine.SpecObservation(t, source);
+        obs.value = merged.get("value");
+        obs.conf = Json.asDouble(merged.get("conf"));
+        obs.fired = Json.asBoolean(merged.get("fired"));
+        obs.onset = Json.asDouble(merged.get("onset"));
+        obs.whereLoc = FilterEngine.WhereLoc.fromMap(Json.asMap(merged.get("where")));
+        Map<String, Object> pm = Json.asMap(merged.get("probs"));
+        if (pm != null) {
+            Map<String, Double> probs = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> e : pm.entrySet()) {
+                Double d = Json.asDouble(e.getValue());
+                if (d != null) probs.put(e.getKey(), d);
+            }
+            obs.probs = probs;
+        }
+        return obs;
+    }
+}

@@ -1,0 +1,1645 @@
+#include "openwatch.hpp"
+
+#include <ixwebsocket/IXHttpClient.h>
+#include <ixwebsocket/IXHttpServer.h>
+#include <ixwebsocket/IXNetSystem.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <csignal>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+#ifndef OPENWATCH_SPEC_DIR
+#define OPENWATCH_SPEC_DIR "../spec"
+#endif
+
+// Always-active check macro (never compiles out under -DNDEBUG Release builds).
+#define OW_CHECK(cond)                                                                             \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::cerr << "CHECK FAILED at " << __FILE__ << ":" << __LINE__ << ": " #cond "\n";     \
+            std::abort();                                                                          \
+        }                                                                                          \
+    } while (0)
+
+#define OW_CHECK_MSG(cond, msg)                                                                    \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::cerr << "CHECK FAILED at " << __FILE__ << ":" << __LINE__ << ": " #cond           \
+                      << " | " << (msg) << "\n";                                                   \
+            std::abort();                                                                          \
+        }                                                                                          \
+    } while (0)
+
+namespace {
+
+using json = nlohmann::json;
+namespace fs = std::filesystem;
+
+constexpr double SPEC_TOLERANCE = 1e-6;
+
+std::string read_file_text(const std::string& path) {
+    std::ifstream ifs(path);
+    OW_CHECK_MSG(ifs.is_open(), "failed to open file: " + path);
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    return oss.str();
+}
+
+json read_json_file(const std::string& path) {
+    return json::parse(read_file_text(path));
+}
+
+std::vector<fs::path> discover_json_files(const std::string& dir) {
+    std::vector<fs::path> files;
+    for (const auto& entry : fs::directory_iterator(dir)) {
+        if (entry.is_regular_file() && entry.path().extension() == ".json") {
+            files.push_back(entry.path());
+        }
+    }
+    std::sort(files.begin(), files.end());
+    OW_CHECK_MSG(!files.empty(), "no .json files discovered in " + dir);
+    return files;
+}
+
+std::vector<uint8_t> hex_to_bytes(const std::string& hex) {
+    OW_CHECK(hex.size() % 2 == 0);
+    std::vector<uint8_t> out;
+    out.reserve(hex.size() / 2);
+    for (size_t i = 0; i < hex.size(); i += 2) {
+        unsigned int val = std::stoul(hex.substr(i, 2), nullptr, 16);
+        out.push_back(static_cast<uint8_t>(val));
+    }
+    return out;
+}
+
+bool same_json(const json& actual, const json& expected) {
+    if (actual.is_number() && expected.is_number()) {
+        return std::abs(actual.get<double>() - expected.get<double>()) <= SPEC_TOLERANCE;
+    }
+    if (actual.type() != expected.type()) {
+        return false;
+    }
+    if (actual.is_array()) {
+        if (actual.size() != expected.size()) {
+            return false;
+        }
+        for (size_t i = 0; i < actual.size(); ++i) {
+            if (!same_json(actual[i], expected[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (actual.is_object()) {
+        if (actual.size() != expected.size()) {
+            return false;
+        }
+        for (auto it = expected.begin(); it != expected.end(); ++it) {
+            if (!actual.contains(it.key()) || !same_json(actual.at(it.key()), it.value())) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return actual == expected;
+}
+
+// ============================================================================
+// 1. Auto-Discovered Protocol Conformance Tests (ALL spec/protocol/*.json)
+// ============================================================================
+
+void run_protocol_vp9_spec(const fs::path& path) {
+    json spec = read_json_file(path.string());
+
+    size_t parse_count = 0;
+    for (const auto& c : spec.at("parse_cases")) {
+        ++parse_count;
+        std::string desc = c.value("description", "");
+        auto bytes = hex_to_bytes(c.at("hex").get<std::string>());
+        bool expect_ok = c.at("ok").get<bool>();
+
+        if (expect_ok) {
+            auto info = openwatch::parse_vp9_header(bytes);
+            OW_CHECK_MSG(info.profile == c.at("profile").get<uint8_t>(), desc);
+            OW_CHECK_MSG(info.is_keyframe == c.at("is_keyframe").get<bool>(), desc);
+            OW_CHECK_MSG(info.show_frame == c.at("show_frame").get<bool>(), desc);
+            OW_CHECK_MSG(openwatch::is_vp9_keyframe(bytes) == info.is_keyframe, desc);
+            if (c.at("width").is_null()) {
+                OW_CHECK_MSG(!info.width.has_value(), desc);
+            } else {
+                OW_CHECK_MSG(info.width.has_value() && *info.width == c.at("width").get<uint16_t>(), desc);
+            }
+            if (c.at("height").is_null()) {
+                OW_CHECK_MSG(!info.height.has_value(), desc);
+            } else {
+                OW_CHECK_MSG(info.height.has_value() && *info.height == c.at("height").get<uint16_t>(), desc);
+            }
+        } else {
+            bool threw = false;
+            try {
+                (void)openwatch::parse_vp9_header(bytes);
+            } catch (const openwatch::OpenWatchError&) {
+                threw = true;
+            }
+            OW_CHECK_MSG(threw, "expected parse_vp9_header to reject: " + desc);
+        }
+    }
+
+    size_t framing_count = 0;
+    for (const auto& c : spec.at("framing_cases")) {
+        ++framing_count;
+        std::string desc = c.value("description", "");
+        uint64_t seq = c.at("seq").get<uint64_t>();
+        auto vp9 = hex_to_bytes(c.at("vp9_hex").get<std::string>());
+        auto expected_wire = hex_to_bytes(c.at("wire_hex").get<std::string>());
+
+        auto encoded = openwatch::encode_v3_frame(seq, vp9);
+        OW_CHECK_MSG(encoded == expected_wire, desc);
+
+        auto [dec_seq, dec_vp9] = openwatch::decode_v3_frame(expected_wire);
+        OW_CHECK_MSG(dec_seq == seq, desc);
+        OW_CHECK_MSG(dec_vp9 == vp9, desc);
+    }
+
+    size_t invalid_wire_count = 0;
+    for (const auto& c : spec.at("invalid_wire_cases")) {
+        ++invalid_wire_count;
+        std::string desc = c.value("description", "");
+        auto wire = hex_to_bytes(c.at("wire_hex").get<std::string>());
+        bool threw = false;
+        try {
+            (void)openwatch::decode_v3_frame(wire);
+        } catch (const openwatch::OpenWatchError&) {
+            threw = true;
+        }
+        OW_CHECK_MSG(threw, "expected decode_v3_frame to reject: " + desc);
+    }
+
+    auto kf = openwatch::synthetic_vp9_keyframe(1280, 720, {0xAA, 0xBB});
+    auto kf_info = openwatch::parse_vp9_header(kf);
+    OW_CHECK(kf_info.is_keyframe && kf_info.profile == 0 && kf_info.show_frame);
+    OW_CHECK(kf_info.width == 1280 && kf_info.height == 720);
+    auto delta = openwatch::synthetic_vp9_delta({0xDE, 0xAD});
+    auto delta_info = openwatch::parse_vp9_header(delta);
+    OW_CHECK(!delta_info.is_keyframe && delta_info.profile == 0 && delta_info.show_frame);
+
+    std::cout << "[PASS] spec/protocol/vp9.json (" << parse_count << " parse, "
+              << framing_count << " framing, " << invalid_wire_count << " invalid wire)\n";
+}
+
+void run_protocol_replay_buffer_spec(const fs::path& path) {
+    json spec = read_json_file(path.string());
+    auto kf = openwatch::synthetic_vp9_keyframe(640, 480, {1, 2});
+    auto delta = openwatch::synthetic_vp9_delta({3, 4});
+
+    size_t case_count = 0;
+    for (const auto& c : spec.at("cases")) {
+        ++case_count;
+        std::string desc = c.value("description", "");
+        size_t max_bytes = c.at("max_bytes").get<size_t>();
+        size_t max_frames = c.at("max_frames").get<size_t>();
+        openwatch::ReplayBuffer buf(max_bytes, max_frames);
+
+        for (const auto& step : c.at("steps")) {
+            std::string op = step.at("op").get<std::string>();
+            if (op == "push_keyframe" || op == "push_delta") {
+                const auto& payload = (op == "push_keyframe") ? kf : delta;
+                bool expect_err = step.value("expect_error", false);
+                if (expect_err) {
+                    bool threw = false;
+                    try {
+                        (void)buf.push(payload);
+                    } catch (const openwatch::OpenWatchError&) {
+                        threw = true;
+                    }
+                    OW_CHECK_MSG(threw, desc);
+                } else {
+                    uint64_t seq = buf.push(payload);
+                    OW_CHECK_MSG(seq == step.at("expect_seq").get<uint64_t>(), desc);
+                }
+            } else if (op == "apply_server_ack") {
+                buf.apply_server_ack(step.at("seq").get<uint64_t>());
+                auto expected = step.at("expect_seqs").get<std::vector<uint64_t>>();
+                OW_CHECK_MSG(buf.buffered_seqs() == expected, desc);
+            } else if (op == "frames_from") {
+                auto frames = buf.frames_from(step.at("seq").get<uint64_t>());
+                std::vector<uint64_t> actual;
+                for (const auto& f : frames) {
+                    actual.push_back(f.seq);
+                }
+                auto expected = step.at("expect_seqs").get<std::vector<uint64_t>>();
+                OW_CHECK_MSG(actual == expected, desc);
+            } else if (op == "record_result") {
+                buf.record_result_received(step.at("seq").get<uint64_t>());
+                OW_CHECK_MSG(buf.client_ack() == step.at("expect_client_ack").get<uint64_t>(), desc);
+            } else {
+                OW_CHECK_MSG(false, "unknown replay_buffer step op: " + op);
+            }
+        }
+    }
+
+    // P7 + N1 + N15: ReplayBuffer invariants across caught-up acks and oversized GOPs.
+    {
+        // N1: Caught-up server ack emptying the buffer mid-GOP must NOT drop subsequent deltas.
+        openwatch::ReplayBuffer buf(1048576, 100);
+        OW_CHECK(buf.push(kf) == 0);
+        OW_CHECK(buf.push(delta) == 1);
+        OW_CHECK(buf.push(delta) == 2);
+        buf.apply_server_ack(3);
+        OW_CHECK(buf.empty());
+        OW_CHECK(buf.push(delta) == 3);
+        OW_CHECK(buf.push(delta) == 4);
+        OW_CHECK((buf.buffered_seqs() == std::vector<uint64_t>{3, 4}));
+        auto replayed = buf.frames_from(3);
+        OW_CHECK(replayed.size() == 2 && replayed[0].seq == 3 && replayed[1].seq == 4);
+    }
+    {
+        // P7 / N1: A single GOP exceeding max_frames evicts the GOP and skips deltas until next keyframe.
+        openwatch::ReplayBuffer buf(1048576, 3);
+        OW_CHECK(buf.push(kf) == 0);
+        OW_CHECK(buf.push(delta) == 1);
+        OW_CHECK(buf.push(delta) == 2);
+        OW_CHECK(buf.push(delta) == 3); // Exceeds max_frames=3 with no second keyframe
+        OW_CHECK(buf.empty());
+        auto frames = buf.frames_from(0);
+        OW_CHECK_MSG(frames.empty() || frames.front().is_keyframe, "P7 violated: delta at head after eviction");
+        // Subsequent delta while awaiting keyframe after eviction must be skipped.
+        OW_CHECK(buf.push(delta) == 4);
+        OW_CHECK(buf.empty());
+        frames = buf.frames_from(0);
+        OW_CHECK_MSG(frames.empty() || frames.front().is_keyframe, "P7 violated: delta pushed while awaiting keyframe");
+        // Next keyframe recovers cleanly and subsequent deltas buffer again.
+        OW_CHECK(buf.push(kf) == 5);
+        OW_CHECK(buf.push(delta) == 6);
+        frames = buf.frames_from(5);
+        OW_CHECK(frames.size() == 2 && frames[0].seq == 5 && frames[0].is_keyframe && frames[1].seq == 6);
+    }
+    {
+        // N15: A single oversized keyframe exceeding max_bytes must be evicted, not retained.
+        openwatch::ReplayBuffer buf(64 * 1024, 100);
+        std::vector<uint8_t> huge_payload(70 * 1024, 0xAB);
+        auto huge_kf = openwatch::synthetic_vp9_keyframe(1920, 1080, huge_payload);
+        OW_CHECK(huge_kf.size() > 64 * 1024);
+        OW_CHECK(buf.push(huge_kf) == 0);
+        OW_CHECK_MSG(buf.empty() && buf.total_bytes() == 0, "N15 violated: oversized lone keyframe not evicted");
+        // Deltas after oversized keyframe eviction are skipped until next normal keyframe.
+        OW_CHECK(buf.push(delta) == 1);
+        OW_CHECK(buf.empty());
+        OW_CHECK(buf.push(kf) == 2);
+        OW_CHECK((buf.buffered_seqs() == std::vector<uint64_t>{2}));
+    }
+
+    std::cout << "[PASS] spec/protocol/replay_buffer.json (" << case_count << " cases + P7/N1/N15 GOP invariants)\n";
+}
+
+void run_protocol_close_codes_spec(const fs::path& path) {
+    json spec = read_json_file(path.string());
+    size_t count = 0;
+    for (const auto& c : spec.at("cases")) {
+        ++count;
+        int code = c.at("code").get<int>();
+        std::string expected_action = c.at("action").get<std::string>();
+        bool expected_retryable = c.at("retryable").get<bool>();
+
+        auto action = openwatch::classify_close_code(code);
+        OW_CHECK_MSG(
+            openwatch::close_action_to_string(action) == expected_action,
+            "close code " + std::to_string(code)
+        );
+        OW_CHECK_MSG(
+            openwatch::is_retryable_close_code(code) == expected_retryable,
+            "retryable mismatch for code " + std::to_string(code)
+        );
+    }
+
+    std::cout << "[PASS] spec/protocol/close_codes.json (" << count << " cases)\n";
+}
+
+void run_protocol_http_errors_spec(const fs::path& path) {
+    json spec = read_json_file(path.string());
+    size_t count = 0;
+    for (const auto& c : spec.at("cases")) {
+        ++count;
+        int status = c.at("status").get<int>();
+        std::string body_code = c.at("body_code").get<std::string>();
+        std::string expected_type = c.at("error_type").get<std::string>();
+        bool expected_retryable = c.at("retryable").get<bool>();
+
+        std::string body = json{{"error", body_code}, {"message", "spec test"}}.dump();
+        auto err = openwatch::error_from_http(status, body);
+        OW_CHECK_MSG(
+            err.error_type() == expected_type,
+            "HTTP " + std::to_string(status) + " (" + body_code + "): got " + err.error_type()
+                + ", expected " + expected_type
+        );
+        OW_CHECK_MSG(
+            err.retryable() == expected_retryable,
+            "HTTP " + std::to_string(status) + " retryable mismatch"
+        );
+        OW_CHECK_MSG(
+            openwatch::is_retryable_http_status(status) == expected_retryable,
+            "is_retryable_http_status(" + std::to_string(status) + ") mismatch"
+        );
+    }
+
+    std::cout << "[PASS] spec/protocol/http_errors.json (" << count << " cases)\n";
+}
+
+void run_protocol_questions_spec(const fs::path& path) {
+    json spec = read_json_file(path.string());
+    size_t valid_count = 0;
+    for (const auto& c : spec.at("valid_cases")) {
+        ++valid_count;
+        std::string desc = c.value("description", "");
+        json cfg{
+            {"model", "span-03"},
+            {"fps", 5},
+            {"res", 640},
+            {"questions", json::array({c.at("question")})},
+        };
+        openwatch::OpenWatchClient::validate_config(cfg);
+        openwatch::FilterEngine eng(cfg.at("questions"));
+        (void)eng;
+    }
+
+    size_t invalid_count = 0;
+    for (const auto& c : spec.at("invalid_cases")) {
+        ++invalid_count;
+        std::string desc = c.value("description", "");
+        json cfg{
+            {"model", "span-03"},
+            {"fps", 5},
+            {"res", 640},
+            {"questions", json::array({c.at("question")})},
+        };
+        bool threw = false;
+        try {
+            openwatch::OpenWatchClient::validate_config(cfg);
+        } catch (const openwatch::OpenWatchError& e) {
+            OW_CHECK_MSG(e.code() == openwatch::ErrorCode::InvalidConfig, desc);
+            threw = true;
+        }
+        OW_CHECK_MSG(threw, "expected validate_config to reject: " + desc);
+    }
+
+    std::cout << "[PASS] spec/protocol/questions.json (" << valid_count << " valid, "
+              << invalid_count << " invalid)\n";
+}
+
+void run_protocol_state_machine_spec(const fs::path& path) {
+    json spec = read_json_file(path.string());
+
+    // Verify all canonical states exist in StreamState.
+    const std::vector<openwatch::StreamState> all_states = {
+        openwatch::StreamState::Connecting,
+        openwatch::StreamState::Open,
+        openwatch::StreamState::Reconnecting,
+        openwatch::StreamState::Closing,
+        openwatch::StreamState::Closed,
+        openwatch::StreamState::Failed,
+    };
+    std::vector<std::string> actual_states;
+    for (auto s : all_states) {
+        actual_states.push_back(openwatch::stream_state_to_string(s));
+    }
+    OW_CHECK(actual_states == spec.at("states").get<std::vector<std::string>>());
+
+    // Verify P17 timeout constants.
+    const auto& timeouts = spec.at("timeouts_s");
+    OW_CHECK(openwatch::HTTP_REQUEST_TIMEOUT_S == timeouts.at("http_request").get<int>());
+    OW_CHECK(openwatch::WS_CONNECT_TIMEOUT_S == timeouts.at("ws_connect").get<int>());
+    OW_CHECK(openwatch::END_DRAIN_TIMEOUT_S == timeouts.at("end_drain").get<int>());
+    OW_CHECK(openwatch::ACK_INTERVAL_S == timeouts.at("ack_interval").get<int>());
+    OW_CHECK(openwatch::DEFAULT_HOLD_SECONDS == timeouts.at("default_hold_seconds").get<uint64_t>());
+
+    // Verify P8 queue limits.
+    const auto& limits = spec.at("limits");
+    OW_CHECK(openwatch::MAX_RESULT_QUEUE == limits.at("max_result_queue").get<size_t>());
+    OW_CHECK(openwatch::MAX_EVENT_QUEUE == limits.at("max_event_queue").get<size_t>());
+    OW_CHECK(openwatch::MAX_OUTBOUND_QUEUE == limits.at("max_outbound_queue").get<size_t>());
+
+    // Verify P9 HTTP retry statuses.
+    for (int s : spec.at("http_retry_statuses").get<std::vector<int>>()) {
+        OW_CHECK_MSG(openwatch::is_retryable_http_status(s), "expected retryable HTTP status " + std::to_string(s));
+    }
+
+    std::cout << "[PASS] spec/protocol/state_machine.json (states, timeouts, limits, retry statuses)\n";
+}
+
+void test_all_protocol_specs_autodiscovered() {
+    auto files = discover_json_files(std::string(OPENWATCH_SPEC_DIR) + "/protocol");
+    size_t handled = 0;
+    for (const auto& p : files) {
+        std::string name = p.filename().string();
+        if (name == "vp9.json") {
+            run_protocol_vp9_spec(p);
+        } else if (name == "replay_buffer.json") {
+            run_protocol_replay_buffer_spec(p);
+        } else if (name == "close_codes.json") {
+            run_protocol_close_codes_spec(p);
+        } else if (name == "http_errors.json") {
+            run_protocol_http_errors_spec(p);
+        } else if (name == "questions.json") {
+            run_protocol_questions_spec(p);
+        } else if (name == "state_machine.json") {
+            run_protocol_state_machine_spec(p);
+        } else {
+            OW_CHECK_MSG(false, "unhandled spec/protocol file discovered: " + name);
+        }
+        ++handled;
+    }
+    OW_CHECK(handled >= 6);
+    std::cout << "[PASS] Auto-discovered and verified all " << handled << " spec/protocol/*.json files\n";
+}
+
+// ============================================================================
+// 2. Shared Signal Conformance Tests (S2 auto-discover + S3 via v3 FilterEngine)
+// ============================================================================
+
+json run_signal_case_via_filter_engine(const json& c) {
+    std::string signal_kind = c.at("signal").get<std::string>();
+    const auto& watch = c.at("watch");
+    std::string watch_type = watch.at("type").get<std::string>();
+    std::string watch_name = watch.value("name", "w");
+    std::string watch_text = watch.value("text", "watch question");
+
+    // Map spec watch into v3 Question JSON.
+    json q_type;
+    if (watch_type == "choice") {
+        q_type = json{{"choice", json::array({"a", "b"})}};
+    } else if (watch_type == "point") {
+        q_type = json{{"points", {{"heatmap", false}}}};
+    } else if (watch_type == "box") {
+        q_type = json{{"boxes", {{"heatmap", false}}}};
+    } else {
+        q_type = watch_type;
+    }
+    json questions = json::array({
+        {{"id", watch_name}, {"text", watch_text}, {"type", q_type}}
+    });
+
+    // Build v3 FilterEngine filter config (including signal compatibility check in SDK!).
+    json filter_opts = (c.contains("options") && c["options"].is_object())
+        ? c["options"]
+        : json::object();
+    filter_opts["signal"] = signal_kind;
+    if (signal_kind == "event") {
+        filter_opts["gate"] = c.value("gate", false);
+    }
+    json filters = json{{watch_name, filter_opts}};
+
+    // Construct v3 FilterEngine (validates signal/watch compatibility and filter options!).
+    openwatch::FilterEngine engine(questions, filters);
+
+    json defaults = c.contains("defaults") ? c["defaults"] : json::object();
+    json observations = c.contains("observations") ? c["observations"] : json::array();
+    json finishes = c.contains("finish") ? c["finish"] : json::array();
+
+    std::vector<openwatch::StreamEvent> events;
+    uint64_t seq = 0;
+    for (const auto& raw : observations) {
+        json merged = defaults.is_object() ? defaults : json::object();
+        if (raw.is_object()) {
+            for (auto it = raw.begin(); it != raw.end(); ++it) {
+                merged[it.key()] = it.value();
+            }
+        }
+
+        double t = (merged.contains("t") && merged["t"].is_number()) ? merged["t"].get<double>() : 0.0;
+        std::string source = (merged.contains("source") && merged["source"].is_string())
+            ? merged["source"].get<std::string>()
+            : "span-03-v14";
+
+        // Encode observation as a v3 FrameResult answer.
+        json ans_val = json::object();
+        if (watch_type == "yes_no") {
+            ans_val["yes_no"] = merged.contains("value") ? merged["value"] : json(nullptr);
+        } else if (watch_type == "choice") {
+            ans_val["choice"] = merged.contains("value") ? merged["value"] : json(nullptr);
+        } else if (watch_type == "moment") {
+            bool fired = (merged.contains("fired") && merged["fired"].is_boolean())
+                ? merged["fired"].get<bool>()
+                : false;
+            ans_val["moment"] = fired;
+        } else if (watch_type == "number" || watch_type == "count") {
+            ans_val["count"] = merged.contains("value") ? merged["value"] : json(nullptr);
+        } else if (watch_type == "point" || watch_type == "box") {
+            ans_val = merged.contains("value") ? merged["value"] : json(nullptr);
+        }
+
+        json ans{
+            {"question", watch_name},
+            {"value", ans_val},
+        };
+        if (merged.contains("conf") && merged["conf"].is_number()) {
+            ans["confidence"] = merged["conf"].get<double>();
+        }
+        if (merged.contains("probs") && merged["probs"].is_object()) {
+            ans["probs"] = merged["probs"];
+        }
+        if (merged.contains("onset") && merged["onset"].is_number()) {
+            ans["onset"] = merged["onset"].get<double>();
+        }
+        if (merged.contains("where")) {
+            ans["where"] = merged["where"];
+        }
+
+        json frame_result{
+            {"seq", seq++},
+            {"t", t},
+            {"source", source},
+            {"answers", json::array({ans})},
+        };
+
+        auto evs = engine.process_frame(frame_result);
+        events.insert(events.end(), evs.begin(), evs.end());
+    }
+
+    for (const auto& reason : finishes) {
+        auto evs = engine.finish(reason.is_string() ? reason.get<std::string>() : "session_ended");
+        events.insert(events.end(), evs.begin(), evs.end());
+    }
+
+    json ev_arr = json::array();
+    for (const auto& ev : events) {
+        ev_arr.push_back(ev.to_json());
+    }
+
+    return json{
+        {"events", std::move(ev_arr)},
+        {"final", engine.watch_state(watch_name)},
+    };
+}
+
+void test_all_signal_specs_autodiscovered_via_v3_engine() {
+    auto files = discover_json_files(std::string(OPENWATCH_SPEC_DIR) + "/signals");
+
+    size_t total = 0;
+    for (const auto& path : files) {
+        std::string fname = path.filename().string();
+        json root = read_json_file(path.string());
+        const auto& cases = root.at("cases");
+        size_t file_count = 0;
+        for (const auto& c : cases) {
+            ++total;
+            ++file_count;
+            std::string desc = c.value("description", "unnamed");
+            std::string label = "[" + fname + ": " + desc + "]";
+
+            if (c.value("raises", false)) {
+                bool threw = false;
+                try {
+                    (void)run_signal_case_via_filter_engine(c);
+                } catch (const openwatch::OpenWatchError&) {
+                    threw = true;
+                }
+                OW_CHECK_MSG(threw, label + " expected error from FilterEngine");
+                continue;
+            }
+
+            json actual = run_signal_case_via_filter_engine(c);
+            const json& expected = c.at("expected");
+            OW_CHECK_MSG(
+                same_json(actual.at("events"), expected.at("events")),
+                label + " events mismatch\n  actual:   " + actual.at("events").dump()
+                    + "\n  expected: " + expected.at("events").dump()
+            );
+            if (expected.contains("final")) {
+                OW_CHECK_MSG(
+                    same_json(actual.at("final"), expected.at("final")),
+                    label + " final mismatch\n  actual:   " + actual.at("final").dump()
+                        + "\n  expected: " + expected.at("final").dump()
+                );
+            }
+        }
+        std::cout << "[PASS] spec/signals/" << fname << " via v3 FilterEngine (" << file_count << " cases)\n";
+    }
+    OW_CHECK(total == 50);
+    std::cout << "[PASS] Total signal conformance cases passed via v3 FilterEngine: " << total << "/50\n";
+}
+
+// ============================================================================
+// 3. Standalone FilterEngine & 10,000-Event Cap Test
+// ============================================================================
+
+void test_filter_engine_and_bounded_events() {
+    const std::string questions = R"([
+        {"id": "door", "text": "is the door open?", "type": "yes_no"},
+        {"id": "spill", "text": "did a spill happen?", "type": "moment"},
+        {"id": "people", "text": "how many people?", "type": "count"}
+    ])";
+    const std::string filters = R"({
+        "door": {"debounce": [0.4, 0.6], "hysteresis": [0.75, 0.35], "timeout": 2.0, "min_conf": 0.5},
+        "spill": {"throttle": 1.0, "min_conf": 0.6},
+        "people": {"window": 1.0, "deadband": 0.5, "integer": true, "min_conf": 0.5}
+    })";
+
+    openwatch::FilterEngine engine(questions, filters);
+
+    auto ev0 = engine.process_result_json(R"({
+        "seq": 0, "t": 0.0, "latency_ms": 10.0, "error": null,
+        "answers": [
+            {"question": "door", "value": {"yes_no": false}, "confidence": 0.9},
+            {"question": "people", "value": {"count": 2.0}, "confidence": 0.9}
+        ]
+    })");
+    OW_CHECK(ev0.find("count_changed") != std::string::npos);
+
+    auto ev1 = engine.process_result_json(R"({
+        "seq": 1, "t": 0.2, "latency_ms": 10.0, "error": null,
+        "answers": [
+            {"question": "door", "value": {"yes_no": true}, "confidence": 0.9},
+            {"question": "spill", "value": {"moment": true}, "confidence": 0.92}
+        ]
+    })");
+    OW_CHECK(ev1.find("event_fired") != std::string::npos);
+
+    auto ev2 = engine.process_result_json(R"({
+        "seq": 2, "t": 0.6, "latency_ms": 10.0, "error": null,
+        "answers": [
+            {"question": "door", "value": {"yes_no": true}, "confidence": 0.95},
+            {"question": "spill", "value": {"moment": true}, "confidence": 0.95}
+        ]
+    })");
+    OW_CHECK(ev2.find("state_started") != std::string::npos);
+    OW_CHECK(ev2.find("event_fired") == std::string::npos);
+
+    OW_CHECK(engine.values_json().find("\"door\":true") != std::string::npos);
+    OW_CHECK(engine.events_json().find("state_started") != std::string::npos);
+    OW_CHECK(engine.timeline_text().find("START  door=true") != std::string::npos);
+    OW_CHECK(engine.timeline_text().find("FIRED  spill") != std::string::npos);
+
+    auto closed = engine.finish_json("stream_ended");
+    OW_CHECK(closed.find("state_ended") != std::string::npos);
+
+    // P2: LocationMachine::update_v3 must not throw on non-numeric x/y/x0..y1
+    openwatch::FilterEngine loc_eng(R"([
+        {"id": "pts", "text": "pts?", "type": {"points": {"heatmap": false}}},
+        {"id": "bxs", "text": "bxs?", "type": {"boxes": {"heatmap": false}}}
+    ])");
+    loc_eng.process_frame(json{
+        {"seq", 0}, {"t", 0.0},
+        {"answers", json::array({
+            {{"question", "pts"}, {"value", {{"points", json::array({{{"x", "bad"}, {"y", nullptr}}})}}}, {"confidence", 0.9}},
+            {{"question", "bxs"}, {"value", {{"boxes", json::array({{{"x0", "bad"}, {"y0", 0}, {"x1", 1}, {"y1", 1}}})}}}, {"confidence", 0.9}},
+        })}
+    });
+
+    // Verify bounded timeline at 10,000 events.
+    openwatch::FilterEngine bounded(
+        R"([{"id": "ping", "text": "ping?", "type": "moment"}])",
+        R"({"ping": {"throttle": 0.0}})"
+    );
+    for (int i = 0; i < 10050; ++i) {
+        bounded.process_frame(json{
+            {"seq", i},
+            {"t", static_cast<double>(i) * 0.1},
+            {"answers", json::array({
+                {{"question", "ping"}, {"value", {{"moment", true}}}, {"confidence", 0.95}}
+            })},
+        });
+    }
+    OW_CHECK(bounded.events().size() == openwatch::MAX_TIMELINE_EVENTS);
+    OW_CHECK(std::abs(bounded.events().front().t - 5.0) < 1e-6);
+
+    std::cout << "[PASS] test_filter_engine_and_bounded_events\n";
+}
+
+// ============================================================================
+// 4. Shared Out-of-Process Spec Mock Server (spec/mock-server/server.mjs) (S2)
+// ============================================================================
+
+class NodeMockServer {
+public:
+    NodeMockServer() {
+        std::string script = std::string(OPENWATCH_SPEC_DIR) + "/mock-server/server.mjs";
+        OW_CHECK_MSG(fs::exists(script), "mock server script not found: " + script);
+
+        int pipefd[2];
+        OW_CHECK(::pipe(pipefd) == 0);
+
+        pid_ = ::fork();
+        OW_CHECK(pid_ >= 0);
+        if (pid_ == 0) {
+            ::close(pipefd[0]);
+            ::dup2(pipefd[1], STDOUT_FILENO);
+            ::close(pipefd[1]);
+            const char* args[] = {"node", script.c_str(), "--port", "0", nullptr};
+            ::execvp("node", const_cast<char* const*>(args));
+            ::_exit(127);
+        }
+
+        ::close(pipefd[1]);
+        std::string line;
+        char ch = 0;
+        while (::read(pipefd[0], &ch, 1) == 1) {
+            if (ch == '\n') break;
+            line.push_back(ch);
+        }
+        ::close(pipefd[0]);
+
+        const std::string prefix = "READY ";
+        OW_CHECK_MSG(line.rfind(prefix, 0) == 0, "unexpected mock-server output: " + line);
+        json ready = json::parse(line.substr(prefix.size()));
+        url_ = ready.at("url").get<std::string>();
+    }
+
+    ~NodeMockServer() {
+        if (pid_ > 0) {
+            ::kill(pid_, SIGTERM);
+            int status = 0;
+            ::waitpid(pid_, &status, 0);
+            pid_ = -1;
+        }
+    }
+
+    const std::string& url() const { return url_; }
+
+    json inspect(const std::string& stream_id) const {
+        ix::HttpClient http(false);
+        auto args = http.createRequest();
+        args->connectTimeout = 5;
+        args->transferTimeout = 5;
+        auto resp = http.get(url_ + "/_inspect/" + stream_id, args);
+        OW_CHECK(resp && resp->errorCode == ix::HttpErrorCode::Ok && resp->statusCode == 200);
+        return json::parse(resp->body);
+    }
+
+    void reset() const {
+        ix::HttpClient http(false);
+        auto args = http.createRequest();
+        args->connectTimeout = 5;
+        args->transferTimeout = 5;
+        auto resp = http.post(url_ + "/_reset", "", args);
+        OW_CHECK(resp && resp->errorCode == ix::HttpErrorCode::Ok && resp->statusCode == 204);
+    }
+
+private:
+    pid_t pid_ = -1;
+    std::string url_;
+};
+
+json make_scenario_config(
+    const std::string& scenario,
+    const json& extra_metadata = json::object(),
+    const json& questions = json::array({
+        {{"id", "door"}, {"text", "is the door open?"}, {"type", "yes_no"}}
+    })
+) {
+    json meta = extra_metadata.is_object() ? extra_metadata : json::object();
+    meta["scenario"] = scenario;
+    return json{
+        {"model", "span-03"},
+        {"fps", 5},
+        {"res", 640},
+        {"questions", questions},
+        {"metadata", meta},
+    };
+}
+
+void test_shared_mock_server_scenarios() {
+    NodeMockServer mock;
+    openwatch::OpenWatchClient client("test-key", mock.url());
+    auto kf = openwatch::synthetic_vp9_keyframe(640, 480, {1, 2});
+    auto delta = openwatch::synthetic_vp9_delta({3, 4});
+
+    // 1. normal (+ P6 max_fps never drops VP9, P10 concurrent senders, P11 flush on close)
+    {
+        auto stream = client.connect(make_scenario_config("normal"));
+        OW_CHECK(stream.state() == openwatch::StreamState::Open);
+        OW_CHECK(!stream.last_error().has_value());
+        std::string sid = stream.stream_id();
+
+        // P6: Even with max_fps=0.1, send_vp9 must NOT drop encoded VP9 frames.
+        stream.set_max_fps(0.1);
+        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+        OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(1));
+        OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(2));
+
+        // P10: Concurrent senders must never put frames on the wire out of order!
+        std::vector<std::thread> senders;
+        for (int t = 0; t < 4; ++t) {
+            senders.emplace_back([&]() {
+                for (int i = 0; i < 10; ++i) {
+                    auto s = stream.send_vp9(delta);
+                    OW_CHECK(s.has_value());
+                }
+            });
+        }
+        for (auto& th : senders) th.join();
+
+        // P11: close() must flush all 43 accepted frames before sending end!
+        stream.close();
+        OW_CHECK(stream.state() == openwatch::StreamState::Closed);
+        OW_CHECK(!stream.last_error().has_value());
+
+        json info = mock.inspect(sid);
+        OW_CHECK(info.at("deleted").get<bool>() == true);
+        OW_CHECK(info.at("vp9_errors").empty());
+        OW_CHECK(info.at("out_of_order_seqs").empty());
+        OW_CHECK_MSG(
+            info.at("received_seqs").size() == 43,
+            "expected all 43 frames flushed before end, got " + std::to_string(info.at("received_seqs").size())
+        );
+        std::cout << "[PASS] mock-server scenario: normal (incl. P6, P10 concurrent, P11 flush)\n";
+    }
+
+    // 2. drop_1011_once
+    {
+        auto stream = client.connect(make_scenario_config("drop_1011_once"));
+        std::string sid = stream.stream_id();
+        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+        auto r0 = stream.receive_result(3000);
+        OW_CHECK(r0.has_value() && r0->at("seq").get<uint64_t>() == 0);
+
+        OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(1)); // triggers 1011 drop
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(2));
+        OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(3));
+
+        std::vector<uint64_t> seqs;
+        for (int i = 0; i < 3; ++i) {
+            auto r = stream.receive_result(5000);
+            OW_CHECK_MSG(r.has_value(), "missing result in drop_1011_once at " + std::to_string(i));
+            seqs.push_back(r->at("seq").get<uint64_t>());
+        }
+        OW_CHECK((seqs == std::vector<uint64_t>{1, 2, 3}));
+        stream.close();
+
+        json info = mock.inspect(sid);
+        OW_CHECK(info.at("attach_count").get<int>() >= 2);
+        OW_CHECK(info.at("vp9_errors").empty());
+        OW_CHECK(info.at("out_of_order_seqs").empty());
+        std::cout << "[PASS] mock-server scenario: drop_1011_once\n";
+    }
+
+    // 3. replay_duplicate_result (P4)
+    {
+        auto stream = client.connect(make_scenario_config("replay_duplicate_result"));
+        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+        auto r0 = stream.receive_result(3000);
+        OW_CHECK(r0.has_value() && r0->at("seq").get<uint64_t>() == 0);
+
+        OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(1));
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(2));
+
+        // Mock intentionally re-sends result seq=0 on reattach; P4 MUST drop it!
+        auto r1 = stream.receive_result(5000);
+        auto r2 = stream.receive_result(5000);
+        OW_CHECK(r1.has_value() && r1->at("seq").get<uint64_t>() == 1);
+        OW_CHECK(r2.has_value() && r2->at("seq").get<uint64_t>() == 2);
+        stream.close();
+        std::cout << "[PASS] mock-server scenario: replay_duplicate_result (P4 dedup)\n";
+    }
+
+    // 4. ack_then_drop_loop (P3 persistent hold deadline)
+    {
+        auto t0 = std::chrono::steady_clock::now();
+        auto stream = client.connect(make_scenario_config("ack_then_drop_loop", {{"hold_seconds", 1}}));
+        bool threw = false;
+        try {
+            (void)stream.receive_result(6000);
+        } catch (const openwatch::OpenWatchError& e) {
+            OW_CHECK(e.code() == openwatch::ErrorCode::Transport);
+            OW_CHECK(std::string(e.what()).find("hold_seconds") != std::string::npos);
+            threw = true;
+        }
+        auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0
+        ).count();
+        OW_CHECK_MSG(threw, "ack_then_drop_loop must fail after hold_seconds");
+        OW_CHECK_MSG(elapsed_ms >= 800 && elapsed_ms < 5000, "unexpected hold duration: " + std::to_string(elapsed_ms));
+        OW_CHECK(stream.state() == openwatch::StreamState::Failed);
+        OW_CHECK(stream.last_error().has_value());
+        stream.close();
+        std::cout << "[PASS] mock-server scenario: ack_then_drop_loop (P3 expired in " << elapsed_ms << "ms)\n";
+    }
+
+    // 5. fatal_on_connect_4001 (P5)
+    {
+        bool threw_4001 = false;
+        try {
+            auto stream = client.connect(make_scenario_config("fatal_on_connect_4001"));
+            (void)stream;
+        } catch (const openwatch::OpenWatchError& e) {
+            OW_CHECK(e.code() == openwatch::ErrorCode::Unauthorized);
+            OW_CHECK(e.ws_close_code() == std::optional<int>(4001));
+            threw_4001 = true;
+        }
+        OW_CHECK_MSG(threw_4001, "P5: connect() must wait for initial ack and throw on 4001");
+        std::cout << "[PASS] mock-server scenario: fatal_on_connect_4001 (P5)\n";
+    }
+
+    // 6. clean_close_1000 (P1 + P14)
+    {
+        auto stream = client.connect(make_scenario_config("clean_close_1000"));
+        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+        OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(1));
+
+        auto r0 = stream.receive_result(3000);
+        auto r1 = stream.receive_result(3000);
+        OW_CHECK(r0.has_value() && r0->at("seq").get<uint64_t>() == 0);
+        OW_CHECK(r1.has_value() && r1->at("seq").get<uint64_t>() == 1);
+
+        // Next receive_result must return nullopt cleanly without hanging.
+        auto r2 = stream.receive_result(3000);
+        OW_CHECK(!r2.has_value());
+        OW_CHECK(stream.state() == openwatch::StreamState::Closed);
+        OW_CHECK(!stream.last_error().has_value());
+
+        // P1: Sending after clean close 1000 MUST fail immediately!
+        bool send_failed = false;
+        try {
+            (void)stream.send_vp9(delta);
+        } catch (const openwatch::OpenWatchError& e) {
+            OW_CHECK(e.code() == openwatch::ErrorCode::Closed);
+            send_failed = true;
+        }
+        OW_CHECK_MSG(send_failed, "P1: send_vp9 must fail after clean_close_1000");
+        stream.close();
+        std::cout << "[PASS] mock-server scenario: clean_close_1000 (P1, P14)\n";
+    }
+
+    // 7. bad_answer (P2)
+    {
+        auto stream = client.connect(make_scenario_config("bad_answer"));
+        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+        bool threw_proto = false;
+        try {
+            (void)stream.receive_result(3000);
+        } catch (const openwatch::OpenWatchError& e) {
+            OW_CHECK(e.code() == openwatch::ErrorCode::Protocol);
+            threw_proto = true;
+        }
+        OW_CHECK_MSG(threw_proto, "P2: bad_answer must fail stream with protocol error");
+        OW_CHECK(stream.state() == openwatch::StreamState::Failed);
+        OW_CHECK(stream.last_error().has_value());
+        OW_CHECK(stream.client_ack() == 0);
+        stream.close();
+        std::cout << "[PASS] mock-server scenario: bad_answer (P2)\n";
+    }
+
+    // 8. malformed_message (P2)
+    {
+        auto stream = client.connect(make_scenario_config("malformed_message"));
+        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+        bool threw_proto = false;
+        try {
+            (void)stream.receive_result(3000);
+        } catch (const openwatch::OpenWatchError& e) {
+            OW_CHECK(e.code() == openwatch::ErrorCode::Protocol);
+            threw_proto = true;
+        }
+        OW_CHECK_MSG(threw_proto, "P2: malformed_message must fail stream with protocol error");
+        OW_CHECK(stream.state() == openwatch::StreamState::Failed);
+        OW_CHECK(stream.last_error().has_value());
+        OW_CHECK(stream.client_ack() == 0);
+        stream.close();
+        std::cout << "[PASS] mock-server scenario: malformed_message (P2)\n";
+    }
+
+    // 9. cold_start_429 (P9 retry with backoff)
+    {
+        auto stream = client.connect(make_scenario_config("cold_start_429", {{"cold_start_key", "cpp_test_1"}}));
+        OW_CHECK(stream.state() == openwatch::StreamState::Open);
+        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+        auto r0 = stream.receive_result(3000);
+        OW_CHECK(r0.has_value() && r0->at("seq").get<uint64_t>() == 0);
+        stream.close();
+        std::cout << "[PASS] mock-server scenario: cold_start_429 (P9)\n";
+    }
+
+    // 10. permanent_4001_on_reconnect (P14, P16)
+    {
+        auto stream = client.connect(make_scenario_config("permanent_4001_on_reconnect", {{"hold_seconds", 60}}));
+        auto t0 = std::chrono::steady_clock::now();
+        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+
+        bool threw_4001 = false;
+        try {
+            (void)stream.receive_result(5000);
+        } catch (const openwatch::OpenWatchError& e) {
+            OW_CHECK(e.code() == openwatch::ErrorCode::Unauthorized);
+            OW_CHECK(e.ws_close_code() == std::optional<int>(4001));
+            threw_4001 = true;
+        }
+        auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0
+        ).count();
+        OW_CHECK(threw_4001);
+        OW_CHECK_MSG(elapsed_ms < 4000, "permanent_4001_on_reconnect took too long: " + std::to_string(elapsed_ms));
+        OW_CHECK(stream.state() == openwatch::StreamState::Failed);
+        OW_CHECK(stream.last_error().has_value());
+        stream.close();
+        std::cout << "[PASS] mock-server scenario: permanent_4001_on_reconnect (failed in " << elapsed_ms << "ms)\n";
+    }
+}
+
+// ============================================================================
+// 5. Localhost Mock Span-03 v3 Server for P2 Raw JSON, Image, and CP2 Concurrency
+// ============================================================================
+
+struct MockV3Options {
+    bool image_mode = false;
+    uint64_t hold_seconds = 60;
+    std::optional<std::string> raw_text_after_first_frame;
+    std::optional<std::string> extra_text_before_initial_ack;
+    std::optional<std::string> extra_text_before_result;
+    std::vector<int> post_status_sequence;
+    int delete_status = 200;
+    bool fail_attach_4001 = false;
+};
+
+int pick_free_localhost_port() {
+    ix::initNetSystem();
+    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    OW_CHECK(fd >= 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    OW_CHECK(::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    socklen_t len = sizeof(addr);
+    OW_CHECK(::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) == 0);
+    int port = static_cast<int>(ntohs(addr.sin_port));
+    ::close(fd);
+    return port;
+}
+
+class MockV3Server {
+public:
+    explicit MockV3Server(MockV3Options opts = {}) : opts_(std::move(opts)) {
+        ix::initNetSystem();
+        for (int tries = 0; tries < 10; ++tries) {
+            port_ = pick_free_localhost_port();
+            server_ = std::make_unique<ix::HttpServer>(port_, "127.0.0.1");
+            server_->disablePerMessageDeflate();
+
+            server_->setOnConnectionCallback(
+                [this](ix::HttpRequestPtr req, std::shared_ptr<ix::ConnectionState>) {
+                    return handle_http(req);
+                }
+            );
+
+            server_->setOnClientMessageCallback(
+                [this](
+                    std::shared_ptr<ix::ConnectionState> state,
+                    ix::WebSocket& ws,
+                    const ix::WebSocketMessagePtr& msg
+                ) {
+                    handle_ws_msg(state, ws, msg);
+                }
+            );
+
+            auto res = server_->listen();
+            if (res.first) {
+                server_->start();
+                return;
+            }
+            server_.reset();
+        }
+        OW_CHECK_MSG(false, "failed to bind MockV3Server to localhost port");
+    }
+
+    ~MockV3Server() { stop(); }
+
+    std::string base_url() const { return "http://127.0.0.1:" + std::to_string(port_); }
+
+    std::vector<std::vector<uint8_t>> received_images(const std::string& stream_id) const {
+        std::lock_guard<std::mutex> lk(mu_);
+        auto it = streams_.find(stream_id);
+        if (it == streams_.end()) return {};
+        return it->second.received_images;
+    }
+
+    int post_count() const { return post_count_.load(); }
+    int delete_count() const { return delete_count_.load(); }
+    int attach_count() const { return attach_count_.load(); }
+
+    std::vector<std::string> post_idempotency_keys() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return post_idempotency_keys_;
+    }
+
+    void close_all_ws(uint16_t code, const std::string& reason) {
+        if (!server_) return;
+        for (const auto& client_ws : server_->getClients()) {
+            if (client_ws) {
+                client_ws->close(code, reason);
+            }
+        }
+    }
+
+    void stop() {
+        if (server_) {
+            server_->stop();
+            server_.reset();
+        }
+    }
+
+private:
+    struct StreamState {
+        json config;
+        std::string token;
+        uint64_t next_image_seq = 0;
+        std::vector<std::vector<uint8_t>> received_images;
+    };
+
+    ix::HttpResponsePtr make_json_resp(int status, const std::string& desc, const json& body) {
+        ix::WebSocketHttpHeaders headers;
+        headers["Content-Type"] = "application/json";
+        headers["Connection"] = "close";
+        return std::make_shared<ix::HttpResponse>(
+            status, desc, ix::HttpErrorCode::Ok, headers, body.dump()
+        );
+    }
+
+    ix::HttpResponsePtr handle_http(const ix::HttpRequestPtr& req) {
+        std::string path = req->uri;
+        auto qpos = path.find('?');
+        if (qpos != std::string::npos) path = path.substr(0, qpos);
+
+        if (req->method == "POST" && path == "/v1/streams") {
+            int idx = post_count_.fetch_add(1);
+            std::string idem_key;
+            for (const auto& kv : req->headers) {
+                std::string lower = kv.first;
+                for (char& ch : lower) {
+                    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                }
+                if (lower == "idempotency-key") {
+                    idem_key = kv.second;
+                    break;
+                }
+            }
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                post_idempotency_keys_.push_back(idem_key);
+            }
+            if (static_cast<size_t>(idx) < opts_.post_status_sequence.size()) {
+                int st = opts_.post_status_sequence[static_cast<size_t>(idx)];
+                return make_json_resp(st, "Simulated Error", json{
+                    {"error", "server_error"},
+                    {"message", "simulated status " + std::to_string(st)},
+                });
+            }
+            json cfg = json::parse(req->body);
+            uint64_t n = counter_.fetch_add(1);
+            std::string id = "str_inproc_" + std::to_string(n);
+            std::string token = "wst_inproc_" + std::to_string(n);
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                streams_[id] = StreamState{cfg, token, 0, {}};
+            }
+            return make_json_resp(201, "Created", json{
+                {"id", id},
+                {"ws_url", "ws://127.0.0.1:" + std::to_string(port_) + "/v1/streams/" + id + "/ws"},
+                {"token", token},
+                {"hold_seconds", opts_.hold_seconds},
+            });
+        }
+        const std::string prefix = "/v1/streams/";
+        if (path.rfind(prefix, 0) == 0 && req->method == "DELETE") {
+            delete_count_.fetch_add(1);
+            std::lock_guard<std::mutex> lk(mu_);
+            streams_.erase(path.substr(prefix.size()));
+            if (opts_.delete_status >= 400) {
+                return make_json_resp(opts_.delete_status, "Delete Error", json{
+                    {"error", "service_unavailable"},
+                    {"message", "simulated delete error"},
+                });
+            }
+            return make_json_resp(opts_.delete_status, "OK", json::object());
+        }
+        return make_json_resp(404, "Not Found", json{{"error", "not_found"}});
+    }
+
+    void handle_ws_msg(
+        const std::shared_ptr<ix::ConnectionState>& state,
+        ix::WebSocket& ws,
+        const ix::WebSocketMessagePtr& msg
+    ) {
+        std::string conn_id = state->getId();
+        if (msg->type == ix::WebSocketMessageType::Open) {
+            attach_count_.fetch_add(1);
+            std::string path = msg->openInfo.uri;
+            auto qpos = path.find('?');
+            if (qpos != std::string::npos) path = path.substr(0, qpos);
+            const std::string pfx = "/v1/streams/";
+            const std::string sfx = "/ws";
+            std::string sid = path.substr(pfx.size(), path.size() - pfx.size() - sfx.size());
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                conn_stream_[conn_id] = sid;
+            }
+            if (opts_.fail_attach_4001) {
+                ws.close(4001, "unauthorized");
+                return;
+            }
+            if (opts_.extra_text_before_initial_ack.has_value()) {
+                ws.sendText(*opts_.extra_text_before_initial_ack);
+            }
+            ws.sendText(json{{"type", "ack"}, {"seq", 0}}.dump());
+            return;
+        }
+        if (msg->type == ix::WebSocketMessageType::Close) {
+            std::lock_guard<std::mutex> lk(mu_);
+            conn_stream_.erase(conn_id);
+            return;
+        }
+        if (msg->type != ix::WebSocketMessageType::Message) return;
+
+        std::string sid;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            auto it = conn_stream_.find(conn_id);
+            if (it == conn_stream_.end()) return;
+            sid = it->second;
+        }
+
+        if (msg->binary) {
+            if (opts_.raw_text_after_first_frame.has_value()) {
+                ws.sendText(*opts_.raw_text_after_first_frame);
+                return;
+            }
+            if (opts_.image_mode) {
+                const auto* raw = reinterpret_cast<const uint8_t*>(msg->str.data());
+                size_t len = msg->str.size();
+                uint64_t seq = 0;
+                {
+                    std::lock_guard<std::mutex> lk(mu_);
+                    auto& st = streams_.at(sid);
+                    seq = st.next_image_seq++;
+                    st.received_images.emplace_back(raw, raw + len);
+                }
+                ws.sendText(json{
+                    {"type", "result"},
+                    {"seq", seq},
+                    {"answers", json::array({
+                        {{"question", "door"}, {"value", {{"yes_no", true}}}, {"confidence", 0.9}}
+                    })},
+                    {"latency_ms", 5.0},
+                }.dump());
+                return;
+            }
+            auto [seq, vp9] = openwatch::decode_v3_frame(
+                reinterpret_cast<const uint8_t*>(msg->str.data()),
+                msg->str.size()
+            );
+            (void)vp9;
+            if (opts_.extra_text_before_result.has_value()) {
+                ws.sendText(*opts_.extra_text_before_result);
+            }
+            ws.sendText(json{
+                {"type", "result"},
+                {"seq", seq},
+                {"answers", json::array({
+                    {{"question", "door"}, {"value", {{"yes_no", true}}}, {"confidence", 0.9}}
+                })},
+                {"latency_ms", 5.0},
+            }.dump());
+        } else {
+            try {
+                json parsed = json::parse(msg->str);
+                if (parsed.value("type", "") == "end") {
+                    ws.sendText(json{{"type", "ended"}, {"reason", "client_ended"}, {"duration_s", 0.1}}.dump());
+                    ws.close(1000, "ended");
+                }
+            } catch (...) {
+            }
+        }
+    }
+
+    MockV3Options opts_;
+    int port_ = 0;
+    std::unique_ptr<ix::HttpServer> server_;
+    mutable std::mutex mu_;
+    std::map<std::string, StreamState> streams_;
+    std::map<std::string, std::string> conn_stream_;
+    std::vector<std::string> post_idempotency_keys_;
+    std::atomic<uint64_t> counter_{1};
+    std::atomic<int> post_count_{0};
+    std::atomic<int> delete_count_{0};
+    std::atomic<int> attach_count_{0};
+};
+
+void test_p2_malformed_raw_server_json_never_terminates() {
+    const std::vector<std::string> payloads = {
+        "[]",
+        R"({"type": 5})",
+        "not valid json {{{",
+    };
+    const std::string config = R"({
+        "model": "span-03", "fps": 5, "res": 640,
+        "questions": [{"id": "door", "text": "is the door open?", "type": "yes_no"}]
+    })";
+    auto kf = openwatch::synthetic_vp9_keyframe(640, 360, {1});
+
+    for (const auto& payload : payloads) {
+        MockV3Options opts;
+        opts.raw_text_after_first_frame = payload;
+        MockV3Server server(opts);
+        openwatch::OpenWatchClient client("test-key", server.base_url());
+
+        auto stream = client.connect(config);
+        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+
+        bool threw_proto = false;
+        try {
+            (void)stream.receive_result(3000);
+        } catch (const openwatch::OpenWatchError& e) {
+            OW_CHECK(e.code() == openwatch::ErrorCode::Protocol);
+            threw_proto = true;
+        }
+        OW_CHECK_MSG(threw_proto, "expected Protocol error for payload: " + payload);
+        OW_CHECK(stream.state() == openwatch::StreamState::Failed);
+        OW_CHECK(stream.last_error().has_value());
+        stream.close();
+        server.stop();
+    }
+    std::cout << "[PASS] test_p2_malformed_raw_server_json_never_terminates (3 payloads)\n";
+}
+
+void test_live_send_image_ingress() {
+    MockV3Options opts;
+    opts.image_mode = true;
+    MockV3Server server(opts);
+
+    openwatch::OpenWatchClient client("test-key", server.base_url());
+    const std::string config = R"({
+        "model": "span-03", "fps": 5, "res": 640,
+        "questions": [{"id": "door", "text": "is the door open?", "type": "yes_no"}]
+    })";
+
+    auto stream = client.connect(config);
+    std::string sid = stream.stream_id();
+
+    std::vector<uint8_t> jpeg0 = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0xFF, 0xD9};
+    std::vector<uint8_t> jpeg1 = {0xFF, 0xD8, 0xFF, 0xDB, 0x11, 0x22, 0x33, 0xFF, 0xD9};
+
+    OW_CHECK(stream.send_image(jpeg0) == std::optional<uint64_t>(0));
+    OW_CHECK(stream.send_image(jpeg1) == std::optional<uint64_t>(1));
+
+    auto r0 = stream.receive_result(3000);
+    auto r1 = stream.receive_result(3000);
+    OW_CHECK(r0.has_value() && r0->at("seq").get<uint64_t>() == 0);
+    OW_CHECK(r1.has_value() && r1->at("seq").get<uint64_t>() == 1);
+
+    auto imgs = server.received_images(sid);
+    OW_CHECK(imgs.size() == 2 && imgs[0] == jpeg0 && imgs[1] == jpeg1);
+
+    stream.close();
+    server.stop();
+    std::cout << "[PASS] test_live_send_image_ingress\n";
+}
+
+void test_cp2_concurrent_close_and_receive_no_race() {
+    MockV3Server server;
+    openwatch::OpenWatchClient client("test-key", server.base_url());
+    const std::string config = R"({
+        "model": "span-03", "fps": 5, "res": 640,
+        "questions": [{"id": "door", "text": "is the door open?", "type": "yes_no"}]
+    })";
+
+    for (int iter = 0; iter < 5; ++iter) {
+        auto stream = std::make_unique<openwatch::LiveStream>(client.connect(config));
+        std::atomic<bool> receiver_started{false};
+        std::thread receiver([&]() {
+            receiver_started.store(true);
+            auto r = stream->receive_result(-1); // Wait indefinitely until closed (tests P13 too!)
+            OW_CHECK(!r.has_value());
+        });
+        while (!receiver_started.load()) {
+            std::this_thread::yield();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+
+        // Concurrent close() from two threads.
+        std::thread closer1([&]() { stream->close(); });
+        std::thread closer2([&]() { stream->close(); });
+        closer1.join();
+        closer2.join();
+        receiver.join();
+        stream.reset();
+    }
+
+    server.stop();
+    std::cout << "[PASS] test_cp2_concurrent_close_and_receive_no_race (5 iterations, incl. P13)\n";
+}
+
+void test_n3_n12_n15_http_retry_and_delete_semantics() {
+    const std::string config = R"({
+        "model": "span-03", "fps": 5, "res": 640,
+        "questions": [{"id": "door", "text": "is the door open?", "type": "yes_no"}]
+    })";
+
+    // N3: POST /v1/streams MUST NOT retry 500, 502, or 504, and MUST attach a hex Idempotency-Key.
+    for (int non_retryable_status : {500, 502, 504}) {
+        MockV3Options opts;
+        opts.post_status_sequence = {non_retryable_status};
+        MockV3Server server(opts);
+        openwatch::OpenWatchClient client("test-key", server.base_url());
+
+        bool threw = false;
+        try {
+            (void)client.create_stream(config);
+        } catch (const openwatch::OpenWatchError& e) {
+            OW_CHECK(e.http_status() == std::optional<int>(non_retryable_status));
+            threw = true;
+        }
+        OW_CHECK_MSG(threw, "expected create_stream to fail on HTTP " + std::to_string(non_retryable_status));
+        OW_CHECK_MSG(
+            server.post_count() == 1,
+            "N3 violated: POST /v1/streams retried HTTP " + std::to_string(non_retryable_status)
+        );
+        auto keys = server.post_idempotency_keys();
+        OW_CHECK(keys.size() == 1 && keys[0].size() == 32);
+        for (char c : keys[0]) {
+            OW_CHECK((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
+        }
+        server.stop();
+    }
+
+    // N3: POST /v1/streams retries ONLY 429 and 503 with the same Idempotency-Key.
+    {
+        MockV3Options opts;
+        opts.post_status_sequence = {429, 503};
+        MockV3Server server(opts);
+        openwatch::OpenWatchClient client("test-key", server.base_url());
+
+        auto created = client.create_stream(config);
+        OW_CHECK(!created.id.empty());
+        OW_CHECK(server.post_count() == 3);
+        auto keys = server.post_idempotency_keys();
+        OW_CHECK(keys.size() == 3 && !keys[0].empty());
+        OW_CHECK(keys[0] == keys[1] && keys[1] == keys[2]);
+        server.stop();
+    }
+
+    // N12: DELETE on close() is a single best-effort request with no retry loop.
+    {
+        MockV3Options opts;
+        opts.delete_status = 503;
+        MockV3Server server(opts);
+        openwatch::OpenWatchClient client("test-key", server.base_url());
+
+        {
+            auto stream = client.connect(config);
+            stream.close();
+        }
+        OW_CHECK_MSG(
+            server.delete_count() == 1,
+            "N12 violated: expected single best-effort DELETE on close, got " + std::to_string(server.delete_count())
+        );
+        server.stop();
+    }
+
+    // N15: Failed attach sends DELETE at most once (no double DELETE from connect() + ~Impl()).
+    {
+        MockV3Options opts;
+        opts.fail_attach_4001 = true;
+        MockV3Server server(opts);
+        openwatch::OpenWatchClient client("test-key", server.base_url());
+
+        bool threw = false;
+        try {
+            auto stream = client.connect(config);
+            (void)stream;
+        } catch (const openwatch::OpenWatchError& e) {
+            OW_CHECK(e.code() == openwatch::ErrorCode::Unauthorized);
+            OW_CHECK(e.ws_close_code() == std::optional<int>(4001));
+            threw = true;
+        }
+        OW_CHECK(threw);
+        OW_CHECK_MSG(
+            server.delete_count() == 1,
+            "N15 violated: expected exactly 1 DELETE on failed attach, got " + std::to_string(server.delete_count())
+        );
+        server.stop();
+    }
+
+    std::cout << "[PASS] test_n3_n12_n15_http_retry_and_delete_semantics\n";
+}
+
+void test_n4_idle_stream_survives_second_drop_after_hold_seconds() {
+    MockV3Options opts;
+    opts.hold_seconds = 1;
+    MockV3Server server(opts);
+    openwatch::OpenWatchClient client("test-key", server.base_url());
+    const std::string config = R"({
+        "model": "span-03", "fps": 5, "res": 640,
+        "questions": [{"id": "door", "text": "is the door open?", "type": "yes_no"}]
+    })";
+    auto kf = openwatch::synthetic_vp9_keyframe(640, 480, {1, 2});
+    auto delta = openwatch::synthetic_vp9_delta({3, 4});
+
+    auto stream = client.connect(config);
+    OW_CHECK(stream.state() == openwatch::StreamState::Open);
+    OW_CHECK(server.attach_count() == 1);
+
+    // First transient drop while idle (no frames sent, server_ack stays 0).
+    server.close_all_ws(1011, "first idle drop");
+    auto wait_attach_open = [&](int expected_attaches) {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (server.attach_count() >= expected_attaches && stream.state() == openwatch::StreamState::Open) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return false;
+    };
+    OW_CHECK_MSG(wait_attach_open(2), "idle stream did not recover from first drop");
+
+    // Remain attached and healthy while idle for longer than hold_seconds (1s).
+    std::this_thread::sleep_for(std::chrono::milliseconds(1250));
+    OW_CHECK(stream.state() == openwatch::StreamState::Open);
+
+    // Second transient drop after > hold_seconds of healthy idle time MUST get a fresh budget!
+    server.close_all_ws(1011, "second idle drop");
+    OW_CHECK_MSG(wait_attach_open(3), "N4 violated: idle stream failed on second drop after > hold_seconds");
+    OW_CHECK(!stream.last_error().has_value());
+
+    // Stream remains fully functional after second reconnect.
+    OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+    OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(1));
+    auto r0 = stream.receive_result(3000);
+    auto r1 = stream.receive_result(3000);
+    OW_CHECK(r0.has_value() && r0->at("seq").get<uint64_t>() == 0);
+    OW_CHECK(r1.has_value() && r1->at("seq").get<uint64_t>() == 1);
+
+    stream.close();
+    server.stop();
+    std::cout << "[PASS] test_n4_idle_stream_survives_second_drop_after_hold_seconds\n";
+}
+
+void test_n7_unknown_server_message_ignored() {
+    MockV3Options opts;
+    opts.extra_text_before_initial_ack = R"({"type":"stats","phase":"attach","fps":5.0})";
+    opts.extra_text_before_result = R"({"type":"stats","fps":5.0,"dropped":0})";
+    MockV3Server server(opts);
+
+    openwatch::OpenWatchClient client("test-key", server.base_url());
+    const std::string config = R"({
+        "model": "span-03", "fps": 5, "res": 640,
+        "questions": [{"id": "door", "text": "is the door open?", "type": "yes_no"}]
+    })";
+    auto kf = openwatch::synthetic_vp9_keyframe(640, 480, {1, 2});
+    auto delta = openwatch::synthetic_vp9_delta({3, 4});
+
+    auto stream = client.connect(config);
+    OW_CHECK(stream.state() == openwatch::StreamState::Open);
+
+    OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+    OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(1));
+
+    auto r0 = stream.receive_result(3000);
+    auto r1 = stream.receive_result(3000);
+    OW_CHECK_MSG(r0.has_value() && r0->at("seq").get<uint64_t>() == 0, "N7: stats message broke result 0");
+    OW_CHECK_MSG(r1.has_value() && r1->at("seq").get<uint64_t>() == 1, "N7: stats message broke result 1");
+    OW_CHECK(stream.state() == openwatch::StreamState::Open);
+    OW_CHECK(!stream.last_error().has_value());
+
+    stream.close();
+    server.stop();
+    std::cout << "[PASS] test_n7_unknown_server_message_ignored\n";
+}
+
+} // namespace
+
+int main() {
+    std::cout << "OpenWatch Pure C++17 SDK Test Suite (v" << openwatch::version() << ")\n";
+    OW_CHECK(!openwatch::version().empty());
+    OW_CHECK(openwatch::OpenWatchClient("test-key").base_url() == "https://gateway.respan.ai");
+    test_all_protocol_specs_autodiscovered();
+    test_all_signal_specs_autodiscovered_via_v3_engine();
+    test_filter_engine_and_bounded_events();
+    test_shared_mock_server_scenarios();
+    test_p2_malformed_raw_server_json_never_terminates();
+    test_live_send_image_ingress();
+    test_cp2_concurrent_close_and_receive_no_race();
+    test_n3_n12_n15_http_retry_and_delete_semantics();
+    test_n4_idle_stream_survives_second_drop_after_hold_seconds();
+    test_n7_unknown_server_message_ignored();
+    std::cout << "ALL PURE C++17 SDK TESTS PASSED.\n";
+    return 0;
+}

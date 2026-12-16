@@ -1,0 +1,403 @@
+"""Shared Span-03 v3 protocol conformance tests (``spec/protocol/*.json``).
+
+Auto-discovers and executes EVERY JSON vector file in ``spec/protocol/``:
+``vp9.json``, ``replay_buffer.json``, ``close_codes.json``, ``http_errors.json``,
+``questions.json``, and ``state_machine.json``.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, get_args
+
+import pytest
+
+from openwatch.client.ws import _ws_closed_from_handshake_exc
+from openwatch.v3 import (
+    ACK_INTERVAL_S,
+    DEFAULT_HOLD_SECONDS,
+    END_DRAIN_TIMEOUT_S,
+    HTTP_REQUEST_TIMEOUT_S,
+    HTTP_RETRY_STATUSES,
+    MAX_EVENT_QUEUE,
+    MAX_OUTBOUND_QUEUE,
+    MAX_RESULT_QUEUE,
+    WS_CONNECT_TIMEOUT_S,
+    FilterEngine,
+    ReplayBuffer,
+    StreamState,
+    V3Error,
+    _build_stream_config,
+    _build_ws_attach_url,
+    _validate_server_message,
+    classify_close_code,
+    classify_http_error,
+    decode_v3_frame,
+    encode_v3_frame,
+    is_vp9_keyframe,
+    parse_vp9_header,
+    synthetic_vp9_delta,
+    synthetic_vp9_keyframe,
+)
+
+SPEC_DIR = Path(__file__).resolve().parents[3] / "spec" / "protocol"
+HANDLED_SPEC_FILES = frozenset(
+    {
+        "close_codes.json",
+        "http_errors.json",
+        "questions.json",
+        "replay_buffer.json",
+        "state_machine.json",
+        "vp9.json",
+    }
+)
+
+
+def _discover_protocol_specs() -> dict[str, dict[str, Any]]:
+    discovered: dict[str, dict[str, Any]] = {}
+    for path in sorted(SPEC_DIR.glob("*.json")):
+        discovered[path.name] = dict(json.loads(path.read_text(encoding="utf-8")))
+    return discovered
+
+
+_ALL_SPECS = _discover_protocol_specs()
+_VP9_SPEC = _ALL_SPECS["vp9.json"]
+_REPLAY_SPEC = _ALL_SPECS["replay_buffer.json"]
+_CLOSE_SPEC = _ALL_SPECS["close_codes.json"]
+_HTTP_SPEC = _ALL_SPECS["http_errors.json"]
+_QUESTIONS_SPEC = _ALL_SPECS["questions.json"]
+_STATE_MACHINE_SPEC = _ALL_SPECS["state_machine.json"]
+
+
+def test_all_protocol_spec_files_are_discovered_and_handled() -> None:
+    """S2: Fail loudly if a new spec/protocol/*.json file is added without a test handler."""
+    assert set(_ALL_SPECS.keys()) == HANDLED_SPEC_FILES
+
+
+@pytest.mark.parametrize(
+    "case",
+    [pytest.param(c, id=c["description"]) for c in _VP9_SPEC["parse_cases"]],
+)
+def test_vp9_parse_spec(case: dict[str, Any]) -> None:
+    data = bytes.fromhex(case["hex"])
+    if not case["ok"]:
+        with pytest.raises(V3Error):
+            parse_vp9_header(data)
+        with pytest.raises(V3Error):
+            is_vp9_keyframe(data)
+        return
+
+    info = parse_vp9_header(data)
+    assert info.profile == case["profile"]
+    assert info.is_keyframe is case["is_keyframe"]
+    assert info.show_frame is case["show_frame"]
+    assert info.width == case["width"]
+    assert info.height == case["height"]
+    assert is_vp9_keyframe(data) is case["is_keyframe"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [pytest.param(c, id=c["description"]) for c in _VP9_SPEC["framing_cases"]],
+)
+def test_vp9_framing_spec(case: dict[str, Any]) -> None:
+    seq = int(case["seq"])
+    vp9 = bytes.fromhex(case["vp9_hex"])
+    expected_wire = bytes.fromhex(case["wire_hex"])
+
+    wire = encode_v3_frame(seq, vp9)
+    assert wire == expected_wire
+
+    decoded_seq, decoded_vp9 = decode_v3_frame(wire)
+    assert decoded_seq == seq
+    assert decoded_vp9 == vp9
+
+
+@pytest.mark.parametrize(
+    "case",
+    [pytest.param(c, id=c["description"]) for c in _VP9_SPEC["invalid_wire_cases"]],
+)
+def test_vp9_invalid_wire_spec(case: dict[str, Any]) -> None:
+    wire = bytes.fromhex(case["wire_hex"])
+    with pytest.raises(V3Error):
+        decode_v3_frame(wire)
+
+
+def test_synthetic_vp9_matches_spec_vectors() -> None:
+    assert synthetic_vp9_keyframe(640, 480, bytes.fromhex("aabb")).hex() == "824983420027f01df0aabb"
+    assert synthetic_vp9_keyframe(1280, 720, b"\x01").hex() == "82498342004ff02cf001"
+    assert synthetic_vp9_delta(bytes.fromhex("dead")).hex() == "860000dead"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [pytest.param(c, id=c["description"]) for c in _REPLAY_SPEC["cases"]],
+)
+def test_replay_buffer_spec(case: dict[str, Any]) -> None:
+    buf = ReplayBuffer(
+        max_bytes=int(case["max_bytes"]),
+        max_frames=int(case["max_frames"]),
+    )
+    kf = synthetic_vp9_keyframe(640, 480)
+    delta = synthetic_vp9_delta()
+
+    for step in case["steps"]:
+        op = step["op"]
+        if op == "push_keyframe":
+            if step.get("expect_error"):
+                with pytest.raises(V3Error):
+                    buf.push(kf)
+            else:
+                seq = buf.push(kf)
+                assert seq == step["expect_seq"]
+        elif op == "push_delta":
+            if step.get("expect_error"):
+                with pytest.raises(V3Error):
+                    buf.push(delta)
+            else:
+                seq = buf.push(delta)
+                assert seq == step["expect_seq"]
+        elif op == "apply_server_ack":
+            buf.apply_server_ack(int(step["seq"]))
+            assert buf.seqs == step["expect_seqs"]
+        elif op == "frames_from":
+            frames = buf.frames_from(int(step["seq"]))
+            assert [f.seq for f in frames] == step["expect_seqs"]
+        elif op == "record_result":
+            buf.record_result_received(int(step["seq"]))
+            assert buf.client_ack == step["expect_client_ack"]
+        else:
+            pytest.fail(f"unsupported replay_buffer spec op: {op!r}")
+
+
+def test_replay_buffer_single_gop_exceeding_cap_never_leaves_delta_at_head_p7() -> None:
+    """P7: Single GOP exceeding max_frames/max_bytes clears cleanly; head is always keyframe."""
+    buf = ReplayBuffer(max_bytes=1024 * 1024, max_frames=3)
+    kf = synthetic_vp9_keyframe(320, 240)
+    delta = synthetic_vp9_delta()
+
+    assert buf.push(kf) == 0
+    assert buf.push(delta) == 1
+    assert buf.push(delta) == 2
+    assert buf.seqs == [0, 1, 2]
+
+    # 4th frame in the same GOP exceeds max_frames=3: must NOT leave a delta at head.
+    assert buf.push(delta) == 3
+    assert buf.seqs == []
+    assert buf.total_bytes == 0
+
+    # Subsequent deltas before the next keyframe must also not sit at the head.
+    assert buf.push(delta) == 4
+    assert buf.seqs == []
+
+    # Next keyframe resumes clean buffering with keyframe at head.
+    assert buf.push(kf) == 5
+    assert buf.push(delta) == 6
+    assert buf.seqs == [5, 6]
+    assert buf.frames_from(0)[0].is_keyframe is True
+
+
+@pytest.mark.parametrize(
+    "case",
+    [pytest.param(c, id=f"code-{c['code']}-{c['action']}") for c in _CLOSE_SPEC["cases"]],
+)
+def test_close_codes_spec(case: dict[str, Any]) -> None:
+    disp = classify_close_code(int(case["code"]))
+    assert disp.code == case["code"]
+    assert disp.action == case["action"]
+    assert disp.retryable is case["retryable"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [pytest.param(c, id=f"http-{c['status']}-{c['body_code']}") for c in _HTTP_SPEC["cases"]],
+)
+def test_http_errors_spec(case: dict[str, Any]) -> None:
+    """S2 + P9: Verify HTTP status/body classification matches spec/protocol/http_errors.json."""
+    body = json.dumps({"error": case["body_code"], "message": f"test {case['status']}"})
+    err = classify_http_error(int(case["status"]), body)
+    assert err.status == case["status"]
+    assert err.error_type == case["error_type"]
+    assert err.retryable is case["retryable"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [pytest.param(c, id=c["description"]) for c in _QUESTIONS_SPEC["valid_cases"]],
+)
+def test_questions_valid_spec(case: dict[str, Any]) -> None:
+    """S2: Valid questions from spec/protocol/questions.json pass config & FilterEngine."""
+    q = case["question"]
+    cfg = _build_stream_config(
+        None,
+        questions=[q],
+        model="span-03",
+        fps=5,
+        res=640,
+        answers_per_s=0,
+        metadata=None,
+    )
+    assert len(cfg["questions"]) == 1
+    engine = FilterEngine(cfg["questions"])
+    assert q["id"] in engine.values
+
+
+@pytest.mark.parametrize(
+    "case",
+    [pytest.param(c, id=c["description"]) for c in _QUESTIONS_SPEC["invalid_cases"]],
+)
+def test_questions_invalid_spec(case: dict[str, Any]) -> None:
+    """S2: Invalid questions from spec/protocol/questions.json are rejected with V3Error."""
+    q = case["question"]
+    with pytest.raises(V3Error) as exc_info:
+        _build_stream_config(
+            None,
+            questions=[q],
+            model="span-03",
+            fps=5,
+            res=640,
+            answers_per_s=0,
+            metadata=None,
+        )
+    assert exc_info.value.code == "invalid_config"
+    with pytest.raises(V3Error):
+        FilterEngine([q])
+
+
+def test_state_machine_spec_constants_and_states() -> None:
+    """S2 + P17: SDK timeouts, queue limits, retry statuses, and states match state_machine.json."""
+    assert set(get_args(StreamState)) == set(_STATE_MACHINE_SPEC["states"])
+
+    timeouts = _STATE_MACHINE_SPEC["timeouts_s"]
+    assert timeouts["http_request"] == HTTP_REQUEST_TIMEOUT_S
+    assert timeouts["ws_connect"] == WS_CONNECT_TIMEOUT_S
+    assert timeouts["end_drain"] == END_DRAIN_TIMEOUT_S
+    assert timeouts["ack_interval"] == ACK_INTERVAL_S
+    assert timeouts["default_hold_seconds"] == DEFAULT_HOLD_SECONDS
+
+    limits = _STATE_MACHINE_SPEC["limits"]
+    assert limits["max_result_queue"] == MAX_RESULT_QUEUE
+    assert limits["max_event_queue"] == MAX_EVENT_QUEUE
+    assert limits["max_outbound_queue"] == MAX_OUTBOUND_QUEUE
+
+    assert frozenset(_STATE_MACHINE_SPEC["http_retry_statuses"]) == HTTP_RETRY_STATUSES
+
+
+def test_handshake_503_and_429_are_retryable_in_v3_py1() -> None:
+    """PY1: HTTP 429 and 503 on WS upgrade map to retryable close dispositions in v3."""
+
+    class _Resp:
+        def __init__(self, status_code: int) -> None:
+            self.status_code = status_code
+            self.headers = {"Retry-After": "1"}
+
+    class _Exc(Exception):
+        def __init__(self, status_code: int) -> None:
+            self.response = _Resp(status_code)
+
+    for status in (429, 503, 502, 504, 500):
+        closed = _ws_closed_from_handshake_exc(_Exc(status))
+        assert closed is not None
+        assert closed.http_status == status
+        disp = classify_close_code(closed.code)
+        assert disp.action == "reconnect"
+        assert disp.retryable is True
+
+
+def test_ws_attach_url_replaces_existing_token_and_ack_py2() -> None:
+    """PY2: _build_ws_attach_url replaces token and ack instead of duplicating query params."""
+    url = _build_ws_attach_url(
+        "wss://example.com/v1/streams/s1/ws?foo=1&token=old&ack=99&bar=2",
+        "new_tok",
+        7,
+    )
+    assert "token=old" not in url
+    assert "ack=99" not in url
+    assert "foo=1" in url
+    assert "bar=2" in url
+    assert "token=new_tok" in url
+    assert "ack=7" in url
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"binary-not-text",
+        "not-json{",
+        "[]",
+        json.dumps({}),
+        json.dumps({"type": ""}),
+        json.dumps({"type": 5}),
+        json.dumps({"type": "ack"}),
+        json.dumps({"type": "ack", "seq": True}),
+        json.dumps({"type": "result", "answers": []}),  # PY2: missing seq
+        json.dumps({"type": "result", "seq": 0, "answers": "bad"}),
+        json.dumps({"type": "result", "seq": 0, "answers": [{"question": "door", "value": None}]}),
+        json.dumps(
+            {
+                "type": "result",
+                "seq": 0,
+                "answers": [
+                    {"question": "door", "value": {"yes_no": "not_a_bool"}, "confidence": 0.9}
+                ],
+            }
+        ),
+        json.dumps(
+            {
+                "type": "result",
+                "seq": 0,
+                "answers": [{"question": "people", "value": {"count": "3"}, "confidence": 0.9}],
+            }
+        ),
+        json.dumps(
+            {
+                "type": "result",
+                "seq": 0,
+                "answers": [{"question": "door", "value": {"yes_no": True}, "confidence": "high"}],
+            }
+        ),
+        json.dumps(
+            {
+                "type": "result",
+                "seq": 0,
+                "answers": [
+                    {"question": "door", "value": {"yes_no": True}, "probs": {"yes": "bad"}}
+                ],
+            }
+        ),
+        json.dumps(
+            {
+                "type": "result",
+                "seq": 0,
+                "answers": [{"question": "door", "value": {"yes_no": True}, "onset": "bad"}],
+            }
+        ),
+        json.dumps(
+            {
+                "type": "result",
+                "seq": 0,
+                "answers": [
+                    {"question": "door", "value": {"yes_no": True}, "where": {"point": "bad"}}
+                ],
+            }
+        ),
+    ],
+)
+def test_validate_server_message_rejects_malformed_p2_py2(raw: str | bytes) -> None:
+    """P2 + PY2: Strict validation rejects malformed JSON, missing seq, and bad answer types."""
+    kinds = {"door": "yes_no", "people": "count"}
+    with pytest.raises(V3Error) as exc_info:
+        _validate_server_message(raw, kinds)
+    assert exc_info.value.code == "protocol_error"
+
+
+def test_validate_server_message_ignores_unknown_type_n7() -> None:
+    """N7: Forward-compatible unknown server message types are ignored without protocol_error."""
+    kinds = {"door": "yes_no"}
+    mtype, payload = _validate_server_message(
+        json.dumps({"type": "stats", "fps": 5, "dropped": 0}),
+        kinds,
+    )
+    assert mtype == "ignored"
+    assert payload["type"] == "stats"

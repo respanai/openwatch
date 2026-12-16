@@ -1,0 +1,81 @@
+"""Event signals: things that happen at a moment, with a throttle."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ..events import EventFired, SignalEvent
+from ..observations import Observation
+from ..watches import Watch
+from .base import EventSelector, Signal
+
+__all__ = ["EventSignal"]
+
+
+class EventSignal(Signal):
+    """Emits :class:`EventFired` when the model reports the moment.
+
+    Every occurrence the model reports becomes an :class:`EventFired`; the
+    server already merges the frames of one occurrence into a single fire.
+
+    Args:
+        throttle: notify at most once per this many seconds of video time (0, the
+            default, notifies every occurrence). It is applied when an event is
+            delivered, after any verification, so a fire that verification
+            rejects does not hold back the next real one.
+        min_conf: ignore fires below this confidence (uncalibrated; tune it per
+            weight from recordings).
+    """
+
+    def __init__(self, watch: Watch, *, throttle: float = 0.0, min_conf: float | None = None):
+        if watch.type != "moment":
+            raise TypeError(f"EventSignal needs an Event watch, got {type(watch).__name__}")
+        if throttle < 0:
+            raise ValueError("throttle must be >= 0")
+        super().__init__(watch)
+        self.throttle = throttle
+        self.min_conf = min_conf
+        self.last_fired: float | None = None
+        self.count = 0
+        self._last_delivered: float | None = None
+
+    @property
+    def fired(self) -> EventSelector[EventFired]:
+        return EventSelector(EventFired, self.name)
+
+    def update(self, observation: Observation) -> list[SignalEvent]:
+        self.last = observation
+        if not observation.fired:
+            return []
+        conf = observation.conf or 0.0
+        if self.min_conf is not None and conf < self.min_conf:
+            return []
+        onset = float(observation.meta.get("onset", observation.t))
+        self.last_fired = onset
+        self.count += 1
+        return [
+            EventFired(
+                t=onset,
+                name=self.name,
+                source=observation.source,
+                conf=conf,
+                where=observation.where,
+            )
+        ]
+
+    def admit(self, t: float) -> bool:
+        """Delivery gate for ``throttle``: whether a fire at ``t`` may reach handlers now."""
+        if self.throttle <= 0:
+            return True
+        if self._last_delivered is not None and t - self._last_delivered < self.throttle:
+            return False
+        self._last_delivered = t
+        return True
+
+    def reset(self) -> None:
+        self.last = None
+        self.last_fired = None
+        self._last_delivered = None
+
+    def options(self) -> dict[str, Any]:
+        return {"throttle": self.throttle, "min_conf": self.min_conf}

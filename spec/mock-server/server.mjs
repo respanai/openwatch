@@ -1,0 +1,667 @@
+#!/usr/bin/env node
+/**
+ * Shared out-of-process Span-03 v3 scenario mock server for all six OpenWatch SDKs
+ * (Python, TypeScript, Go, Java, Rust, C++).
+ *
+ * Zero external dependencies — requires only Node.js 20+.
+ *
+ * Usage:
+ *   node spec/mock-server/server.mjs --port 0
+ *   # Prints: READY {"url":"http://127.0.0.1:<port>","ws_base":"ws://127.0.0.1:<port>","port":<port>}
+ *
+ * Scenarios (selected via StreamConfig.metadata.scenario):
+ *   - "normal" (default): Validates VP9 keyframe-first & monotonic seqs, answers every frame, advances server ack, handles end cleanly.
+ *   - "send_image": Accepts raw JPEG/PNG binary payloads (simulating span-ingress) and answers every frame.
+ *   - "drop_1011_once": Drops the first WebSocket with close code 1011 after 2 frames, honours ?ack= on reattach, then answers all remaining frames.
+ *   - "replay_duplicate_result": Drops first WS with 1011 after 2 frames, then intentionally re-sends result seq=0 on reattach to test client P4 deduplication.
+ *   - "ack_then_drop_loop": Sends initial ack on every attach, then closes 1011 immediately to test P3 hold-deadline termination.
+ *   - "fatal_on_connect_4001": Accepts WS upgrade, then immediately closes 4001 without sending initial ack (tests P5).
+ *   - "permanent_4001_on_reconnect": Drops first WS with 1011 after 1 frame, then closes reconnect with 4001 (bad token).
+ *   - "clean_close_1000": Sends `ended` + close 1000 after 2 frames (verifies clients transition to closed and reject subsequent sends).
+ *   - "bad_answer": Sends malformed answer values (stringified count, non-boolean yes_no, string confidence) to test strict P2/JV1 validation.
+ *   - "malformed_message": Sends a malformed server JSON frame (`{"type":"result","seq":0,"answers":[{"question":"q","value":null}]}`) to test P2.
+ *   - "cold_start_429": Returns HTTP 429 on first POST /v1/streams for a given cold_start_key, succeeds on second.
+ *   - "one_time_token": Drops first WS with 1011 after 1 frame to force reconnect, then rejects reused token on second attach with 4001.
+ *
+ * Endpoints:
+ *   GET  /healthz
+ *   POST /_reset
+ *   GET  /_inspect/{stream_id}
+ */
+
+import crypto from "node:crypto";
+import http from "node:http";
+
+const WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+function parseArgs(argv) {
+  let port = 0;
+  let host = "127.0.0.1";
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === "--port" && argv[i + 1]) {
+      port = Number.parseInt(argv[i + 1], 10);
+      i += 1;
+    } else if (argv[i] === "--host" && argv[i + 1]) {
+      host = argv[i + 1];
+      i += 1;
+    }
+  }
+  return { host, port };
+}
+
+function encodeWsFrame(opcode, payloadBuf) {
+  const payload = Buffer.isBuffer(payloadBuf) ? payloadBuf : Buffer.from(payloadBuf);
+  const len = payload.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.alloc(2);
+    header[0] = 0x80 | (opcode & 0x0f);
+    header[1] = len;
+  } else if (len < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x80 | (opcode & 0x0f);
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x80 | (opcode & 0x0f);
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, payload]);
+}
+
+function safeWrite(socket, conn, buf) {
+  if (conn.closed || socket.destroyed || socket.writableEnded || !socket.writable) return false;
+  try {
+    socket.write(buf);
+    return true;
+  } catch {
+    conn.closed = true;
+    return false;
+  }
+}
+
+function sendWsText(socket, conn, obj) {
+  return safeWrite(socket, conn, encodeWsFrame(0x1, Buffer.from(JSON.stringify(obj), "utf8")));
+}
+
+function sendWsPong(socket, conn, payload) {
+  return safeWrite(socket, conn, encodeWsFrame(0xa, payload));
+}
+
+function sendWsClose(socket, conn, code = 1000, reason = "") {
+  if (conn.closed) return;
+  conn.closed = true;
+  if (socket.destroyed || socket.writableEnded || !socket.writable) return;
+  const reasonBuf = Buffer.from(reason, "utf8");
+  const payload = Buffer.alloc(2 + reasonBuf.length);
+  payload.writeUInt16BE(code, 0);
+  reasonBuf.copy(payload, 2);
+  try {
+    socket.write(encodeWsFrame(0x8, payload));
+    socket.end();
+  } catch {
+    try {
+      socket.destroy();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function parseWsFrames(state, chunk, isClosed, onFrame) {
+  state.buf = Buffer.concat([state.buf, chunk]);
+  while (!isClosed() && state.buf.length >= 2) {
+    const b0 = state.buf[0];
+    const b1 = state.buf[1];
+    const fin = (b0 & 0x80) !== 0;
+    const opcode = b0 & 0x0f;
+    const masked = (b1 & 0x80) !== 0;
+    let payloadLen = b1 & 0x7f;
+    let offset = 2;
+    if (payloadLen === 126) {
+      if (state.buf.length < 4) return;
+      payloadLen = state.buf.readUInt16BE(2);
+      offset = 4;
+    } else if (payloadLen === 127) {
+      if (state.buf.length < 10) return;
+      payloadLen = Number(state.buf.readBigUInt64BE(2));
+      offset = 10;
+    }
+    const maskLen = masked ? 4 : 0;
+    if (state.buf.length < offset + maskLen + payloadLen) return;
+    let payload = state.buf.subarray(offset + maskLen, offset + maskLen + payloadLen);
+    if (masked) {
+      const mask = state.buf.subarray(offset, offset + 4);
+      const unmasked = Buffer.allocUnsafe(payloadLen);
+      for (let i = 0; i < payloadLen; i += 1) {
+        unmasked[i] = payload[i] ^ mask[i & 3];
+      }
+      payload = unmasked;
+    }
+    state.buf = state.buf.subarray(offset + maskLen + payloadLen);
+
+    if (opcode === 0x0) {
+      state.fragChunks.push(payload);
+      if (fin) {
+        const full = Buffer.concat(state.fragChunks);
+        const op = state.fragOp;
+        state.fragChunks = [];
+        state.fragOp = null;
+        onFrame(op, full);
+      }
+    } else if (!fin && (opcode === 0x1 || opcode === 0x2)) {
+      state.fragOp = opcode;
+      state.fragChunks = [payload];
+    } else {
+      onFrame(opcode, payload);
+    }
+  }
+}
+
+/** Minimal VP9 uncompressed header check (frame_marker, profile, keyframe sync code). */
+function inspectVp9(buf) {
+  if (!buf || buf.length < 1) return { ok: false, isKeyframe: false };
+  const b0 = buf[0];
+  const frameMarker = (b0 >> 6) & 0x03;
+  if (frameMarker !== 2) return { ok: false, isKeyframe: false };
+  const profileLow = (b0 >> 5) & 0x01;
+  const profileHigh = (b0 >> 4) & 0x01;
+  const profile = (profileHigh << 1) | profileLow;
+  let bitPos = 4;
+  if (profile === 3) {
+    const reserved = (b0 >> 3) & 0x01;
+    if (reserved !== 0) return { ok: false, isKeyframe: false };
+    bitPos = 5;
+  }
+  const readBit = (pos) => {
+    const byteIdx = pos >> 3;
+    if (byteIdx >= buf.length) return -1;
+    return (buf[byteIdx] >> (7 - (pos & 7))) & 0x01;
+  };
+  const showExisting = readBit(bitPos);
+  if (showExisting < 0) return { ok: false, isKeyframe: false };
+  if (showExisting === 1) {
+    return { ok: true, isKeyframe: false };
+  }
+  const frameType = readBit(bitPos + 1);
+  if (frameType < 0) return { ok: false, isKeyframe: false };
+  const isKeyframe = frameType === 0;
+  if (isKeyframe) {
+    // Expect sync code 0x49 0x83 0x42 at byte 1..3 (for profiles 0-2) plus at least 1 more byte for color/size.
+    if (buf.length < 5) return { ok: false, isKeyframe: false };
+    if (buf[1] !== 0x49 || buf[2] !== 0x83 || buf[3] !== 0x42) {
+      return { ok: false, isKeyframe: false };
+    }
+  }
+  return { ok: true, isKeyframe };
+}
+
+function buildAnswers(questions, seq, scenario) {
+  return (questions || []).map((q) => {
+    const kind = q.type;
+    if (kind === "yes_no") {
+      if (scenario === "bad_answer" && seq === 0) {
+        return { question: q.id, value: { yes_no: "not_a_bool" }, confidence: "high", heatmap: null };
+      }
+      return { question: q.id, value: { yes_no: seq >= 1 }, confidence: 0.95, heatmap: null };
+    }
+    if (kind === "count") {
+      const countVal = scenario === "bad_answer" && seq === 0 ? "3" : Number(seq + 1);
+      const confVal = scenario === "bad_answer" && seq === 0 ? "0.9" : 0.9;
+      return { question: q.id, value: { count: countVal }, confidence: confVal, heatmap: null };
+    }
+    if (kind === "moment") {
+      return { question: q.id, value: { moment: seq === 1 }, confidence: 0.92, heatmap: null };
+    }
+    if (kind && typeof kind === "object" && Array.isArray(kind.choice)) {
+      const idx = seq % kind.choice.length;
+      return { question: q.id, value: { choice: kind.choice[idx] }, confidence: 0.9, heatmap: null };
+    }
+    if (kind && typeof kind === "object" && kind.points) {
+      return {
+        question: q.id,
+        value: { points: [{ x: 0.5, y: 0.5, score: 0.9 }] },
+        confidence: 0.9,
+        heatmap: null,
+      };
+    }
+    if (kind && typeof kind === "object" && kind.boxes) {
+      return {
+        question: q.id,
+        value: { boxes: [{ x0: 0.1, y0: 0.1, x1: 0.6, y1: 0.6, score: 0.9 }] },
+        confidence: 0.9,
+        heatmap: null,
+      };
+    }
+    return { question: q.id, value: { yes_no: true }, confidence: 0.9, heatmap: null };
+  });
+}
+
+const streams = new Map();
+let nextId = 1;
+const coldStartSeen = new Set();
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let settled = false;
+    const done = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      fn(val);
+    };
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => done(resolve, Buffer.concat(chunks).toString("utf8")));
+    req.on("aborted", () => done(reject, new Error("request aborted")));
+    req.on("close", () => {
+      if (!req.complete) {
+        done(reject, new Error("request closed before completion"));
+      }
+    });
+    req.on("error", (err) => done(reject, err));
+  });
+}
+
+function hasBearerAuth(req) {
+  const auth = req.headers.authorization || "";
+  return typeof auth === "string" && auth.startsWith("Bearer ") && auth.slice(7).trim().length > 0;
+}
+
+const { host, port } = parseArgs(process.argv.slice(2));
+let boundPort = port;
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url || "/", `http://${host}:${boundPort}`);
+  const pathname = url.pathname;
+
+  if (req.method === "GET" && pathname === "/healthz") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, service: "openwatch-spec-mock-server" }));
+    return;
+  }
+
+  if (req.method === "POST" && pathname === "/_reset") {
+    streams.clear();
+    coldStartSeen.clear();
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+
+  const inspectMatch = pathname.match(/^\/_inspect\/([^/]+)$/);
+  if (req.method === "GET" && inspectMatch) {
+    const rec = streams.get(inspectMatch[1]);
+    if (!rec) {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "not_found" }));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        id: rec.id,
+        scenario: rec.scenario,
+        attach_count: rec.attachCount,
+        server_ack: rec.serverAck,
+        client_ack: rec.clientAck,
+        received_seqs: rec.receivedSeqs,
+        duplicate_seqs: rec.duplicateSeqs,
+        post_reconnect_duplicate_seqs: rec.postReconnectDuplicateSeqs,
+        out_of_order_seqs: rec.outOfOrderSeqs,
+        vp9_errors: rec.vp9Errors,
+        image_count: rec.imageCount,
+        deleted: rec.deleted,
+        status: rec.status,
+      }),
+    );
+    return;
+  }
+
+  // Enforce Bearer auth on all /v1/streams endpoints.
+  if (pathname.startsWith("/v1/streams") && !hasBearerAuth(req)) {
+    res.writeHead(401, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "unauthorized", message: "missing or empty Bearer token" }));
+    return;
+  }
+
+  if (req.method === "POST" && pathname === "/v1/streams") {
+    let raw;
+    try {
+      raw = await readBody(req);
+    } catch {
+      if (!res.writableEnded && !res.destroyed) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "invalid_request", message: "aborted request body" }));
+      }
+      return;
+    }
+    let body;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "invalid_request", message: "invalid JSON" }));
+      return;
+    }
+    if (body === null || typeof body !== "object" || Array.isArray(body)) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "invalid_request", message: "JSON body must be an object" }));
+      return;
+    }
+    const scenario = body?.metadata?.scenario || "normal";
+    const holdSeconds =
+      body?.metadata?.hold_seconds !== undefined ? Number(body.metadata.hold_seconds) : 60;
+    if (scenario === "cold_start_429") {
+      const key = String(body?.metadata?.cold_start_key || "default");
+      if (!coldStartSeen.has(key)) {
+        coldStartSeen.add(key);
+        res.writeHead(429, { "Content-Type": "application/json", "Retry-After": "1" });
+        res.end(JSON.stringify({ error: "capacity_exceeded", message: "no GPU slots available" }));
+        return;
+      }
+    }
+    const id = `str_mock_${nextId++}`;
+    const token = `wst_mock_${id}`;
+    const record = {
+      id,
+      token,
+      scenario,
+      holdSeconds,
+      questions: body.questions || [],
+      fps: body.fps || 5,
+      status: "open",
+      attachCount: 0,
+      serverAck: 0,
+      clientAck: 0,
+      receivedSeqs: [],
+      seenSeqs: new Set(),
+      duplicateSeqs: [],
+      postReconnectDuplicateSeqs: [],
+      outOfOrderSeqs: [],
+      vp9Errors: [],
+      imageCount: 0,
+      deleted: false,
+      createdAt: Date.now(),
+    };
+    streams.set(id, record);
+    res.writeHead(201, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        id,
+        ws_url: `ws://${host}:${boundPort}/v1/streams/${id}/ws`,
+        token,
+        hold_seconds: holdSeconds,
+      }),
+    );
+    return;
+  }
+
+  const streamMatch = pathname.match(/^\/v1\/streams\/([^/]+)$/);
+  if (streamMatch) {
+    const rec = streams.get(streamMatch[1]);
+    if (!rec) {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "not_found", message: "stream not found" }));
+      return;
+    }
+    if (req.method === "GET") {
+      const lastIn = rec.receivedSeqs.length ? rec.receivedSeqs[rec.receivedSeqs.length - 1] : null;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          id: rec.id,
+          status: rec.status,
+          last_seq_in: lastIn,
+          last_result_out: lastIn,
+          delay_ms: 4.0,
+          elapsed_s: (Date.now() - rec.createdAt) / 1000,
+        }),
+      );
+      return;
+    }
+    if (req.method === "DELETE") {
+      rec.deleted = true;
+      rec.status = "ended";
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+  }
+
+  res.writeHead(404, { "Content-Type": "application/json" });
+  res.end(JSON.stringify({ error: "not_found" }));
+});
+
+server.on("upgrade", (req, socket) => {
+  const conn = { closed: false };
+  socket.on("error", () => {
+    conn.closed = true;
+  });
+  socket.on("close", () => {
+    conn.closed = true;
+  });
+
+  const url = new URL(req.url || "/", `http://${host}:${boundPort}`);
+  const wsMatch = url.pathname.match(/^\/v1\/streams\/([^/]+)\/ws$/);
+  const key = req.headers["sec-websocket-key"];
+  if (!wsMatch || !key) {
+    try {
+      socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+      socket.destroy();
+    } catch {
+      // ignore
+    }
+    return;
+  }
+
+  const accept = crypto.createHash("sha1").update(key + WS_MAGIC).digest("base64");
+  safeWrite(
+    socket,
+    conn,
+    Buffer.from(
+      [
+        "HTTP/1.1 101 Switching Protocols",
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        `Sec-WebSocket-Accept: ${accept}`,
+        "",
+        "",
+      ].join("\r\n"),
+      "utf8",
+    ),
+  );
+
+  const rec = streams.get(wsMatch[1]);
+  const token = url.searchParams.get("token");
+  const queryAckRaw = url.searchParams.get("ack");
+  const queryAck = queryAckRaw !== null ? Number.parseInt(queryAckRaw, 10) : 0;
+  if (Number.isFinite(queryAck) && queryAck > rec?.clientAck) {
+    rec.clientAck = queryAck;
+  }
+
+  if (!rec || rec.deleted) {
+    sendWsClose(socket, conn, 4004, rec?.deleted ? "stream deleted" : "no such stream");
+    return;
+  }
+  if (token !== rec.token) {
+    sendWsClose(socket, conn, 4001, "bad token");
+    return;
+  }
+
+  rec.attachCount += 1;
+  if (rec.scenario === "fatal_on_connect_4001") {
+    sendWsClose(socket, conn, 4001, "unauthorized on connect");
+    return;
+  }
+  if (rec.scenario === "one_time_token" && rec.attachCount > 1) {
+    sendWsClose(socket, conn, 4001, "token already used");
+    return;
+  }
+  if (rec.scenario === "permanent_4001_on_reconnect" && rec.attachCount > 1) {
+    sendWsClose(socket, conn, 4001, "revoked token");
+    return;
+  }
+
+  // Per Span-03 v3: first message on every attach is server ack.
+  sendWsText(socket, conn, { type: "ack", seq: rec.serverAck });
+
+  if (rec.scenario === "ack_then_drop_loop") {
+    setTimeout(() => {
+      sendWsClose(socket, conn, 1011, "repeated drop after ack");
+    }, 30);
+    return;
+  }
+
+  const state = { buf: Buffer.alloc(0), fragOp: null, fragChunks: [] };
+  let lastAttachSeq = null;
+  const attachSeen = new Set();
+
+  socket.on("data", (chunk) => {
+    if (conn.closed) return;
+    parseWsFrames(
+      state,
+      chunk,
+      () => conn.closed,
+      (opcode, payload) => {
+        if (conn.closed) return;
+        if (opcode === 0x9) {
+          sendWsPong(socket, conn, payload);
+          return;
+        }
+        if (opcode === 0x8) {
+          sendWsClose(socket, conn, 1000, "");
+          return;
+        }
+        if (opcode === 0x1) {
+          let msg;
+          try {
+            msg = JSON.parse(payload.toString("utf8"));
+          } catch {
+            sendWsClose(socket, conn, 4400, "invalid json");
+            return;
+          }
+          if (msg.type === "ack" && typeof msg.seq === "number") {
+            rec.clientAck = Math.max(rec.clientAck, msg.seq);
+          } else if (msg.type === "end") {
+            rec.status = "ended";
+            sendWsText(socket, conn, {
+              type: "ended",
+              reason: "client_ended",
+              duration_s: (Date.now() - rec.createdAt) / 1000,
+            });
+            sendWsClose(socket, conn, 1000, "ended");
+          }
+          return;
+        }
+        if (opcode === 0x2) {
+          let seq;
+          if (rec.scenario === "send_image") {
+            seq = rec.imageCount;
+            rec.imageCount += 1;
+            rec.receivedSeqs.push(seq);
+          } else {
+            if (payload.length <= 8) {
+              sendWsClose(socket, conn, 4400, "short binary frame");
+              return;
+            }
+            seq = Number(payload.readBigUInt64BE(0));
+            const vp9Body = payload.subarray(8);
+            const vp9 = inspectVp9(vp9Body);
+            if (!vp9.ok) {
+              rec.vp9Errors.push({ seq, reason: "invalid_vp9" });
+              sendWsClose(socket, conn, 4400, "invalid vp9 header");
+              return;
+            }
+            if (lastAttachSeq === null && !vp9.isKeyframe) {
+              rec.vp9Errors.push({ seq, reason: "first_frame_not_keyframe" });
+              sendWsClose(socket, conn, 4400, "first frame on attach must be keyframe");
+              return;
+            }
+            if (lastAttachSeq !== null && seq !== lastAttachSeq + 1) {
+              rec.outOfOrderSeqs.push({ prev: lastAttachSeq, got: seq });
+              sendWsClose(socket, conn, 4400, `non-monotonic seq ${seq} after ${lastAttachSeq}`);
+              return;
+            }
+            lastAttachSeq = seq;
+            rec.receivedSeqs.push(seq);
+            if (rec.seenSeqs.has(seq)) {
+              rec.duplicateSeqs.push(seq);
+            } else {
+              rec.seenSeqs.add(seq);
+            }
+            if (attachSeen.has(seq)) {
+              rec.postReconnectDuplicateSeqs.push(seq);
+            } else {
+              attachSeen.add(seq);
+            }
+          }
+
+          if (
+            (rec.scenario === "drop_1011_once" || rec.scenario === "replay_duplicate_result") &&
+            rec.attachCount === 1 &&
+            rec.receivedSeqs.length >= 2
+          ) {
+            sendWsClose(socket, conn, 1011, "simulated gpu move");
+            return;
+          }
+          if (
+            (rec.scenario === "permanent_4001_on_reconnect" || rec.scenario === "one_time_token") &&
+            rec.attachCount === 1
+          ) {
+            sendWsClose(socket, conn, 1011, "drop to force reconnect");
+            return;
+          }
+
+          if (rec.scenario === "malformed_message" && seq === 0) {
+            sendWsText(socket, conn, {
+              type: "result",
+              seq: 0,
+              answers: [{ question: rec.questions[0]?.id || "q", value: null }],
+              latency_ms: 1.0,
+            });
+            return;
+          }
+
+          // Honour ?ack= on reattach unless scenario intentionally tests duplicate-result dedup.
+          const shouldAnswer =
+            rec.scenario === "replay_duplicate_result" ||
+            rec.attachCount === 1 ||
+            seq >= rec.clientAck;
+
+          if (shouldAnswer) {
+            const answers = buildAnswers(rec.questions, seq, rec.scenario);
+            sendWsText(socket, conn, { type: "result", seq, answers, latency_ms: 3.5 });
+          }
+
+          if (rec.scenario === "clean_close_1000" && rec.receivedSeqs.length >= 2) {
+            rec.status = "ended";
+            sendWsText(socket, conn, { type: "ended", reason: "server_closed", duration_s: 0.4 });
+            sendWsClose(socket, conn, 1000, "normal");
+            return;
+          }
+
+          if (seq > 0 && seq % 3 === 0) {
+            rec.serverAck = Math.max(rec.serverAck, seq);
+            sendWsText(socket, conn, { type: "ack", seq: rec.serverAck });
+          }
+        }
+      },
+    );
+  });
+});
+
+server.listen(port, host, () => {
+  const addr = server.address();
+  boundPort = typeof addr === "object" && addr ? addr.port : port;
+  process.stdout.write(
+    `READY ${JSON.stringify({
+      url: `http://${host}:${boundPort}`,
+      ws_base: `ws://${host}:${boundPort}`,
+      port: boundPort,
+    })}\n`,
+  );
+});
+
+process.on("SIGTERM", () => server.close(() => process.exit(0)));

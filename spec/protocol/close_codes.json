@@ -1,0 +1,17 @@
+{
+  "$comment": "Canonical Span-03 v3 WebSocket close code policy shared across all six OpenWatch SDKs.",
+  "cases": [
+    { "code": 1000, "action": "clean_end", "retryable": false },
+    { "code": 1001, "action": "reconnect", "retryable": true },
+    { "code": 1005, "action": "reconnect", "retryable": true },
+    { "code": 1006, "action": "reconnect", "retryable": true },
+    { "code": 1011, "action": "reconnect", "retryable": true },
+    { "code": 1012, "action": "reconnect", "retryable": true },
+    { "code": 1013, "action": "reconnect", "retryable": true },
+    { "code": 4001, "action": "fatal_auth", "retryable": false },
+    { "code": 4004, "action": "fatal_not_found", "retryable": false },
+    { "code": 4009, "action": "fatal_conflict", "retryable": false },
+    { "code": 4400, "action": "fatal_protocol", "retryable": false },
+    { "code": 4402, "action": "fatal_credits", "retryable": false }
+  ]
+}

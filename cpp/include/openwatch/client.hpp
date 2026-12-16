@@ -1,0 +1,207 @@
+#pragma once
+
+#include "openwatch/engine.hpp"
+#include "openwatch/error.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace openwatch {
+
+constexpr const char* DEFAULT_BASE_URL = "https://gateway.respan.ai";
+constexpr const char* DEFAULT_MODEL = "span-03";
+constexpr size_t MIN_CHOICE_OPTIONS = 2;
+constexpr size_t MAX_CHOICE_OPTIONS = 32;
+
+// Canonical Span-03 v3 timeout & queue limit constants (spec/protocol/state_machine.json)
+constexpr int HTTP_REQUEST_TIMEOUT_S = 30;
+constexpr int WS_CONNECT_TIMEOUT_S = 15;
+constexpr int END_DRAIN_TIMEOUT_S = 5;
+constexpr int ACK_INTERVAL_S = 1;
+constexpr uint64_t DEFAULT_HOLD_SECONDS = 60;
+constexpr size_t MAX_RESULT_QUEUE = 1024;
+constexpr size_t MAX_EVENT_QUEUE = 1024;
+constexpr size_t MAX_OUTBOUND_QUEUE = 1024;
+constexpr size_t MAX_WS_TX_BUFFER_BYTES = 16 * 1024 * 1024;
+
+enum class StreamState {
+    Connecting,
+    Open,
+    Reconnecting,
+    Closing,
+    Closed,
+    Failed,
+};
+
+inline std::string stream_state_to_string(StreamState state) {
+    switch (state) {
+        case StreamState::Connecting:   return "connecting";
+        case StreamState::Open:         return "open";
+        case StreamState::Reconnecting: return "reconnecting";
+        case StreamState::Closing:      return "closing";
+        case StreamState::Closed:       return "closed";
+        case StreamState::Failed:       return "failed";
+    }
+    return "closed";
+}
+
+struct CreateStreamResponse {
+    std::string id;
+    std::string ws_url;
+    std::string token;
+    uint64_t hold_seconds = 60;
+
+    static CreateStreamResponse from_json(const nlohmann::json& j);
+    nlohmann::json to_json() const;
+};
+
+struct StreamStatus {
+    std::string id;
+    std::optional<std::string> status;
+    std::optional<uint64_t> last_seq_in;
+    std::optional<uint64_t> last_result_out;
+    std::optional<double> delay_ms;
+    std::optional<double> elapsed_s;
+
+    static StreamStatus from_json(const nlohmann::json& j);
+    nlohmann::json to_json() const;
+};
+
+class OpenWatchClient;
+
+/// An open Span-03 v3 live stream (RAII, move-only, thread-safe).
+///
+/// Manages background WebSocket I/O, bidirectional acks, keyframe-aligned VP9 replay on
+/// transient disconnects (1001/1006/1011), zero-duplicate sequencing across reconnects,
+/// fail-fast on permanent close codes (4001/4004/4009/4400/4402), and client-side 8-Filter
+/// state/event/timeline tracking.
+class LiveStream {
+public:
+    LiveStream(LiveStream&& other) noexcept;
+    LiveStream& operator=(LiveStream&& other) noexcept;
+    ~LiveStream();
+
+    LiveStream(const LiveStream&) = delete;
+    LiveStream& operator=(const LiveStream&) = delete;
+
+    std::string stream_id() const;
+    uint8_t fps() const;
+
+    void set_max_fps(std::optional<double> max_fps);
+    bool should_send() const;
+
+    /// Push one raw VP9 frame (seq=0 must be a keyframe).
+    /// Returns assigned sequence number. Never drops already-encoded VP9 frames.
+    std::optional<uint64_t> send_vp9(const uint8_t* data, size_t len);
+    std::optional<uint64_t> send_vp9(const std::vector<uint8_t>& vp9_bytes);
+
+    /// Push one raw JPEG/PNG/WebP image frame to an ingress edge transcoder (e.g. `span-ingress`).
+    /// Skips local VP9 header validation and forwards raw image bytes.
+    std::optional<uint64_t> send_image(const uint8_t* data, size_t len);
+    std::optional<uint64_t> send_image(const std::vector<uint8_t>& image_bytes);
+
+    /// Wait for the next raw FrameResult JSON object, or std::nullopt on timeout or clean stream end.
+    /// Throws OpenWatchError if the stream failed fatally (e.g. 4001/4004 or reconnect timeout).
+    std::optional<nlohmann::json> receive_result(int64_t timeout_ms = 5000);
+    std::optional<std::string> receive_result_json(int64_t timeout_ms = 5000);
+
+    /// Wait for the next filtered StreamEvent, or std::nullopt on timeout or stream end.
+    std::optional<StreamEvent> receive_event(int64_t timeout_ms = 5000);
+    std::optional<std::string> receive_event_json(int64_t timeout_ms = 5000);
+
+    /// Snapshot of current filtered watch values.
+    nlohmann::json values() const;
+    std::string values_json() const;
+
+    /// Snapshot of all emitted timeline events as a JSON array string.
+    std::string events_json() const;
+
+    /// Formatted human- and LLM-readable timeline summary.
+    std::string timeline_text() const;
+
+    /// Latest server ack (frames below this seq have been durably committed and trimmed).
+    uint64_t server_ack() const;
+
+    /// Latest client ack (results below this seq have been received).
+    uint64_t client_ack() const;
+
+    /// Current connection lifecycle state (connecting/open/reconnecting/closing/closed/failed).
+    StreamState state() const;
+
+    /// Fatal error that caused the stream to transition to Failed, or std::nullopt on clean end/open.
+    std::optional<OpenWatchError> last_error() const;
+
+    /// Gracefully flush outbound frames, send `{"type":"end"}`, drain up to 5s, and delete stream.
+    void close();
+
+private:
+    friend class OpenWatchClient;
+    struct Impl;
+    explicit LiveStream(std::shared_ptr<Impl> impl);
+
+    std::shared_ptr<Impl> impl_;
+};
+
+/// HTTP + WebSocket client for the OpenWatch Span-03 v3 API (`/v1/streams`).
+class OpenWatchClient {
+public:
+    explicit OpenWatchClient(
+        const std::string& api_key,
+        const std::string& base_url = DEFAULT_BASE_URL
+    );
+
+    const std::string& base_url() const noexcept { return base_url_; }
+
+    /// Validate a StreamConfig JSON object before creating a stream.
+    static void validate_config(const nlohmann::json& config);
+
+    /// `POST /v1/streams` — create a v3 stream and obtain its WebSocket URL and token.
+    CreateStreamResponse create_stream(const nlohmann::json& config) const;
+    CreateStreamResponse create_stream(const std::string& config_json) const;
+    CreateStreamResponse create_stream(const char* config_json) const {
+        return create_stream(std::string(config_json ? config_json : ""));
+    }
+
+    /// `GET /v1/streams/{id}` — inspect stream status, last seq in/out, and delay.
+    StreamStatus get_stream(const std::string& stream_id) const;
+
+    /// `DELETE /v1/streams/{id}` — terminate and clean up a stream.
+    void delete_stream(const std::string& stream_id) const;
+
+    /// Create a stream via `POST /v1/streams` and attach to its v3 WebSocket.
+    LiveStream connect(
+        const nlohmann::json& config,
+        const nlohmann::json& filters = nlohmann::json::object()
+    ) const;
+    LiveStream connect(
+        const std::string& config_json,
+        const std::string& filters_json = ""
+    ) const;
+    LiveStream connect(
+        const char* config_json,
+        const char* filters_json = ""
+    ) const {
+        return connect(
+            std::string(config_json ? config_json : ""),
+            std::string(filters_json ? filters_json : "")
+        );
+    }
+
+private:
+    friend class LiveStream;
+    void delete_stream_with_timeout(const std::string& stream_id, int timeout_secs, bool retry = false) const;
+
+    std::string api_key_;
+    std::string base_url_;
+};
+
+using Client = OpenWatchClient;
+using Stream = LiveStream;
+
+} // namespace openwatch

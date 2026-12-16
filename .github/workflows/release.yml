@@ -1,0 +1,257 @@
+name: Release SDKs
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and verify all packages without publishing"
+        required: true
+        type: boolean
+        default: true
+
+      target:
+        description: "Publish all SDKs or retry one registry from a version tag"
+        type: choice
+        required: true
+        default: all
+        options: [all, pypi, npm, crates, github-packages, central]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-versions:
+    runs-on: ubuntu-latest
+    outputs:
+      semver: ${{ steps.check.outputs.semver }}
+      is_prerelease: ${{ steps.check.outputs.is_prerelease }}
+      dry_run: ${{ steps.check.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify manifest versions match tag
+        id: check
+        run: |
+          python3 - <<'PY'
+          import json, os, re, xml.etree.ElementTree as ET
+
+          dry_run = os.environ.get("INPUT_DRY_RUN", "false").lower() == "true"
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          js_ver = json.load(open("js/package.json"))["version"]
+
+          if not dry_run and not os.environ["GITHUB_REF"].startswith("refs/tags/v"):
+              raise SystemExit("Select a version tag to publish")
+
+          if ref_name.startswith("v"):
+              tag_ver = ref_name[1:]
+          else:
+              tag_ver = js_ver
+
+          # Convert semver prerelease (e.g. 0.1.0-alpha.2) to PEP 440 (0.1.0a2)
+          py_expected = re.sub(r"-alpha\.(\d+)$", r"a\1", tag_ver)
+          py_expected = re.sub(r"-beta\.(\d+)$", r"b\1", py_expected)
+          py_expected = re.sub(r"-rc\.(\d+)$", r"rc\1", py_expected)
+
+          py_text = open("python/src/openwatch/_version.py").read()
+          py_ver = re.search(r'__version__\s*=\s*"([^"]+)"', py_text).group(1)
+
+          rust_text = open("rust/Cargo.toml").read()
+          rust_ver = re.search(r'version\s*=\s*"([^"]+)"', rust_text).group(1)
+
+          pom = ET.parse("java/pom.xml").getroot()
+          ns = {"m": "http://maven.apache.org/POM/4.0.0"}
+          java_ver = pom.find("m:version", ns).text.strip()
+
+          assert js_ver == tag_ver, f"js/package.json ({js_ver}) != tag ({tag_ver})"
+          assert rust_ver == tag_ver, f"rust/Cargo.toml ({rust_ver}) != tag ({tag_ver})"
+          assert java_ver == tag_ver, f"java/pom.xml ({java_ver}) != tag ({tag_ver})"
+          assert py_ver == py_expected, f"python/_version.py ({py_ver}) != expected ({py_expected})"
+
+          is_pre = "true" if "-" in tag_ver else "false"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"semver={tag_ver}\n")
+              out.write(f"is_prerelease={is_pre}\n")
+              out.write(f"dry_run={'true' if dry_run else 'false'}\n")
+          print(f"Verified all manifests for v{tag_ver} (python={py_ver}, prerelease={is_pre}, dry_run={dry_run})")
+          PY
+        env:
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+
+  publish-python:
+    needs: verify-versions
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    environment: pypi
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build wheel and sdist
+        working-directory: python
+        run: |
+          python -m pip install --upgrade pip build twine
+          python -m build
+          twine check dist/*
+      - name: Upload Python artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: python/dist/*
+      - name: Publish to PyPI
+        if: needs.verify-versions.outputs.dry_run == 'false' && (!inputs.target || inputs.target == 'all' || inputs.target == 'pypi')
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python/dist/
+
+
+  publish-npm:
+    needs: verify-versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - name: Build and verify TypeScript package
+        working-directory: js
+        run: |
+          npm ci
+          npm run build
+          npm pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-dist
+          path: js/openwatch-*.tgz
+      - name: Publish to npm
+        if: needs.verify-versions.outputs.dry_run == 'false' && (!inputs.target || inputs.target == 'all' || inputs.target == 'npm') && env.NODE_AUTH_TOKEN != ''
+        working-directory: js
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ "${{ needs.verify-versions.outputs.is_prerelease }}" = "true" ]; then
+            npm publish ./openwatch-*.tgz --access public --tag alpha
+          else
+            npm publish ./openwatch-*.tgz --access public
+          fi
+
+  publish-rust:
+    needs: verify-versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify crates.io package
+        working-directory: rust
+        run: cargo package -p openwatch --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-dist
+          path: rust/target/package/openwatch-*.crate
+      - name: Publish to crates.io
+        if: needs.verify-versions.outputs.dry_run == 'false' && (!inputs.target || inputs.target == 'all' || inputs.target == 'crates') && env.CARGO_REGISTRY_TOKEN != ''
+        working-directory: rust
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish -p openwatch --locked
+
+  publish-java:
+    needs: verify-versions
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Build and verify Java JARs
+        working-directory: java
+        run: mvn --batch-mode verify
+      - name: Upload Java artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: java-dist
+          path: java/target/openwatch-*.jar
+      - name: Publish to GitHub Packages
+        if: needs.verify-versions.outputs.dry_run == 'false' && (!inputs.target || inputs.target == 'all' || inputs.target == 'github-packages')
+        working-directory: java
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cat > /tmp/gh-settings.xml <<'EOF'
+          <settings>
+            <servers>
+              <server>
+                <id>github</id>
+                <username>${env.GITHUB_ACTOR}</username>
+                <password>${env.GITHUB_TOKEN}</password>
+              </server>
+            </servers>
+          </settings>
+          EOF
+          mvn --batch-mode -s /tmp/gh-settings.xml deploy -DskipTests
+      - name: Publish to Maven Central (when configured)
+        if: needs.verify-versions.outputs.dry_run == 'false' && (!inputs.target || inputs.target == 'all' || inputs.target == 'central') && env.CENTRAL_USER != '' && env.CENTRAL_PASS != '' && env.GPG_KEY != ''
+        working-directory: java
+        env:
+          CENTRAL_USER: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          CENTRAL_PASS: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          GPG_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          echo "$GPG_KEY" | gpg --batch --import
+          cat > /tmp/central-settings.xml <<'EOF'
+          <settings>
+            <servers>
+              <server>
+                <id>central</id>
+                <username>${env.CENTRAL_USER}</username>
+                <password>${env.CENTRAL_PASS}</password>
+              </server>
+            </servers>
+          </settings>
+          EOF
+          mvn --batch-mode -s /tmp/central-settings.xml -Pcentral deploy -DskipTests
+
+  github-release:
+    permissions:
+      contents: write
+    needs: [verify-versions, publish-python, publish-npm, publish-rust, publish-java]
+    if: needs.verify-versions.outputs.dry_run == 'false' && startsWith(github.ref, 'refs/tags/v') && (!inputs.target || inputs.target == 'all')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+      - name: Assemble SDK downloads and checksums
+        env:
+          VERSION: ${{ needs.verify-versions.outputs.semver }}
+        run: |
+          mkdir dist
+          cp release-artifacts/*/* dist/
+          cp java/pom.xml "dist/openwatch-$VERSION.pom"
+          for sdk in go cpp; do
+            git archive --format=tar.gz --prefix="openwatch-$VERSION/" -o "dist/openwatch-$sdk-$VERSION.tar.gz" HEAD "$sdk" spec
+          done
+          (cd dist && sha256sum openwatch-* > SHA256SUMS)
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ needs.verify-versions.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: dist/*

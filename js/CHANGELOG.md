@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [0.1.0-alpha.2]
+
+### Fixed
+
+- All clients now default to the public API at `https://gateway.respan.ai`. Explicit endpoint overrides still take precedence.
+
+### Added
+
+- `Span03`, a fetch-only client for Node 20+, edge runtimes and browsers, with one method per
+  endpoint (`createStream`, `sendFrame`, `ask`, `getStream`, `closeStream`, `models`, `health`,
+  `waitUntilReady`). Typed errors keyed by the API's error code, and the Python SDK's retry
+  policy: cold starts (`503 engine_starting`) and busy servers on open (`429`, `409 model_busy`)
+  are waited out, idempotent requests are retried after transport errors, and a frame upload is
+  never resent once it may have reached the server. `baseUrl` may point at a proxy, in which
+  case no key is needed in the browser.
+- Response parsers that keep unknown fields and treat `null` lists as empty, with model alias
+  helpers (`resolveModel`, `weightOf`, `qualifyModel`, `sameWeight`).
+- `openwatch/next`: `createOpenWatchProxy()`, route handlers that forward Span-03 endpoints with
+  the server's `SPAN03_API_KEY` behind a required `authorize(request)` hook. It forwards only
+  Span-03 endpoints, never forwards cookies, caps request bodies and can add upstream headers
+  (for example a Cloudflare Access service token).
+- Watches named for what they mean: `Event`, `Condition`, `Category`, `Count` and `Location`
+  (box or point), with templates and `[name=]type:text|option` specs that accept SDK names and
+  API types.
+- Signals with the Python SDK's semantics: `EventSignal` (`throttle` applied at delivery, after
+  verification), `StateSignal` (`debounce`, `hysteresis`, `minConf`, `maxGap`, backdated starts),
+  `CountSignal` (median `window`, `deadband`, round-half-to-even levels) and `LocationSignal`.
+- Shared conformance cases in `spec/signals/*.json`, run by both SDKs.
+- `Session`: live, exhaustive and replay_realtime send modes, the stream lease state machine,
+  transparent reopen on the same weight, optional following of the latest weight, shortcuts
+  (`event`, `condition`, `category`, `count`, `locate`), handlers (`parallel`, `serial`,
+  `skip_if_busy`), custom events, ask-based and custom verification, `subscribe()` iterators,
+  a `Timeline` with `toText()`, snapshots and stats. `FrameAnswered` carries the answered frame.
+- Sources: `VideoElementSource` (samples a playing `<video>` at the playhead, or extracts every
+  frame of a file by seeking; `fromFile()` for uploads) and `Images`, plus a frame bus and a
+  ring buffer of recent frames.

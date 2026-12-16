@@ -1,0 +1,193 @@
+//! Error types for OpenWatch v3 HTTP, WebSocket, and codec operations.
+
+use serde::Deserialize;
+use thiserror::Error;
+
+/// Canonical error codes returned by the Span-03 v3 controller or client transport.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ErrorCode {
+    Unauthorized,
+    NotFound,
+    NoRoom,
+    UnknownModel,
+    OutOfCredits,
+    AlreadyAttached,
+    BadFrame,
+    BadRequest,
+    InvalidInput,
+    Transport,
+    Server,
+    Other(String),
+}
+
+impl ErrorCode {
+    pub fn from_api_code(code: &str, status: Option<u16>) -> Self {
+        match code {
+            "unauthorized" | "forbidden" => Self::Unauthorized,
+            "not_found" | "no_such_stream" | "unknown_stream" => Self::NotFound,
+            "no_room" | "too_many_streams" | "capacity_exceeded" | "rate_limited" => Self::NoRoom,
+            "unknown_model" => Self::UnknownModel,
+            "out_of_credits" => Self::OutOfCredits,
+            "already_attached" | "conflict" => Self::AlreadyAttached,
+            "bad_frame" | "seq_gap" | "protocol_error" => Self::BadFrame,
+            "bad_request" | "invalid_request" | "validation_error" => Self::BadRequest,
+            "internal_error"
+            | "bad_gateway"
+            | "service_unavailable"
+            | "gateway_timeout"
+            | "server_error" => Self::Server,
+            "" => match status {
+                Some(401) | Some(403) => Self::Unauthorized,
+                Some(404) => Self::NotFound,
+                Some(409) => Self::AlreadyAttached,
+                Some(429) => Self::NoRoom,
+                Some(402) => Self::OutOfCredits,
+                Some(400) | Some(422) => Self::BadRequest,
+                Some(s) if s >= 500 => Self::Server,
+                _ => Self::Other("unknown".to_string()),
+            },
+            other => match status {
+                Some(401) | Some(403) => Self::Unauthorized,
+                Some(404) => Self::NotFound,
+                Some(409) => Self::AlreadyAttached,
+                Some(429) => Self::NoRoom,
+                Some(402) => Self::OutOfCredits,
+                Some(400) | Some(422) => Self::BadRequest,
+                Some(s) if s >= 500 => Self::Server,
+                _ => Self::Other(other.to_string()),
+            },
+        }
+    }
+
+    pub fn from_ws_close(code: u16) -> Self {
+        match code {
+            4001 => Self::Unauthorized,
+            4004 => Self::NotFound,
+            4009 => Self::AlreadyAttached,
+            4400 => Self::BadFrame,
+            4402 => Self::OutOfCredits,
+            1001 | 1005 | 1006 | 1011 | 1012 | 1013 => Self::Transport,
+            _ => Self::Other(format!("ws_{code}")),
+        }
+    }
+
+    /// Canonical snake_case error type matching `spec/protocol/http_errors.json`.
+    pub fn error_type(&self) -> &'static str {
+        match self {
+            Self::Unauthorized => "auth",
+            Self::OutOfCredits => "out_of_credits",
+            Self::NotFound => "not_found",
+            Self::AlreadyAttached => "conflict",
+            Self::BadRequest | Self::InvalidInput | Self::UnknownModel => "invalid_request",
+            Self::NoRoom => "rate_limited",
+            Self::Server => "server_error",
+            Self::BadFrame => "protocol_error",
+            Self::Transport => "transport",
+            Self::Other(_) => "unknown",
+        }
+    }
+
+    /// Whether errors of this code are transient and safe to retry with backoff.
+    pub fn is_retryable(&self) -> bool {
+        matches!(self, Self::NoRoom | Self::Server | Self::Transport)
+    }
+}
+
+#[derive(Debug, Clone, Error)]
+pub enum OpenWatchError {
+    #[error("[{status:?} {code:?}] {message}")]
+    Api {
+        status: Option<u16>,
+        code: ErrorCode,
+        message: String,
+    },
+
+    #[error("invalid VP9 frame: {0}")]
+    InvalidVp9(String),
+
+    #[error("invalid configuration: {0}")]
+    InvalidConfig(String),
+
+    #[error("protocol error: {0}")]
+    Protocol(String),
+
+    #[error("transport error: {0}")]
+    Transport(String),
+
+    #[error("stream closed")]
+    Closed,
+}
+
+impl OpenWatchError {
+    /// Returns `true` when this error is transient and retryable (e.g. HTTP 429/5xx or transport).
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::Api { status, code, .. } => {
+                code.is_retryable() || matches!(status, Some(429 | 500 | 502 | 503 | 504))
+            }
+            Self::Transport(_) => true,
+            Self::InvalidVp9(_) | Self::InvalidConfig(_) | Self::Protocol(_) | Self::Closed => {
+                false
+            }
+        }
+    }
+
+    /// Canonical snake_case error type matching `spec/protocol/http_errors.json`.
+    pub fn error_type(&self) -> &'static str {
+        match self {
+            Self::Api { code, .. } => code.error_type(),
+            Self::InvalidVp9(_) | Self::InvalidConfig(_) => "invalid_request",
+            Self::Protocol(_) => "protocol_error",
+            Self::Transport(_) => "transport",
+            Self::Closed => "closed",
+        }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, OpenWatchError>;
+
+#[derive(Debug, Deserialize)]
+struct FlatErrorBody {
+    error: Option<serde_json::Value>,
+    message: Option<String>,
+}
+
+/// Parse both v3 flat error bodies (`{"error":"no_room","message":"..."}`) and nested
+/// legacy error envelopes (`{"error":{"code":"...","message":"..."}}`).
+pub fn error_from_http(status: u16, body: &str) -> OpenWatchError {
+    if let Ok(parsed) = serde_json::from_str::<FlatErrorBody>(body) {
+        if let Some(err_val) = parsed.error {
+            if let Some(code_str) = err_val.as_str() {
+                let msg = parsed.message.unwrap_or_else(|| code_str.to_string());
+                return OpenWatchError::Api {
+                    status: Some(status),
+                    code: ErrorCode::from_api_code(code_str, Some(status)),
+                    message: msg,
+                };
+            }
+            if let Some(obj) = err_val.as_object() {
+                let code_str = obj.get("code").and_then(|v| v.as_str()).unwrap_or("");
+                let msg = obj
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(body)
+                    .to_string();
+                return OpenWatchError::Api {
+                    status: Some(status),
+                    code: ErrorCode::from_api_code(code_str, Some(status)),
+                    message: msg,
+                };
+            }
+        }
+    }
+    let trimmed = body.trim();
+    OpenWatchError::Api {
+        status: Some(status),
+        code: ErrorCode::from_api_code("", Some(status)),
+        message: if trimmed.is_empty() {
+            format!("HTTP {status}")
+        } else {
+            trimmed.chars().take(300).collect()
+        },
+    }
+}

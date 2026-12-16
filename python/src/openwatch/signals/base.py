@@ -1,0 +1,113 @@
+"""Signal base class and event selectors."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar
+
+from ..events import SessionEvent, SignalEvent
+from ..observations import Observation
+from ..watches import Watch, WatchLike
+
+if TYPE_CHECKING:
+    from ..client import Answer
+    from .verify import Verifier
+
+__all__ = ["EventSelector", "Signal"]
+
+S = TypeVar("S", bound=SignalEvent)
+
+
+@dataclass(frozen=True, slots=True)
+class EventSelector(Generic[S]):
+    """Matches one kind of event from one signal, optionally filtered.
+
+    Selectors are what handlers subscribe to: ``@session.on(down.started)``.
+    """
+
+    kind: type[S]
+    name: str
+    predicate: Callable[[S], bool] | None = None
+
+    def matches(self, event: SessionEvent) -> bool:
+        if not isinstance(event, self.kind) or event.name != self.name:
+            return False
+        return self.predicate is None or self.predicate(event)
+
+    def where(self, predicate: Callable[[S], bool]) -> EventSelector[S]:
+        """A narrower selector, e.g. ``down.ended.where(lambda e: e.duration > 5)``."""
+        previous = self.predicate
+        if previous is None:
+            return EventSelector(self.kind, self.name, predicate)
+        return EventSelector(self.kind, self.name, lambda e: previous(e) and predicate(e))
+
+    def __repr__(self) -> str:
+        suffix = " (filtered)" if self.predicate else ""
+        return f"<{self.kind.__name__} from {self.name!r}{suffix}>"
+
+
+class Signal(ABC):
+    """Turns one watch's observations into lifecycle events.
+
+    Signals are pure and synchronous: feed observations in time order through
+    :meth:`update`, call :meth:`finish` at the end. The same signal code runs
+    live in a session and offline in :func:`openwatch.recording.replay`.
+    """
+
+    def __init__(self, watch: Watch) -> None:
+        self.watch = watch
+        self.last: Observation | None = None
+        self.verifier: Verifier | None = None
+        self.require_verification = False
+
+    def verify(
+        self,
+        check: WatchLike | Verifier,
+        *,
+        require: bool = False,
+        accept: Callable[[Answer], bool] | None = None,
+        min_conf: float | None = None,
+    ) -> Self:
+        """Get a second opinion before handlers see this signal's onset events.
+
+        ``check`` is a follow-up question for Span-03 (answered from the
+        stream's memory) or any :class:`~openwatch.signals.verify.Verifier`.
+        With ``require=True`` events that fail verification are suppressed;
+        otherwise they are delivered with ``event.verification`` attached.
+        """
+        from .verify import AskVerifier
+
+        if isinstance(check, (str, Watch, Mapping)):
+            self.verifier = AskVerifier(check, accept=accept, min_conf=min_conf)
+        else:
+            if accept is not None or min_conf is not None:
+                raise TypeError("accept/min_conf apply to question checks only")
+            self.verifier = check  # pyright: ignore[reportAttributeAccessIssue]
+        self.require_verification = require
+        return self
+
+    @property
+    def name(self) -> str:
+        return self.watch.name
+
+    @abstractmethod
+    def update(self, observation: Observation) -> list[SignalEvent]:
+        """Consume one observation and return the events it caused."""
+
+    def finish(self, reason: str = "session_ended") -> list[SignalEvent]:
+        """Close any open state (end of session or recording)."""
+        return []
+
+    @abstractmethod
+    def reset(self) -> None:
+        """Forget all state (e.g. after the model's memory restarted)."""
+
+    def options(self) -> dict[str, Any]:
+        """Configuration, for recordings and reprs."""
+        return {}
+
+    def __repr__(self) -> str:
+        opts = ", ".join(f"{k}={v!r}" for k, v in self.options().items())
+        return f"{type(self).__name__}({self.watch!r}{', ' + opts if opts else ''})"

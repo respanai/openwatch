@@ -1,0 +1,846 @@
+package dev.openwatch;
+
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * Span-03 v3 HTTP and WebSocket wire protocol models.
+ */
+public final class Protocol {
+    public static final String DEFAULT_BASE_URL = "https://gateway.respan.ai";
+    public static final String DEFAULT_MODEL = "span-03";
+    public static final int DEFAULT_FPS = 5;
+    public static final int DEFAULT_RES = 640;
+    public static final long DEFAULT_HOLD_SECONDS = 60L;
+    public static final int MIN_CHOICE_OPTIONS = 2;
+    public static final int MAX_CHOICE_OPTIONS = 32;
+
+    private Protocol() {}
+
+    /**
+     * Supported Span-03 v3 question and answer kinds.
+     */
+    public enum Kind {
+        YES_NO,
+        COUNT,
+        CHOICE,
+        POINTS,
+        BOXES,
+        MOMENT
+    }
+
+    /**
+     * Normalized {@code [0..1]} 2D point with confidence score.
+     */
+    public record Point(double x, double y, double score) {
+        public Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("x", x);
+            m.put("y", y);
+            m.put("score", score);
+            return m;
+        }
+
+        public static Point fromMap(Map<String, Object> map) {
+            double x = requireDouble(map, "x");
+            double y = requireDouble(map, "y");
+            double score = optionalDouble(map, "score", 0.0);
+            return new Point(x, y, score);
+        }
+    }
+
+    /**
+     * Normalized {@code [0..1]} bounding box with confidence score.
+     */
+    public record Rect(double x0, double y0, double x1, double y1, double score) {
+        public Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("x0", x0);
+            m.put("y0", y0);
+            m.put("x1", x1);
+            m.put("y1", y1);
+            m.put("score", score);
+            return m;
+        }
+
+        public static Rect fromMap(Map<String, Object> map) {
+            double x0 = requireDouble(map, "x0");
+            double y0 = requireDouble(map, "y0");
+            double x1 = requireDouble(map, "x1");
+            double y1 = requireDouble(map, "y1");
+            double score = optionalDouble(map, "score", 0.0);
+            return new Rect(x0, y0, x1, y1, score);
+        }
+    }
+
+    /**
+     * Patch heatmap grid ({@code w * h} bytes, row-major, base64-encoded on the JSON wire).
+     */
+    public record Heatmap(int w, int h, byte[] cells) {
+        public Heatmap {
+            cells = cells != null ? cells.clone() : new byte[0];
+        }
+
+        public Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("w", w);
+            m.put("h", h);
+            m.put("cells", Base64.getEncoder().encodeToString(cells));
+            return m;
+        }
+
+        public static Heatmap fromMap(Map<String, Object> map) {
+            Integer w = Json.asInt(map.get("w"));
+            Integer h = Json.asInt(map.get("h"));
+            String b64 = Json.asString(map.get("cells"));
+            if (w == null || h == null || b64 == null) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                        "invalid heatmap object");
+            }
+            try {
+                byte[] decoded = Base64.getDecoder().decode(b64);
+                return new Heatmap(w, h, decoded);
+            } catch (IllegalArgumentException e) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                        "invalid base64 in heatmap cells", e);
+            }
+        }
+    }
+
+    /**
+     * One question declared in {@code POST /v1/streams}.
+     */
+    public static final class Question {
+        private final String id;
+        private final String text;
+        private final Kind kind;
+        private final List<String> options;
+        private final boolean heatmap;
+
+        private Question(String id, String text, Kind kind, List<String> options, boolean heatmap) {
+            this.id = id;
+            this.text = text;
+            this.kind = kind;
+            this.options = options == null ? List.of() : List.copyOf(options);
+            this.heatmap = heatmap;
+        }
+
+        public static Question yesNo(String id, String text) {
+            return new Question(id, text, Kind.YES_NO, null, false);
+        }
+
+        public static Question count(String id, String text) {
+            return new Question(id, text, Kind.COUNT, null, false);
+        }
+
+        public static Question choice(String id, String text, List<String> options) {
+            return new Question(id, text, Kind.CHOICE, options, false);
+        }
+
+        public static Question choice(String id, String text, String... options) {
+            return new Question(id, text, Kind.CHOICE, options == null ? List.of() : List.of(options), false);
+        }
+
+        public static Question points(String id, String text) {
+            return points(id, text, false);
+        }
+
+        public static Question points(String id, String text, boolean heatmap) {
+            return new Question(id, text, Kind.POINTS, null, heatmap);
+        }
+
+        public static Question boxes(String id, String text) {
+            return boxes(id, text, false);
+        }
+
+        public static Question boxes(String id, String text, boolean heatmap) {
+            return new Question(id, text, Kind.BOXES, null, heatmap);
+        }
+
+        public static Question moment(String id, String text) {
+            return new Question(id, text, Kind.MOMENT, null, false);
+        }
+
+        public String id() {
+            return id;
+        }
+
+        public String text() {
+            return text;
+        }
+
+        public Kind kind() {
+            return kind;
+        }
+
+        public List<String> options() {
+            return options;
+        }
+
+        public boolean heatmap() {
+            return heatmap;
+        }
+
+        public void validate() {
+            if (id == null || id.trim().isEmpty()) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                        "question id must not be empty");
+            }
+            if (text == null || text.trim().isEmpty()) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                        "question '" + id + "' text must not be empty");
+            }
+            if (kind == null) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                        "question '" + id + "' kind must not be null");
+            }
+            if (kind == Kind.CHOICE) {
+                if (options.size() < MIN_CHOICE_OPTIONS || options.size() > MAX_CHOICE_OPTIONS) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                            "choice question '" + id + "' requires " + MIN_CHOICE_OPTIONS + ".."
+                                    + MAX_CHOICE_OPTIONS + " non-empty options");
+                }
+                Set<String> seenOpts = new HashSet<>();
+                for (String opt : options) {
+                    if (opt == null || opt.trim().isEmpty()) {
+                        throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                                "choice question '" + id + "' contains an empty option");
+                    }
+                    if (!seenOpts.add(opt)) {
+                        throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                                "choice question '" + id + "' contains duplicate option '" + opt + "'");
+                    }
+                }
+            }
+        }
+
+        public Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", id);
+            m.put("text", text);
+            switch (kind) {
+                case YES_NO -> m.put("type", "yes_no");
+                case COUNT -> m.put("type", "count");
+                case MOMENT -> m.put("type", "moment");
+                case CHOICE -> {
+                    Map<String, Object> t = new LinkedHashMap<>();
+                    t.put("choice", options);
+                    m.put("type", t);
+                }
+                case POINTS -> {
+                    Map<String, Object> inner = new LinkedHashMap<>();
+                    inner.put("heatmap", heatmap);
+                    Map<String, Object> t = new LinkedHashMap<>();
+                    t.put("points", inner);
+                    m.put("type", t);
+                }
+                case BOXES -> {
+                    Map<String, Object> inner = new LinkedHashMap<>();
+                    inner.put("heatmap", heatmap);
+                    Map<String, Object> t = new LinkedHashMap<>();
+                    t.put("boxes", inner);
+                    m.put("type", t);
+                }
+            }
+            return m;
+        }
+
+        public static Question fromMap(Map<String, Object> map) {
+            String id = Json.asString(map.get("id"));
+            String text = Json.asString(map.get("text"));
+            Object typeObj = map.get("type");
+            if (typeObj instanceof String s) {
+                return switch (s) {
+                    case "yes_no" -> yesNo(id, text);
+                    case "count" -> count(id, text);
+                    case "moment" -> moment(id, text);
+                    case "points" -> points(id, text, false);
+                    case "boxes" -> boxes(id, text, false);
+                    default -> throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                            "unknown question type: " + s);
+                };
+            }
+            if (typeObj instanceof Map<?, ?> rawMap) {
+                Map<String, Object> tmap = Json.asMap(rawMap);
+                if (tmap.containsKey("choice")) {
+                    List<Object> arr = Json.asList(tmap.get("choice"));
+                    if (arr == null) {
+                        throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                                "choice type requires an array of options");
+                    }
+                    List<String> opts = new ArrayList<>(arr.size());
+                    for (Object o : arr) {
+                        String s = Json.asString(o);
+                        if (s == null) {
+                            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                                    "choice option must be a string");
+                        }
+                        opts.add(s);
+                    }
+                    return choice(id, text, opts);
+                }
+                if (tmap.containsKey("points")) {
+                    Map<String, Object> inner = Json.asMap(tmap.get("points"));
+                    boolean hm = inner != null && Boolean.TRUE.equals(Json.asBoolean(inner.get("heatmap")));
+                    return points(id, text, hm);
+                }
+                if (tmap.containsKey("boxes")) {
+                    Map<String, Object> inner = Json.asMap(tmap.get("boxes"));
+                    boolean hm = inner != null && Boolean.TRUE.equals(Json.asBoolean(inner.get("heatmap")));
+                    return boxes(id, text, hm);
+                }
+            }
+            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                    "invalid question type for '" + id + "'");
+        }
+
+        public static List<Question> listFromJson(String questionsJson) {
+            List<Object> arr = Json.parseArray(questionsJson);
+            List<Question> out = new ArrayList<>(arr.size());
+            for (Object item : arr) {
+                Map<String, Object> m = Json.asMap(item);
+                if (m == null) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                            "question entry must be a JSON object");
+                }
+                out.add(fromMap(m));
+            }
+            return out;
+        }
+    }
+
+    /**
+     * {@code POST /v1/streams} request payload.
+     */
+    public static final class StreamConfig {
+        private final String model;
+        private final int fps;
+        private final int res;
+        private final List<Question> questions;
+        private final int answersPerS;
+        private final Map<String, Object> metadata;
+
+        public StreamConfig(
+                String model,
+                int fps,
+                int res,
+                List<Question> questions,
+                int answersPerS,
+                Map<String, Object> metadata
+        ) {
+            this.model = model != null ? model : DEFAULT_MODEL;
+            this.fps = fps;
+            this.res = res;
+            this.questions = questions == null ? List.of() : List.copyOf(questions);
+            this.answersPerS = answersPerS;
+            this.metadata = metadata == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(metadata));
+        }
+
+        public static StreamConfig of(List<Question> questions) {
+            return new StreamConfig(DEFAULT_MODEL, DEFAULT_FPS, DEFAULT_RES, questions, 0, Map.of());
+        }
+
+        public static StreamConfig of(Question... questions) {
+            return of(questions == null ? List.of() : List.of(questions));
+        }
+
+        public StreamConfig withModel(String model) {
+            return new StreamConfig(model, fps, res, questions, answersPerS, metadata);
+        }
+
+        public StreamConfig withFps(int fps) {
+            return new StreamConfig(model, fps, res, questions, answersPerS, metadata);
+        }
+
+        public StreamConfig withRes(int res) {
+            return new StreamConfig(model, fps, res, questions, answersPerS, metadata);
+        }
+
+        public StreamConfig withAnswersPerS(int answersPerS) {
+            return new StreamConfig(model, fps, res, questions, answersPerS, metadata);
+        }
+
+        public StreamConfig withMetadata(Map<String, Object> metadata) {
+            return new StreamConfig(model, fps, res, questions, answersPerS, metadata);
+        }
+
+        public String model() {
+            return model;
+        }
+
+        public int fps() {
+            return fps;
+        }
+
+        public int res() {
+            return res;
+        }
+
+        public List<Question> questions() {
+            return questions;
+        }
+
+        public int answersPerS() {
+            return answersPerS;
+        }
+
+        public Map<String, Object> metadata() {
+            return metadata;
+        }
+
+        public void validate() {
+            if (model == null || model.trim().isEmpty()) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                        "model must not be empty");
+            }
+            if (fps <= 0 || fps > 255) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                        "fps must be in 1..255");
+            }
+            if (res <= 0 || res > 65535) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                        "res must be in 1..65535");
+            }
+            if (questions.isEmpty()) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                        "at least one question is required");
+            }
+            Set<String> seen = new HashSet<>();
+            for (Question q : questions) {
+                if (q == null) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                            "question must not be null");
+                }
+                q.validate();
+                if (!seen.add(q.id())) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                            "duplicate question id '" + q.id() + "'");
+                }
+            }
+        }
+
+        public Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("model", model);
+            m.put("fps", fps);
+            m.put("res", res);
+            List<Map<String, Object>> qs = new ArrayList<>(questions.size());
+            for (Question q : questions) {
+                qs.add(q.toMap());
+            }
+            m.put("questions", qs);
+            m.put("answers_per_s", answersPerS);
+            if (!metadata.isEmpty()) {
+                m.put("metadata", metadata);
+            }
+            return m;
+        }
+
+        public String toJson() {
+            return Json.stringify(toMap());
+        }
+
+        public static StreamConfig fromJson(String json) {
+            return fromMap(Json.parseObject(json));
+        }
+
+        public static StreamConfig fromMap(Map<String, Object> map) {
+            String model = Json.asString(map.get("model"));
+            if (model == null) model = DEFAULT_MODEL;
+            Integer fps = Json.asInt(map.get("fps"));
+            Integer res = Json.asInt(map.get("res"));
+            Integer aps = Json.asInt(map.get("answers_per_s"));
+            List<Object> qArr = Json.asList(map.get("questions"));
+            List<Question> qs = new ArrayList<>();
+            if (qArr != null) {
+                for (Object item : qArr) {
+                    Map<String, Object> qm = Json.asMap(item);
+                    if (qm == null) {
+                        throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                                "question must be a JSON object");
+                    }
+                    qs.add(Question.fromMap(qm));
+                }
+            }
+            Map<String, Object> meta = Json.asMap(map.get("metadata"));
+            return new StreamConfig(
+                    model,
+                    fps != null ? fps : DEFAULT_FPS,
+                    res != null ? res : DEFAULT_RES,
+                    qs,
+                    aps != null ? aps : 0,
+                    meta != null ? meta : Map.of()
+            );
+        }
+    }
+
+    /**
+     * {@code POST /v1/streams} HTTP 201 response.
+     */
+    public record CreateStreamResponse(String id, String wsUrl, String token, long holdSeconds) {
+        public static CreateStreamResponse fromJson(String json) {
+            return fromMap(Json.parseObject(json));
+        }
+
+        public static CreateStreamResponse fromMap(Map<String, Object> map) {
+            String id = Json.asString(map.get("id"));
+            String wsUrl = Json.asString(map.get("ws_url"));
+            String token = Json.asString(map.get("token"));
+            Long hold = Json.asLong(map.get("hold_seconds"));
+            if (id == null || wsUrl == null || token == null) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                        "invalid create_stream response: missing id, ws_url, or token");
+            }
+            return new CreateStreamResponse(id, wsUrl, token, hold != null ? hold : DEFAULT_HOLD_SECONDS);
+        }
+    }
+
+    /**
+     * {@code GET /v1/streams/{id}} response.
+     */
+    public record StreamStatus(
+            String id,
+            String status,
+            Long lastSeqIn,
+            Long lastResultOut,
+            Double delayMs,
+            Double elapsedS
+    ) {
+        public static StreamStatus fromJson(String json) {
+            return fromMap(Json.parseObject(json));
+        }
+
+        public static StreamStatus fromMap(Map<String, Object> map) {
+            String id = Json.asString(map.get("id"));
+            if (id == null) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                        "invalid get_stream response: missing id");
+            }
+            return new StreamStatus(
+                    id,
+                    Json.asString(map.get("status")),
+                    Json.asLong(map.get("last_seq_in")),
+                    Json.asLong(map.get("last_result_out")),
+                    Json.asDouble(map.get("delay_ms")),
+                    Json.asDouble(map.get("elapsed_s"))
+            );
+        }
+    }
+
+    /**
+     * One question's answer on a single frame.
+     */
+    public static final class Answer {
+        private final String question;
+        private final Kind kind;
+        private final Object value;
+        private final double confidence;
+        private final Heatmap heatmap;
+
+        public Answer(String question, Kind kind, Object value, double confidence, Heatmap heatmap) {
+            this.question = Objects.requireNonNull(question, "question");
+            this.kind = Objects.requireNonNull(kind, "kind");
+            this.value = value;
+            this.confidence = confidence;
+            this.heatmap = heatmap;
+        }
+
+        public static Answer yesNo(String question, boolean value, double confidence) {
+            return new Answer(question, Kind.YES_NO, value, confidence, null);
+        }
+
+        public static Answer count(String question, double value, double confidence) {
+            return new Answer(question, Kind.COUNT, value, confidence, null);
+        }
+
+        public static Answer choice(String question, String value, double confidence) {
+            return new Answer(question, Kind.CHOICE, value, confidence, null);
+        }
+
+        public static Answer points(String question, List<Point> points, double confidence, Heatmap heatmap) {
+            return new Answer(question, Kind.POINTS, points == null ? List.of() : List.copyOf(points), confidence, heatmap);
+        }
+
+        public static Answer boxes(String question, List<Rect> boxes, double confidence, Heatmap heatmap) {
+            return new Answer(question, Kind.BOXES, boxes == null ? List.of() : List.copyOf(boxes), confidence, heatmap);
+        }
+
+        public static Answer moment(String question, boolean fired, double confidence) {
+            return new Answer(question, Kind.MOMENT, fired, confidence, null);
+        }
+
+        public String question() {
+            return question;
+        }
+
+        public Kind kind() {
+            return kind;
+        }
+
+        public Object value() {
+            return value;
+        }
+
+        public double confidence() {
+            return confidence;
+        }
+
+        public Heatmap heatmap() {
+            return heatmap;
+        }
+
+        public boolean asBoolean() {
+            if (value instanceof Boolean b) return b;
+            throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                    "answer '" + question + "' is not a boolean");
+        }
+
+        public double asCount() {
+            if (value instanceof Number n) return n.doubleValue();
+            throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                    "answer '" + question + "' is not a count");
+        }
+
+        public String asChoice() {
+            if (value instanceof String s) return s;
+            throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                    "answer '" + question + "' is not a choice");
+        }
+
+        @SuppressWarnings("unchecked")
+        public List<Point> asPoints() {
+            if (kind == Kind.POINTS && value instanceof List<?> l) {
+                return (List<Point>) l;
+            }
+            throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                    "answer '" + question + "' is not points");
+        }
+
+        @SuppressWarnings("unchecked")
+        public List<Rect> asBoxes() {
+            if (kind == Kind.BOXES && value instanceof List<?> l) {
+                return (List<Rect>) l;
+            }
+            throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                    "answer '" + question + "' is not boxes");
+        }
+
+        public Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("question", question);
+            Map<String, Object> valMap = new LinkedHashMap<>();
+            switch (kind) {
+                case YES_NO -> valMap.put("yes_no", value);
+                case COUNT -> valMap.put("count", value);
+                case CHOICE -> valMap.put("choice", value);
+                case MOMENT -> valMap.put("moment", value);
+                case POINTS -> {
+                    List<Map<String, Object>> pts = new ArrayList<>();
+                    for (Point p : asPoints()) pts.add(p.toMap());
+                    valMap.put("points", pts);
+                }
+                case BOXES -> {
+                    List<Map<String, Object>> bxs = new ArrayList<>();
+                    for (Rect r : asBoxes()) bxs.add(r.toMap());
+                    valMap.put("boxes", bxs);
+                }
+            }
+            m.put("value", valMap);
+            m.put("confidence", confidence);
+            m.put("heatmap", heatmap != null ? heatmap.toMap() : null);
+            return m;
+        }
+
+        public static Answer fromMap(Map<String, Object> map) {
+            String q = Json.asString(map.get("question"));
+            if (q == null || q.isEmpty()) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL, "answer missing question");
+            }
+            double conf = optionalDouble(map, "confidence", 0.0);
+            Heatmap hm = null;
+            if (map.containsKey("heatmap") && map.get("heatmap") != null) {
+                Map<String, Object> hmMap = Json.asMap(map.get("heatmap"));
+                if (hmMap == null) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                            "answer '" + q + "' heatmap must be an object or null");
+                }
+                hm = Heatmap.fromMap(hmMap);
+            }
+
+            Map<String, Object> valMap = Json.asMap(map.get("value"));
+            if (valMap == null || valMap.size() != 1) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                        "answer '" + q + "' missing tagged value object");
+            }
+            if (valMap.containsKey("yes_no")) {
+                Boolean b = Json.asBoolean(valMap.get("yes_no"));
+                if (b == null) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                            "answer '" + q + "' yes_no value must be a boolean");
+                }
+                return new Answer(q, Kind.YES_NO, b, conf, hm);
+            }
+            if (valMap.containsKey("count")) {
+                Double v = Json.asDouble(valMap.get("count"));
+                if (v == null) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                            "answer '" + q + "' count value must be a number");
+                }
+                return new Answer(q, Kind.COUNT, v, conf, hm);
+            }
+            if (valMap.containsKey("choice")) {
+                String s = Json.asString(valMap.get("choice"));
+                if (s == null) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                            "answer '" + q + "' choice value must be a string");
+                }
+                return new Answer(q, Kind.CHOICE, s, conf, hm);
+            }
+            if (valMap.containsKey("moment")) {
+                Boolean b = Json.asBoolean(valMap.get("moment"));
+                if (b == null) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                            "answer '" + q + "' moment value must be a boolean");
+                }
+                return new Answer(q, Kind.MOMENT, b, conf, hm);
+            }
+            if (valMap.containsKey("points")) {
+                List<Object> arr = Json.asList(valMap.get("points"));
+                if (arr == null) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                            "answer '" + q + "' points value must be an array");
+                }
+                List<Point> pts = new ArrayList<>(arr.size());
+                for (Object o : arr) {
+                    Map<String, Object> pm = Json.asMap(o);
+                    if (pm == null) {
+                        throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                                "answer '" + q + "' point entry must be an object");
+                    }
+                    pts.add(Point.fromMap(pm));
+                }
+                return new Answer(q, Kind.POINTS, List.copyOf(pts), conf, hm);
+            }
+            if (valMap.containsKey("boxes")) {
+                List<Object> arr = Json.asList(valMap.get("boxes"));
+                if (arr == null) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                            "answer '" + q + "' boxes value must be an array");
+                }
+                List<Rect> rects = new ArrayList<>(arr.size());
+                for (Object o : arr) {
+                    Map<String, Object> rm = Json.asMap(o);
+                    if (rm == null) {
+                        throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                                "answer '" + q + "' box entry must be an object");
+                    }
+                    rects.add(Rect.fromMap(rm));
+                }
+                return new Answer(q, Kind.BOXES, List.copyOf(rects), conf, hm);
+            }
+            throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                    "unknown answer value variant for '" + q + "': " + valMap.keySet());
+        }
+    }
+
+    /**
+     * One received frame result exposed to callers.
+     */
+    public record FrameResult(
+            long seq,
+            double t,
+            List<Answer> answers,
+            String error,
+            double latencyMs
+    ) {
+        public FrameResult {
+            answers = answers == null ? List.of() : List.copyOf(answers);
+        }
+
+        public Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("seq", seq);
+            m.put("t", t);
+            List<Map<String, Object>> list = new ArrayList<>(answers.size());
+            for (Answer a : answers) list.add(a.toMap());
+            m.put("answers", list);
+            m.put("error", error);
+            m.put("latency_ms", latencyMs);
+            return m;
+        }
+
+        public String toJson() {
+            return Json.stringify(toMap());
+        }
+
+        public static FrameResult fromJson(String json) {
+            return fromMap(Json.parseObject(json));
+        }
+
+        public static FrameResult fromMap(Map<String, Object> map) {
+            Long seq = Json.asLong(map.get("seq"));
+            if (seq == null || seq < 0L) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL, "FrameResult missing or invalid seq");
+            }
+            double t = optionalDouble(map, "t", 0.0);
+            double latency = optionalDouble(map, "latency_ms", 0.0);
+            Object errObj = map.get("error");
+            String err = errObj == null ? null : (errObj instanceof String s ? s : Json.stringify(errObj));
+            List<Answer> answers = new ArrayList<>();
+            if (map.containsKey("answers") && map.get("answers") != null) {
+                List<Object> rawAnswers = Json.asList(map.get("answers"));
+                if (rawAnswers == null) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                            "FrameResult answers must be an array");
+                }
+                for (Object item : rawAnswers) {
+                    Map<String, Object> am = Json.asMap(item);
+                    if (am == null) {
+                        throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                                "FrameResult answer entry must be an object");
+                    }
+                    answers.add(Answer.fromMap(am));
+                }
+            }
+            return new FrameResult(seq, t, answers, err, latency);
+        }
+    }
+
+    static String encodeClientAck(long seq) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("type", "ack");
+        m.put("seq", seq);
+        return Json.stringify(m);
+    }
+
+    static String encodeClientEnd() {
+        return "{\"type\":\"end\"}";
+    }
+
+    private static double requireDouble(Map<String, Object> map, String key) {
+        Double d = Json.asDouble(map.get(key));
+        if (d == null) {
+            throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL, "missing numeric field '" + key + "'");
+        }
+        return d;
+    }
+
+    private static double optionalDouble(Map<String, Object> map, String key, double defaultVal) {
+        if (!map.containsKey(key) || map.get(key) == null) {
+            return defaultVal;
+        }
+        Double d = Json.asDouble(map.get(key));
+        if (d == null) {
+            throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                    "field '" + key + "' must be a number");
+        }
+        return d;
+    }
+}
