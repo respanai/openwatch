@@ -192,13 +192,14 @@ jobs:
           test "$(node -p 'require("./js/package.json").version')" = "${tag#v}"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
+  # Distinct OIDC environments avoid matching the media-only PyPI publisher.
   publish-python:
     needs: [verify-versions, package-python, verify-retry]
     if: >-
       !cancelled() && ((needs.verify-retry.result == 'success' && inputs.target == 'pypi') ||
       (needs.package-python.result == 'success' && needs.verify-versions.outputs.dry_run == 'false' &&
       (!inputs.target || inputs.target == 'all' || inputs.target == 'pypi')))
-    environment: pypi
+    environment: pypi-sdk
     runs-on: ubuntu-latest
     permissions:
       actions: read
