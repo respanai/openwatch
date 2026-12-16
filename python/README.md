@@ -1,20 +1,8 @@
 # OpenWatch for Python
 
-**The real-time video streaming runtime for AI — in Python.**
-
-Raw frame-by-frame vision outputs flicker, drop, and carry no application state. `openwatch` is the
-non-invasive perception runtime you plug straight into your existing pipeline (OpenCV `cv2`, Pillow,
-LiveKit/WebRTC, ROS, or FFmpeg) — turning pushed video frames into typed events with clean temporal
-semantics (`debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`), follow-up `ask()`
-queries, a queryable `Timeline`, and deterministic offline `replay()`. Powered out of the box by
-**Span-03** (Respan's real-time video understanding model).
+The real-time video streaming runtime for AI, in Python. Push frames from OpenCV, Pillow, PyAV or FFmpeg, and get typed events, debounced states and a queryable timeline back from Span-03, Respan's real-time video understanding model.
 
 > **Status:** alpha pre-release (`0.1.0a4`). The API is stabilizing.
-
-For RTSP cameras or files, see the [VP9 source guide](https://github.com/respanai/openwatch/blob/main/media/README.md)
-for the optional native GStreamer worker and FFmpeg fallback.
-
-For capture, run `python -m pip install "openwatch[media]==0.1.0a4"`.
 
 ## Install
 
@@ -22,18 +10,11 @@ For capture, run `python -m pip install "openwatch[media]==0.1.0a4"`.
 pip install openwatch==0.1.0a4       # Python 3.11+
 ```
 
-Optional integrations work automatically if installed — zero hard dependency:
-- `opencv-python-headless` for `np.ndarray` BGR frames and `OpenCVSource`
-- `pillow` for `PIL.Image.Image` and PyAV/LiveKit `VideoFrame`
-- `ffmpeg` binary (`brew install ffmpeg`) for `LiveStream` (RTSP/HLS/RTMP/SRT), `Webcam`, and `VideoFile`
-
-For direct v3 streaming from OpenCV or Pillow, see [local VP9 encoding](https://github.com/respanai/openwatch/blob/v0.1.0-alpha.4/docs/local-vp9.md) and the [webcam example](https://github.com/respanai/openwatch/blob/v0.1.0-alpha.4/python/examples/vp9_camera.py). The encoder requires FFmpeg with `libvpx-vp9`.
+For RTSP cameras and video files, add the optional capture runtime: `pip install "openwatch[media]==0.1.0a4"`.
 
 ## Quickstart
 
-```bash
-export RESPAN_API_KEY="your_respan_api_key"
-```
+Set `RESPAN_API_KEY`, then:
 
 ```python
 import asyncio
@@ -64,48 +45,16 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Add `filters` + `stream.events()` + `stream.values` when you want debounced state transitions instead
-of raw per-frame results — see [Events](../docs/events.md) and [Filters](../docs/filters.md).
+## Documentation
 
-### Recorded Videos (`POST /v1/streams` + `PUT /video`)
-
-```python
-from pathlib import Path
-from openwatch import OpenWatch
-
-async with OpenWatch() as client:
-    analysis = await client.analyze_video(Path("clip.mp4"), watches, fps=5.0)
-    frame0_jpg = await client.get_stream_frame(analysis.video_id, 0)
-    print(len(analysis.frames), len(frame0_jpg))
-```
-
-## Frame Inputs & Optional Source Iterators
-
-| Input / Helper | Notes |
-|---|---|
-| `stream.send(bgr_array)` | OpenCV / NumPy `ndarray` (BGR by default, pass `bgr=False` for RGB) |
-| `stream.send(pil_image)` | Pillow `PIL.Image.Image` |
-| `stream.send(video_frame)` | PyAV / aiortc / LiveKit `VideoFrame` |
-| `stream.send(raw_bytes)` | JPEG, PNG, or WebP `bytes` / `bytearray` / `memoryview` / `Path` |
-| `OpenCVSource(cap_or_index)` | Non-blocking async iterator wrapping `cv2.VideoCapture` |
-| `LiveStream("rtsp://...")` | Async iterator for RTSP/RTSPS, HLS, DASH, MJPEG, RTMP, SRT, UDP via `ffmpeg` |
-| `Webcam(0)` / `VideoFile(path)` | Async iterators for webcams and local files via `ffmpeg` |
-
-See [examples/](examples/) for runnable scripts.
-
-## Configuration
-
-| Variable | Purpose |
-|---|---|
-| `RESPAN_API_KEY` | Respan API key (fallback: `OPENWATCH_API_KEY`, `SPAN03_API_KEY`) |
-| `OPENWATCH_BASE_URL` | API root when `base_url` is omitted or blank. Defaults to `https://gateway.respan.ai`. |
-
-Python clients, including `V3Client`
-use the first nonblank value from `base_url`, `OPENWATCH_BASE_URL`, and the default gateway.
+- [Full Python guide](https://openwatch.dev/docs/sdks/python/): every option, input and example
+- [Quickstart](https://openwatch.dev/docs/quickstart/), [Watches](https://openwatch.dev/docs/concepts/watches/), [Events and values](https://openwatch.dev/docs/concepts/events/) and [Filters](https://openwatch.dev/docs/concepts/filters/)
+- [Capture RTSP cameras and files with Vp9Source](https://openwatch.dev/docs/guides/vp9-source/)
+- Source of these docs: [`docs/`](https://github.com/respanai/openwatch/tree/main/docs) in respanai/openwatch
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](https://github.com/respanai/openwatch/blob/main/python/CONTRIBUTING.md).
 
 ## License
 

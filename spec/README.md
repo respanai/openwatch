@@ -1,24 +1,7 @@
-# OpenWatch Shared Specification (`spec/`)
+# OpenWatch shared spec
 
-OpenWatch maintains **six pure-native SDKs** (Python, TypeScript, Go, Java 17+, C++17, Rust) with
-zero FFI/JNI packaging overhead. Behavioral parity across all six runtimes is enforced by this
-single shared specification directory in CI.
+The contract all six SDKs are tested against: 50 filter cases in `signals/`, protocol vectors in `protocol/` and a
+scenario mock server in `mock-server/`.
 
-## Contents
-
-- [`spec/signals/`](signals/) — **50 golden test cases** covering the 8 canonical client-side filter
-  parameters (`debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`, `integer`,
-  `min_conf`) across `state`, `event`, `count`, and `location` signals.
-- [`spec/protocol/`](protocol/) — Shared Span-03 v3 wire & lifecycle contract:
-  - [`vp9.json`](protocol/vp9.json) — VP9 uncompressed header inspection, `seq:u64 | VP9` binary framing, and invalid wire rejection.
-  - [`replay_buffer.json`](protocol/replay_buffer.json) — Keyframe-first invariant, mid-GOP ack snapping, replay snapping, monotonic `client_ack`, and GOP-aligned capacity eviction.
-  - [`close_codes.json`](protocol/close_codes.json) — Canonical WebSocket close-code policy (`1000`, `1001`, `1006`, `1011`, `4001`, `4004`, `4009`, `4400`, `4402`).
-  - [`http_errors.json`](protocol/http_errors.json) — HTTP status and error-code mapping to typed SDK errors and retryability.
-  - [`state_machine.json`](protocol/state_machine.json) — Explicit connection state machine (`connecting`, `open`, `reconnecting`, `closing`, `closed`, `failed`) and reconnect invariants.
-  - [`questions.json`](protocol/questions.json) — Serialization and validation vectors for all 6 Span-03 v3 question kinds.
-- [`spec/mock-server/server.mjs`](mock-server/server.mjs) — Zero-dependency standalone Span-03 v3
-  HTTP + RFC 6455 WebSocket scenario server runnable with `node spec/mock-server/server.mjs --port 0`.
-  Supports all 12 cross-SDK scenarios: `normal`, `send_image`, `drop_1011_once`,
-  `replay_duplicate_result`, `ack_then_drop_loop`, `fatal_on_connect_4001`,
-  `permanent_4001_on_reconnect`, `clean_close_1000`, `bad_answer`, `malformed_message`,
-  `cold_start_429`, and `one_time_token`.
+What each file covers and how the SDKs run it: see [Shared spec](../docs/reference/spec.md), also at
+[openwatch.dev](https://openwatch.dev/docs/reference/spec/).

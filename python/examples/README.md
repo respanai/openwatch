@@ -5,7 +5,7 @@ Clips are passed as paths and are not stored in this repository.
 
 | Example | Shows |
 |---|---|
-| [`vp9_camera.py`](vp9_camera.py) | Encode OpenCV frames locally with FFmpeg and stream raw VP9 via `V3Client`. See [setup](../../docs/local-vp9.md). |
+| [`vp9_camera.py`](vp9_camera.py) | Encode OpenCV frames locally with FFmpeg and stream raw VP9 via `V3Client`. See [setup](../../docs/guides/local-vp9.md). |
 | [`cv2_pipeline.py`](cv2_pipeline.py) | Full end-to-end pipeline: OpenCV capture, dynamic `max_fps` pacing, `transform` hook, built-in `stream.ring` FrameSync, `watches`/`filters`/`events`/`stream.values`, `stream.ask()`, `timeline`, and offline `replay()` |
 | [`robot_success.py`](robot_success.py) | Pushing frames from a video file with `watches`, `filters`, `timeline`, and `record=` |
 | [`fall_alert.py`](fall_alert.py) | Follow-up `stream.ask()` verification, `RingBuffer` keyframe snapshots, live or exhaustive mode |

@@ -104,7 +104,7 @@ runtimes in every ecosystem:
 - **C++17** (`cpp/`): native CMake library (`IXWebSocket` + `nlohmann/json` + OpenSSL)
 - **Rust** (`rust/`): pure native crate (`tokio` + `tokio-tungstenite` + `reqwest`)
 
-Cross-language parity is enforced by [`spec/`](../spec/README.md) in CI: every SDK runs the exact
+Cross-language parity is enforced by [`spec/`](spec.md) in CI: every SDK runs the exact
 same 50 signal filter conformance cases (`spec/signals/*.json`) and Span-03 v3 protocol vectors
 (`spec/protocol/*.json`), plus the shared out-of-process scenario mock server
 (`spec/mock-server/server.mjs`). Clients without a local VP9 encoder still run through their SDK's
@@ -214,4 +214,4 @@ await stream.close();
 console.log(stream.timeline.toText());
 ```
 
-See [python/examples/cv2_pipeline.py](../python/examples/cv2_pipeline.py) for the complete runnable script with adaptive FPS, `stream.ring.clip()`, `stream.ask()`, and offline `replay()`.
+See [python/examples/cv2_pipeline.py](../../python/examples/cv2_pipeline.py) for the complete runnable script with adaptive FPS, `stream.ring.clip()`, `stream.ask()`, and offline `replay()`.

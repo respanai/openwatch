@@ -1,26 +1,10 @@
 # OpenWatch C++17 SDK
 
-100% pure native C++17 SDK for the OpenWatch Span-03 v3 real-time video perception API. No external runtime or cross-language bridge required — just CMake, a C++17 compiler, and OpenSSL.
+Native C++17 SDK for streaming VP9 video to Span-03, Respan's real-time video understanding model. It needs CMake, a C++17 compiler and OpenSSL, and turns answers into filtered events, current values and a timeline.
 
-For RTSP cameras or files, see the [VP9 source guide](https://github.com/respanai/openwatch/blob/main/media/README.md)
-for the optional native GStreamer worker and FFmpeg fallback.
+> **Status:** alpha pre-release (`0.1.0-alpha.4`). The API is stabilizing.
 
-Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.4) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
-
-## Features
-
-- **Span-03 v3 HTTP + WebSocket transport**: `POST /v1/streams`, `GET /v1/streams/{id}`, `DELETE /v1/streams/{id}`, binary `seq:u64 | vp9` framing, raw `send_image()` for `span-ingress`, bidirectional acks, keyframe-aligned VP9 replay on transient disconnects (`1001`, `1006`, `1011`), zero duplicate sequence numbers across reconnects, and fail-fast handling of permanent close codes (`4001`, `4004`, `4009`, `4400`, `4402`).
-- **Native VP9 header inspection**: Pure C++17 bitstream parser validating VP9 frame markers, profiles, keyframe sync codes (`0x49 0x83 0x42`), and dimensions.
-- **Complete 8-Filter perception engine**: Conforms to all 50 shared cases in `spec/signals/*.json` (`debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`, `integer` with round-half-to-even, and `min_conf`), plus `values_json()`, `events_json()`, and `timeline_text()` bounded at 10,000 events.
-- **Modern CMake integration**: Static library target `openwatch` with `openwatch::openwatch` alias, pinned `FetchContent` dependencies (`nlohmann/json` v3.11.3 and `IXWebSocket` v11.4.5 with OpenSSL), and cross-platform macOS + Linux support.
-
-## Prerequisites
-
-- CMake >= 3.16
-- C++17 compiler (Clang, GCC, or MSVC)
-- OpenSSL 3 (auto-discovered from `/opt/homebrew/opt/openssl@3` on macOS or system OpenSSL on Linux)
-
-## Build & Run Tests
+## Build
 
 ```bash
 cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release
@@ -28,12 +12,7 @@ cmake --build cpp/build -j
 ctest --test-dir cpp/build --output-on-failure
 ```
 
-If `gstreamer-1.0` and `gstreamer-app-1.0` are available via `pkg-config`, `examples/gstreamer_stream.cpp` is built automatically.
-
-## Quickstart (C++17)
-
-`OpenWatchClient(key)` reads `OPENWATCH_BASE_URL`
-and defaults to `https://gateway.respan.ai`. A nonblank URL passed as the second argument takes precedence.
+## Quickstart
 
 ```cpp
 #include "openwatch.hpp"
@@ -68,4 +47,13 @@ int main() {
 }
 ```
 
-See [`examples/basic_stream.cpp`](examples/basic_stream.cpp) and [`examples/gstreamer_stream.cpp`](examples/gstreamer_stream.cpp) for complete working programs.
+## Documentation
+
+- [Full C++ guide](https://openwatch.dev/docs/sdks/cpp/): every option, input and example
+- [Quickstart](https://openwatch.dev/docs/quickstart/), [Watches](https://openwatch.dev/docs/concepts/watches/), [Events and values](https://openwatch.dev/docs/concepts/events/) and [Filters](https://openwatch.dev/docs/concepts/filters/)
+- [Capture RTSP cameras and files with Vp9Source](https://openwatch.dev/docs/guides/vp9-source/)
+- Source of these docs: [`docs/`](https://github.com/respanai/openwatch/tree/main/docs) in respanai/openwatch
+
+## License
+
+Apache-2.0

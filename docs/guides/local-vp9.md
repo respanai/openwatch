@@ -6,11 +6,11 @@ and handles sequence numbers, WebSocket framing and reconnect replay.
 
 | Input | Where to start |
 |---|---|
-| OpenCV, NumPy or Pillow images | [Python webcam example](../python/examples/vp9_camera.py) with `Vp9FrameEncoder` |
-| RTSP cameras and video files in all six server SDKs | [Vp9Source setup and examples](../media/README.md) using the native GStreamer API with FFmpeg fallback |
-| Files or cameras in Go, Java or Rust | [Go](../go/examples/vp9/main.go), [Java](../java/examples/StreamVp9.java) or [Rust](../rust/openwatch-core/examples/stream_vp9.rs) with the FFmpeg command below |
-| Browser `VideoFrame` | [WebCodecsVp9Encoder](../js/src/v3.ts) with a VP9-capable browser, forwarding each chunk to `sendVp9` |
-| C++17 | [GStreamer appsink example](../cpp/examples/gstreamer_stream.cpp) |
+| OpenCV, NumPy or Pillow images | [Python webcam example](../../python/examples/vp9_camera.py) with `Vp9FrameEncoder` |
+| RTSP cameras and video files in all six server SDKs | [Vp9Source setup and examples](vp9-source.md) using the native GStreamer API with FFmpeg fallback |
+| Files or cameras in Go, Java or Rust | [Go](../../go/examples/vp9/main.go), [Java](../../java/examples/StreamVp9.java) or [Rust](../../rust/openwatch-core/examples/stream_vp9.rs) with the FFmpeg command below |
+| Browser `VideoFrame` | [WebCodecsVp9Encoder](../../js/src/v3.ts) with a VP9-capable browser, forwarding each chunk to `sendVp9` |
+| C++17 | [GStreamer appsink example](../../cpp/examples/gstreamer_stream.cpp) |
 
 Run the commands below from the repository root. The new Python encoder and the three
 stdin examples use an external FFmpeg with the `libvpx-vp9` encoder. Check your build with
@@ -27,7 +27,7 @@ node spec/mock-server/server.mjs --port 8901
 
 In another terminal, run one example below. The mock checks the wire format and returns
 synthetic answers. Build the examples from this checkout so all six SDKs follow the
-[same base URL rules](../README.md#api-base-url).
+[same base URL rules](../quickstart.md#api-base-url).
 
 ```bash
 export OPENWATCH_BASE_URL=http://127.0.0.1:8901
@@ -66,7 +66,7 @@ Use the same input with any of the three consumers above. For a USB camera, repl
 input options with your FFmpeg device settings, for example `-f v4l2 -i /dev/video0` on
 Linux. Use `-re` for file playback at the original speed. Live devices already pace input.
 
-The [shared command](../examples/vp9-ivf.sh) samples at 5 fps, limits the long edge to
+The [shared command](../../examples/vp9-ivf.sh) samples at 5 fps, limits the long edge to
 640 pixels, and sets a maximum keyframe interval of 10 frames. It writes IVF to preserve
 frame boundaries in the pipe. Each consumer checks the 32-byte VP9 IVF header, reads a
 12-byte packet header and sends only its payload. An IVF file, a WebM file or an arbitrary
@@ -83,7 +83,7 @@ python python/examples/vp9_camera.py
 ```
 
 If you already have your own capture loop, use one encoder for the lifetime of one
-`V3Client.connect(..., fps=5, max_fps=5)` stream. The [camera example](../python/examples/vp9_camera.py)
+`V3Client.connect(..., fps=5, max_fps=5)` stream. The [camera example](../../python/examples/vp9_camera.py)
 also shows how to read results concurrently.
 
 ```python

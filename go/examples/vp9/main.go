@@ -1,4 +1,4 @@
-// Pipe FFmpeg's VP9 IVF output to stdin. See docs/local-vp9.md.
+// Pipe FFmpeg's VP9 IVF output to stdin. See docs/guides/local-vp9.md.
 package main
 
 import (

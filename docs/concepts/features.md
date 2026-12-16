@@ -117,4 +117,4 @@ Control how `client.live.connect()` behaves when frames are pushed faster than t
   via `ping` / `resumed`, resumes without dropping frames mid-reconnect, refreshes short-lived
   stream tokens automatically, and never creates a new billed stream on a clean server `1000` close.
 - **Zero-key browser proxy**: Ship browser and edge apps safely with `openwatch/next`
-  ([Browser & Next.js Proxy](docs/browser-proxy.md)).
+  ([Browser & Next.js Proxy](../guides/browser-proxy.md)).

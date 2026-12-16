@@ -91,6 +91,6 @@ const cup = new Location("the red cup", { shape: "box", name: "cup" }); // or sh
 
 ## Watches vs. Filters vs. Events
 
-- **[Watches](docs/watches.md)** define **what the model looks for** on each frame (sent to the model API).
-- **[Filters](docs/filters.md)** configure the **client-side timing and threshold rules** (`debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`, `integer`, `min_conf`).
-- **[Events](docs/events.md)** deliver **clean typed transitions** (`stream.events()`) and current filtered values (`stream.values`).
+- **[Watches](watches.md)** define **what the model looks for** on each frame (sent to the model API).
+- **[Filters](filters.md)** configure the **client-side timing and threshold rules** (`debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`, `integer`, `min_conf`).
+- **[Events](events.md)** deliver **clean typed transitions** (`stream.events()`) and current filtered values (`stream.values`).

@@ -45,7 +45,7 @@ Import `Vp9Source` from `openwatch/node` to encode an RTSP feed or a local H.264
 The runtime is included for macOS 13+, Windows and Linux (glibc 2.36+) on arm64 and x64.
 No postinstall download or global GStreamer installation is needed.
 
-See the [examples](https://github.com/respanai/openwatch/blob/v{version}/media/README.md)
+See the [examples](https://github.com/respanai/openwatch/blob/v{version}/docs/guides/vp9-source.md)
 and [third-party sources](https://github.com/respanai/openwatch/releases/tag/v{version}).
 """)
 
