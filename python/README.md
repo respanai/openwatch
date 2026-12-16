@@ -9,17 +9,17 @@ semantics (`debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`
 queries, a queryable `Timeline`, and deterministic offline `replay()`. Powered out of the box by
 **Span-03** (Respan's real-time video understanding model).
 
-> **Status:** alpha pre-release (`0.1.0a5`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0a6`). The API is stabilizing.
 
 For RTSP cameras or files, see the [VP9 source guide](https://github.com/respanai/openwatch/blob/main/media/README.md)
 for the optional native GStreamer worker and FFmpeg fallback.
 
-For capture, run `python -m pip install "openwatch[media]==0.1.0a5"`.
+For capture, run `python -m pip install "openwatch[media]==0.1.0a6"`.
 
 ## Install
 
 ```bash
-pip install openwatch==0.1.0a5       # Python 3.11+
+pip install openwatch==0.1.0a6       # Python 3.11+
 ```
 
 Optional integrations work automatically if installed — zero hard dependency:
@@ -27,7 +27,7 @@ Optional integrations work automatically if installed — zero hard dependency:
 - `pillow` for `PIL.Image.Image` and PyAV/LiveKit `VideoFrame`
 - `ffmpeg` binary (`brew install ffmpeg`) for `LiveStream` (RTSP/HLS/RTMP/SRT), `Webcam`, and `VideoFile`
 
-For direct v3 streaming from OpenCV or Pillow, see [local VP9 encoding](https://github.com/respanai/openwatch/blob/v0.1.0-alpha.5/docs/local-vp9.md) and the [webcam example](https://github.com/respanai/openwatch/blob/v0.1.0-alpha.5/python/examples/vp9_camera.py). The encoder requires FFmpeg with `libvpx-vp9`.
+For direct v3 streaming from OpenCV or Pillow, see [local VP9 encoding](https://github.com/respanai/openwatch/blob/v0.1.0-alpha.6/docs/local-vp9.md) and the [webcam example](https://github.com/respanai/openwatch/blob/v0.1.0-alpha.6/python/examples/vp9_camera.py). The encoder requires FFmpeg with `libvpx-vp9`.
 
 ## Quickstart
 

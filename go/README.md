@@ -11,12 +11,12 @@ Includes:
 For RTSP cameras or files, see the [VP9 source guide](https://github.com/respanai/openwatch/blob/main/media/README.md)
 for the optional native GStreamer worker and FFmpeg fallback.
 
-Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.5) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
+Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.6) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
 
 ## Installation
 
 ```bash
-go get github.com/respanai/openwatch/go@v0.1.0-alpha.5
+go get github.com/respanai/openwatch/go@v0.1.0-alpha.6
 ```
 
 ## Quickstart: Direct VP9 Stream (`SendVP9`)

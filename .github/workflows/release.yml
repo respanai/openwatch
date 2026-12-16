@@ -233,26 +233,19 @@ jobs:
           pattern: media-*
           path: bundles
           merge-multiple: true
-      - name: Pack both npm packages and verify local capture
+      - name: Pack and test platform selection and local capture
+        env:
+          VERSION: ${{ needs.verify-versions.outputs.semver }}
         run: |
           npm install --global npm@12.2.3
-          mkdir dist consumer
+          mkdir dist
           python3 media/packaging/npm.py bundles media-package
-          (cd media-package && npm pack --silent --pack-destination ../dist)
-          (cd js && npm ci && npm run build && npm pack --ignore-scripts --pack-destination ../dist)
-          for file in ./dist/*.tgz; do
-            npm publish "$file" --access public --tag latest --dry-run --silent
+          for package in media-package/*; do
+            (cd "$package" && npm pack --ignore-scripts --silent --pack-destination ../../dist)
           done
-          cd consumer
-          echo '{"private": true}' > package.json
-          npm install --ignore-scripts --no-audit --no-fund ../dist/*.tgz
-          node --input-type=module <<'JS'
-          import { Vp9Source } from "openwatch/node";
-          const source = new Vp9Source("../media/packaging/test.mp4");
-          let count = 0;
-          for await (const frame of source.frames()) count++;
-          if (count !== 5 || source.backend !== "gstreamer") throw Error("capture failed");
-          JS
+          (cd js && npm ci && npm run build && npm pack --ignore-scripts --pack-destination ../dist)
+          python3 media/packaging/test_npm.py dist
+          python3 media/packaging/publish_npm.py dist "$VERSION" --dry-run
       - uses: actions/upload-artifact@v4
         with:
           name: npm-dist
@@ -271,6 +264,9 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -284,12 +280,7 @@ jobs:
       - name: Publish npm packages using trusted publishing
         env:
           VERSION: ${{ needs.verify-versions.outputs.semver || needs.verify-retry.outputs.version }}
-        run: |
-          for name in openwatch-media openwatch; do
-            if [ "$(npm view "$name@$VERSION" version 2>/dev/null)" != "$VERSION" ]; then
-              npm publish "./dist/$name-$VERSION.tgz" --access public --tag latest --provenance
-            fi
-          done
+        run: python3 media/packaging/publish_npm.py dist "$VERSION"
 
   publish-rust:
     needs: [verify-versions, media]
@@ -458,7 +449,11 @@ jobs:
           done
           (
             cd dist
-            curl -fsSL --retry 4 -O https://gstreamer.freedesktop.org/data/pkg/src/1.28.9/cerbero-1.28.9.tar.xz
+            # Reuse the identical source archive from GitHub when available.
+            source_file=cerbero-1.28.9.tar.xz
+            curl -fsSL --max-time 120 -o "$source_file" \
+              "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v0.1.0-alpha.5/$source_file" ||
+              curl -fsSL --retry 4 -o "$source_file" "https://gstreamer.freedesktop.org/data/pkg/src/1.28.9/$source_file"
             grep cerbero ../media/packaging/SHA256SUMS | sha256sum -c -
             sha256sum * > SHA256SUMS
           )

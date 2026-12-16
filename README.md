@@ -14,8 +14,8 @@ queries, and agent memory. Powered out of the box by **Span-03** (Respan's real-
 understanding model), with identical Python and TypeScript runtimes pinned by a shared conformance
 spec in [`spec/`](spec).
 
-> **Alpha release** · [Download v0.1.0-alpha.5 for all six SDKs](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.5).
-> Each SDK defaults to `https://gateway.respan.ai`. Python uses version `0.1.0a5`.
+> **Alpha release** · [Download v0.1.0-alpha.6 for all six SDKs](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.6).
+> Each SDK defaults to `https://gateway.respan.ai`. Python uses version `0.1.0a6`.
 
 | Runtime | Architecture | Guide |
 |---|---|---|
@@ -36,13 +36,17 @@ with FFmpeg fallback. For browser frames, OpenCV and CLI examples, see
 For local file and RTSP capture, install the optional GStreamer runtime alongside the SDK.
 
 ```sh
-python -m pip install "openwatch[media]==0.1.0a5"
+python -m pip install "openwatch[media]==0.1.0a6"
 # Or, for Node.js
-npm install openwatch@0.1.0-alpha.5 openwatch-media@0.1.0-alpha.5
+npm install openwatch openwatch-media
 ```
 
+npm downloads one optional runtime for the host OS and Node.js architecture.
+Keep optional dependencies enabled. When upgrading from the combined package,
+update both `openwatch` and `openwatch-media` together.
+
 Go, Java, Rust and C++ use the same executable. Download the appropriate
-[release ZIP](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.5),
+[release ZIP](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.6),
 verify it against `SHA256SUMS`, extract it and add the entire `bin` directory
 to PATH. Keep the plugins and libraries beside the executable. All six SDKs
 also accept an absolute executable path in `OPENWATCH_MEDIA_BIN`.
