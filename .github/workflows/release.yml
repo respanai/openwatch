@@ -61,7 +61,7 @@ jobs:
 
           assert re.fullmatch(r"\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?", tag_ver)
 
-          # Convert semver prerelease (e.g. 0.1.0-alpha.4) to PEP 440 (0.1.0a4)
+          # Convert the SemVer prerelease to PEP 440.
           py_expected = re.sub(r"-alpha\.(\d+)$", r"a\1", tag_ver)
           py_expected = re.sub(r"-beta\.(\d+)$", r"b\1", py_expected)
           py_expected = re.sub(r"-rc\.(\d+)$", r"rc\1", py_expected)
@@ -180,7 +180,11 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           [[ "$RUN_ID" =~ ^[0-9]+$ && "$TARGET" =~ ^(npm|pypi)$ ]]
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
-          jq -e '.event == "push" and .path == ".github/workflows/release.yml" and .conclusion == "failure"' <<< "$run"
+          jq -e '.event == "push" and .path == ".github/workflows/release.yml"' <<< "$run"
+          job=publish-npm
+          if [ "$TARGET" = pypi ]; then job=publish-python; fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" |
+            jq -e --arg job "$job" 'any(.jobs[]; .name == $job and .conclusion == "failure")'
           tag=$(jq -r .head_branch <<< "$run")
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
           test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$(jq -r .head_sha <<< "$run")"
