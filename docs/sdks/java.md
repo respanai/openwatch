@@ -10,7 +10,7 @@ A **100% pure Java 17+ SDK** for the OpenWatch Span-03 v3 streaming perception A
 For RTSP cameras or files, see the [VP9 source guide](../guides/vp9-source.md)
 for the optional native GStreamer worker and FFmpeg fallback.
 
-Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.4) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
+Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.5) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
 
 ## Installation (Maven)
 
@@ -18,7 +18,7 @@ Extract the matching [media archive](https://github.com/respanai/openwatch/relea
 <dependency>
     <groupId>dev.openwatch</groupId>
     <artifactId>openwatch</artifactId>
-    <version>0.1.0-alpha.4</version>
+    <version>0.1.0-alpha.5</version>
 </dependency>
 ```
 

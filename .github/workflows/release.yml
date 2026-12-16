@@ -12,6 +12,11 @@ on:
         type: boolean
         default: true
 
+      retry_run:
+        description: "Retry the Python SDK or npm from a tagged release run with completed builds"
+        type: string
+        required: false
+
       target:
         description: "Publish all SDKs or retry one registry from a version tag"
         type: choice
@@ -28,6 +33,7 @@ concurrency:
 
 jobs:
   verify-versions:
+    if: "!inputs.retry_run"
     runs-on: ubuntu-latest
     outputs:
       semver: ${{ steps.check.outputs.semver }}
@@ -55,7 +61,7 @@ jobs:
 
           assert re.fullmatch(r"\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?", tag_ver)
 
-          # Convert semver prerelease (e.g. 0.1.0-alpha.4) to PEP 440 (0.1.0a4)
+          # Convert the SemVer prerelease to PEP 440.
           py_expected = re.sub(r"-alpha\.(\d+)$", r"a\1", tag_ver)
           py_expected = re.sub(r"-beta\.(\d+)$", r"b\1", py_expected)
           py_expected = re.sub(r"-rc\.(\d+)$", r"rc\1", py_expected)
@@ -99,7 +105,7 @@ jobs:
     if: inputs.dry_run || !inputs.target || contains(fromJSON('["all", "pypi", "npm"]'), inputs.target)
     uses: ./.github/workflows/media.yml
 
-  publish-python:
+  package-python:
     needs: [verify-versions, media]
     runs-on: ubuntu-latest
     permissions:
@@ -149,21 +155,74 @@ jobs:
         with:
           packages-dir: wheels/
           skip-existing: true
-      - name: Publish to PyPI
-        if: needs.verify-versions.outputs.dry_run == 'false' && (!inputs.target || inputs.target == 'all' || inputs.target == 'pypi')
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: python/dist/
-          skip-existing: true
 
-
-  publish-npm:
-    needs: [verify-versions, media]
+  # A tag is immutable. Retry an already-tested SDK artifact from main after
+  # correcting a publisher configuration or the upload logic.
+  verify-retry:
+    if: github.event_name == 'workflow_dispatch' && inputs.retry_run && !inputs.dry_run
     runs-on: ubuntu-latest
-    environment: npm
     permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.retry_run }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$TARGET" =~ ^(npm|pypi)$ ]]
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          jq -e '.event == "push" and .path == ".github/workflows/release.yml"' <<< "$run"
+          job=publish-npm
+          if [ "$TARGET" = pypi ]; then job=publish-python; fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" |
+            jq -e --arg job "$job" 'any(.jobs[]; .name == $job and .conclusion == "failure")'
+          tag=$(jq -r .head_branch <<< "$run")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
+          test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$(jq -r .head_sha <<< "$run")"
+          git merge-base --is-ancestor "refs/tags/$tag" HEAD
+          test "$(node -p 'require("./js/package.json").version')" = "${tag#v}"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+  # Distinct OIDC environments avoid matching the media-only PyPI publisher.
+  publish-python:
+    needs: [verify-versions, package-python, verify-retry]
+    if: >-
+      !cancelled() && ((needs.verify-retry.result == 'success' && inputs.target == 'pypi') ||
+      (needs.package-python.result == 'success' && needs.verify-versions.outputs.dry_run == 'false' &&
+      (!inputs.target || inputs.target == 'all' || inputs.target == 'pypi')))
+    environment: pypi-sdk
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
       contents: read
       id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.retry_run || github.run_id }}
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          skip-existing: true
+
+  package-npm:
+    needs: [verify-versions, media]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -181,6 +240,9 @@ jobs:
           python3 media/packaging/npm.py bundles media-package
           (cd media-package && npm pack --silent --pack-destination ../dist)
           (cd js && npm ci && npm run build && npm pack --ignore-scripts --pack-destination ../dist)
+          for file in ./dist/*.tgz; do
+            npm publish "$file" --access public --tag latest --dry-run --silent
+          done
           cd consumer
           echo '{"private": true}' > package.json
           npm install --ignore-scripts --no-audit --no-fund ../dist/*.tgz
@@ -195,14 +257,37 @@ jobs:
         with:
           name: npm-dist
           path: dist/*.tgz
+
+  publish-npm:
+    needs: [verify-versions, package-npm, verify-retry]
+    if: >-
+      !cancelled() && ((needs.verify-retry.result == 'success' && inputs.target == 'npm') ||
+      (needs.package-npm.result == 'success' && needs.verify-versions.outputs.dry_run == 'false' &&
+      (!inputs.target || inputs.target == 'all' || inputs.target == 'npm')))
+    environment: npm
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm install --global npm@12.2.3
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-dist
+          path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.retry_run || github.run_id }}
       - name: Publish npm packages using trusted publishing
-        if: needs.verify-versions.outputs.dry_run == 'false' && (!inputs.target || inputs.target == 'all' || inputs.target == 'npm')
         env:
-          VERSION: ${{ needs.verify-versions.outputs.semver }}
+          VERSION: ${{ needs.verify-versions.outputs.semver || needs.verify-retry.outputs.version }}
         run: |
           for name in openwatch-media openwatch; do
             if [ "$(npm view "$name@$VERSION" version 2>/dev/null)" != "$VERSION" ]; then
-              npm publish "dist/$name-$VERSION.tgz" --access public --tag latest --provenance
+              npm publish "./dist/$name-$VERSION.tgz" --access public --tag latest --provenance
             fi
           done
 
@@ -350,7 +435,11 @@ jobs:
     permissions:
       contents: write
     needs: [verify-versions, publish-python, publish-npm, publish-rust, publish-java, publish-central]
-    if: needs.verify-versions.outputs.dry_run == 'false' && startsWith(github.ref, 'refs/tags/v') && (!inputs.target || inputs.target == 'all')
+    if: >-
+      !cancelled() && needs.verify-versions.outputs.dry_run == 'false' && startsWith(github.ref, 'refs/tags/v') &&
+      (!inputs.target || inputs.target == 'all') && needs.publish-python.result == 'success' &&
+      needs.publish-npm.result == 'success' && needs.publish-rust.result == 'success' &&
+      needs.publish-java.result == 'success' && needs.publish-central.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

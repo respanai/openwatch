@@ -4,17 +4,17 @@ OpenWatch publishes six pure-native SDKs under a single coordinated version (`vX
 
 | SDK | Registry | Package / Coordinate | Version Format |
 |---|---|---|---|
-| **Python** | PyPI | `openwatch` | `0.1.0a4` (PEP 440) |
-| **TypeScript** | npm | `openwatch` | `0.1.0-alpha.4` |
-| **Rust** | crates.io | `openwatch` | `0.1.0-alpha.4` |
-| **Java 17+** | Maven Central & GitHub Packages | `dev.openwatch:openwatch` | `0.1.0-alpha.4` |
-| **Go** | Go Module Proxy (`pkg.go.dev`) | `github.com/respanai/openwatch/go` | tag `go/v0.1.0-alpha.4` |
-| **C++17** | GitHub Tag / CMake `FetchContent` | `respanai/openwatch` (`cpp/`) | tag `v0.1.0-alpha.4` |
+| **Python** | PyPI | `openwatch` | `0.1.0a5` (PEP 440) |
+| **TypeScript** | npm | `openwatch` | `0.1.0-alpha.5` |
+| **Rust** | crates.io | `openwatch` | `0.1.0-alpha.5` |
+| **Java 17+** | Maven Central & GitHub Packages | `dev.openwatch:openwatch` | `0.1.0-alpha.5` |
+| **Go** | Go Module Proxy (`pkg.go.dev`) | `github.com/respanai/openwatch/go` | tag `go/v0.1.0-alpha.5` |
+| **C++17** | GitHub Tag / CMake `FetchContent` | `respanai/openwatch` (`cpp/`) | tag `v0.1.0-alpha.5` |
 
 ## One-Time Registry Setup
 
 1. **PyPI (`openwatch` and `openwatch-media`)**
-   - Configure PyPI Trusted Publishing for `respanai/openwatch`, workflow `release.yml`, environment `pypi`.
+   - Configure PyPI Trusted Publishing for `respanai/openwatch`, workflow `release.yml`. Use `pypi` for `openwatch-media` and `pypi-sdk` for `openwatch`. These jobs must use distinct environments to keep their publishing credentials separate.
 2. **npm (`openwatch` and `openwatch-media`)**
    - Configure trusted publishing for each npm package with repository `respanai/openwatch`, workflow `release.yml`, environment `npm` and publish permission. The default npm tag is `latest`, including during the initial alpha series.
 3. **crates.io (`openwatch`)**
@@ -34,17 +34,17 @@ OpenWatch publishes six pure-native SDKs under a single coordinated version (`vX
 ## Cutting a Release
 
 1. Verify that the SDK versions match:
-   - `python/src/openwatch/_version.py` and the media extra in `python/pyproject.toml` (`0.1.0a4`)
-   - `js/package.json` & `js/src/version.ts` (`0.1.0-alpha.4`)
-   - `rust/Cargo.toml` (`0.1.0-alpha.4`)
-   - `java/pom.xml` (`0.1.0-alpha.4`)
-   - `cpp/CMakeLists.txt` (numeric `0.1.0`, full SDK version `0.1.0-alpha.4`)
+   - `python/src/openwatch/_version.py` and the media extra in `python/pyproject.toml` (`0.1.0a5`)
+   - `js/package.json` & `js/src/version.ts` (`0.1.0-alpha.5`)
+   - `rust/Cargo.toml` (`0.1.0-alpha.5`)
+   - `java/pom.xml` (`0.1.0-alpha.5`)
+   - `cpp/CMakeLists.txt` (numeric `0.1.0`, full SDK version `0.1.0-alpha.5`)
 2. (Optional) Trigger **Actions → Release SDKs → Run workflow (`dry_run: true`)** to verify all builds without publishing.
 3. Push the root version tag. The workflow creates the matching Go module tag on the same commit.
 
 ```bash
-git tag v0.1.0-alpha.4
-git push origin v0.1.0-alpha.4
+git tag v0.1.0-alpha.5
+git push origin v0.1.0-alpha.5
 ```
 
 GitHub Actions (`.github/workflows/release.yml`) will verify version parity, build every package, publish to all configured registries, and create the GitHub Release.
@@ -55,5 +55,16 @@ The worker matrix builds Windows, macOS and Linux archives and Python wheels for
 To retry a single registry, select the existing version tag in **Release SDKs**, disable the dry run, and choose the corresponding target. Check the individual publish steps for skipped registries. For example, after configuring npm credentials, run
 
 ```bash
-gh workflow run release.yml --ref v0.1.0-alpha.4 -f dry_run=false -f target=npm
+gh workflow run release.yml --ref v0.1.0-alpha.5 -f dry_run=false -f target=npm
 ```
+
+For a failed npm or Python SDK upload, select `main`, set `dry_run` to false,
+choose `npm` or `pypi`, and enter the original failed release's numeric Actions
+run ID in `retry_run`. The workflow checks the run, tag, commit and current version
+before using the original package artifacts. This retry only publishes the selected
+SDK artifacts. It does not rebuild or move a release tag.
+
+A new npm package needs its first publication and a trusted publisher registration.
+[Validate that publisher](https://docs.npmjs.com/trusted-publishers/) with a successful
+workflow publication within 48 hours. When rotating Maven credentials, keep both
+values in the `central` environment and retain the `v*` tag restriction.

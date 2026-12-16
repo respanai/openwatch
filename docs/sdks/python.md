@@ -9,17 +9,17 @@ semantics (`debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`
 queries, a queryable `Timeline`, and deterministic offline `replay()`. Powered out of the box by
 **Span-03** (Respan's real-time video understanding model).
 
-> **Status:** alpha pre-release (`0.1.0a4`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0a5`). The API is stabilizing.
 
 For RTSP cameras or files, see the [VP9 source guide](../guides/vp9-source.md)
 for the optional native GStreamer worker and FFmpeg fallback.
 
-For capture, run `python -m pip install "openwatch[media]==0.1.0a4"`.
+For capture, run `python -m pip install "openwatch[media]==0.1.0a5"`.
 
 ## Install
 
 ```bash
-pip install openwatch==0.1.0a4       # Python 3.11+
+pip install openwatch==0.1.0a5       # Python 3.11+
 ```
 
 Optional integrations work automatically if installed — zero hard dependency:
