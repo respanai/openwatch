@@ -10,17 +10,17 @@ into typed events with clean temporal semantics (`debounce`, `hysteresis`, `thro
 by **Span-03** (Respan's real-time video understanding model), with strict behavioural parity with
 the Python runtime ([`python/`](https://github.com/respanai/openwatch/tree/main/python)).
 
-> **Status:** alpha pre-release (`0.1.0-alpha.4`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0-alpha.5`). The API is stabilizing.
 
 For RTSP cameras or files, see the [VP9 source guide](https://github.com/respanai/openwatch/blob/main/media/README.md)
 for the optional native GStreamer worker and FFmpeg fallback.
 
-Install `npm install openwatch@0.1.0-alpha.4 openwatch-media@0.1.0-alpha.4` for Node.js capture.
+Install `npm install openwatch@0.1.0-alpha.5 openwatch-media@0.1.0-alpha.5` for Node.js capture.
 
 ## Install
 
 ```bash
-npm install openwatch@0.1.0-alpha.4
+npm install openwatch@0.1.0-alpha.5
 ```
 
 ESM only. Runs in Node 22.4+, edge runtimes, and browsers (uses built-in `fetch` and `WebSocket`). Zero runtime dependencies.

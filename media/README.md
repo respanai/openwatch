@@ -9,13 +9,13 @@ or upload the video. Browsers use [WebCodecs](../docs/local-vp9.md) instead.
 For local file and RTSP capture, install the optional GStreamer runtime alongside the SDK.
 
 ```sh
-python -m pip install "openwatch[media]==0.1.0a4"
+python -m pip install "openwatch[media]==0.1.0a5"
 # Or, for Node.js
-npm install openwatch@0.1.0-alpha.4 openwatch-media@0.1.0-alpha.4
+npm install openwatch@0.1.0-alpha.5 openwatch-media@0.1.0-alpha.5
 ```
 
 Go, Java, Rust and C++ use the same executable. Download the appropriate
-[release ZIP](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.4),
+[release ZIP](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.5),
 verify it against `SHA256SUMS`, extract it and add the entire `bin` directory
 to PATH. Keep the plugins and libraries beside the executable. All six SDKs
 also accept an absolute executable path in `OPENWATCH_MEDIA_BIN`.
