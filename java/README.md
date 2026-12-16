@@ -1,18 +1,10 @@
-# OpenWatch Java SDK (`dev.openwatch:openwatch`)
+# OpenWatch Java SDK
 
-A **100% pure Java 17+ SDK** for the OpenWatch Span-03 v3 streaming perception API.
+Pure Java 17+ SDK for streaming VP9 video to Span-03, Respan's real-time video understanding model. It uses only the JDK (`java.net.http`), with no JNI or native libraries, and turns answers into filtered events, current values and a timeline.
 
-- **Zero external runtime dependencies**: Built exclusively on the JDK 17+ standard library (`java.net.http.HttpClient`, `java.net.http.WebSocket`, and an internal strict JSON parser/serializer).
-- **Zero native libraries**: No JNI, no `.so`/`.dylib`/`.dll` artifacts required.
-- **Full Span-03 v3 protocol**: `POST /v1/streams`, `GET /v1/streams/{id}`, `DELETE /v1/streams/{id}`, WebSocket binary `seq:u64 | vp9`, raw image ingress (`sendImage`), bidirectional acks, keyframe-aligned VP9 replay buffer, zero-duplicate reconnect replay, and fail-fast close-code handling.
-- **Complete 8-Filter perception engine**: `debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`, `integer` (round-half-to-even), `min_conf`, typed semantic events, `valuesJson()`, `eventsJson()`, and `timelineText()`.
+> **Status:** alpha pre-release (`0.1.0-alpha.6`). The API is stabilizing.
 
-For RTSP cameras or files, see the [VP9 source guide](https://github.com/respanai/openwatch/blob/main/media/README.md)
-for the optional native GStreamer worker and FFmpeg fallback.
-
-Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.6) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
-
-## Installation (Maven)
+## Install
 
 ```xml
 <dependency>
@@ -22,19 +14,7 @@ Extract the matching [media archive](https://github.com/respanai/openwatch/relea
 </dependency>
 ```
 
-## Build & Run Tests (JDK 17+)
-
-```bash
-cd java
-mvn test
-```
-
-## Quickstart (Java 17+)
-
-`new OpenWatchClient(key)` reads `OPENWATCH_BASE_URL`
-and defaults to `https://gateway.respan.ai`. A nonblank URL passed as the second argument takes precedence.
-
-To stream a file or camera, run the [FFmpeg example](examples/StreamVp9.java) with the [local VP9 guide](../docs/local-vp9.md).
+## Quickstart
 
 ```java
 import dev.openwatch.FilterEngine;
@@ -69,3 +49,21 @@ try (OpenWatchClient client = new OpenWatchClient(System.getenv("RESPAN_API_KEY"
     System.out.println("Timeline:\n" + stream.timelineText());
 }
 ```
+
+## Documentation
+
+- [Full Java guide](https://openwatch.dev/docs/sdks/java/): every option, input and example
+- [Quickstart](https://openwatch.dev/docs/quickstart/), [Watches](https://openwatch.dev/docs/concepts/watches/), [Events and values](https://openwatch.dev/docs/concepts/events/) and [Filters](https://openwatch.dev/docs/concepts/filters/)
+- [Capture RTSP cameras and files with Vp9Source](https://openwatch.dev/docs/guides/vp9-source/)
+- Source of these docs: [`docs/`](https://github.com/respanai/openwatch/tree/main/docs) in respanai/openwatch
+
+## Development
+
+```bash
+cd java
+mvn test
+```
+
+## License
+
+Apache-2.0

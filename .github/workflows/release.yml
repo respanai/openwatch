@@ -445,7 +445,7 @@ jobs:
           cp release-artifacts/*/* dist/
           cp java/pom.xml "dist/openwatch-$VERSION.pom"
           for sdk in go cpp; do
-            git archive --format=tar.gz --prefix="openwatch-$VERSION/" -o "dist/openwatch-$sdk-$VERSION.tar.gz" HEAD "$sdk" spec examples/vp9-ivf.sh docs/local-vp9.md
+            git archive --format=tar.gz --prefix="openwatch-$VERSION/" -o "dist/openwatch-$sdk-$VERSION.tar.gz" HEAD "$sdk" spec examples/vp9-ivf.sh docs/guides/local-vp9.md
           done
           (
             cd dist

@@ -1,30 +1,16 @@
 # OpenWatch Go SDK
 
-Pure Go (zero CGo) client SDK for the OpenWatch Span-03 v3 streaming perception API.
+Pure Go (no cgo) SDK for streaming VP9 video to Span-03, Respan's real-time video understanding model. It handles the v3 WebSocket protocol, keyframe-aligned replay and reconnects, and turns answers into filtered events, current values and a timeline.
 
-Includes:
-- VP9 uncompressed header inspection and Span-03 v3 binary framing (`seq:u64 | vp9`)
-- Keyframe-aligned VP9 replay buffer with bidirectional acks and automatic reconnect/resume
-- Direct raw image ingestion (`SendImage`) for `span-ingress` edge transcoding
-- Complete 8-filter client engine (`debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`, `integer`, `min_conf`) with semantic events, current values, and timeline summaries
+> **Status:** alpha pre-release (`v0.1.0-alpha.6`). The API is stabilizing.
 
-For RTSP cameras or files, see the [VP9 source guide](https://github.com/respanai/openwatch/blob/main/media/README.md)
-for the optional native GStreamer worker and FFmpeg fallback.
-
-Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.6) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
-
-## Installation
+## Install
 
 ```bash
 go get github.com/respanai/openwatch/go@v0.1.0-alpha.6
 ```
 
-## Quickstart: Direct VP9 Stream (`SendVP9`)
-
-`openwatch.NewClient(key, "")` reads `OPENWATCH_BASE_URL`
-and defaults to `https://gateway.respan.ai`. A nonblank URL passed as the second argument takes precedence.
-
-To stream a file or camera, run the [FFmpeg example](examples/vp9/main.go) with the [local VP9 guide](../docs/local-vp9.md).
+## Quickstart
 
 ```go
 package main
@@ -83,60 +69,20 @@ func main() {
 }
 ```
 
-## Quickstart: Raw JPEG via `span-ingress` (`SendImage`)
+## Documentation
 
-When connecting through an edge ingress transcoder (`span-ingress`), send raw JPEG/PNG/WebP frames directly with `SendImage`. The SDK skips local VP9 header validation and runs all returned answers through the same 8-filter engine:
+- [Full Go guide](https://openwatch.dev/docs/sdks/go/): every option, input and example
+- [Quickstart](https://openwatch.dev/docs/quickstart/), [Watches](https://openwatch.dev/docs/concepts/watches/), [Events and values](https://openwatch.dev/docs/concepts/events/) and [Filters](https://openwatch.dev/docs/concepts/filters/)
+- [Capture RTSP cameras and files with Vp9Source](https://openwatch.dev/docs/guides/vp9-source/)
+- Source of these docs: [`docs/`](https://github.com/respanai/openwatch/tree/main/docs) in respanai/openwatch
 
-```go
-package main
-
-import (
-	"context"
-	"fmt"
-	"log"
-	"os"
-
-	openwatch "github.com/respanai/openwatch/go"
-)
-
-func main() {
-	ctx := context.Background()
-
-	client, err := openwatch.NewClient(os.Getenv("OPENWATCH_API_KEY"), "https://ingress.example.com")
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	cfg := openwatch.NewStreamConfig(
-		openwatch.Question{ID: "helmet", Text: "Is the worker wearing a helmet?", Kind: openwatch.KindYesNo()},
-	)
-
-	stream, err := client.Connect(ctx, cfg, nil)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer stream.Close(ctx)
-
-	jpegBytes, err := os.ReadFile("frame.jpg")
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	if _, err := stream.SendImage(jpegBytes); err != nil {
-		log.Fatal(err)
-	}
-
-	res, err := stream.ReceiveResult(ctx)
-	if err != nil {
-		log.Fatal(err)
-	}
-	fmt.Printf("seq=%d values=%v\n", res.Seq, stream.Values())
-}
-```
-
-## Running Tests
+## Development
 
 ```bash
 go vet ./...
 go test -v -race ./...
 ```
+
+## License
+
+Apache-2.0

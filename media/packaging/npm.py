@@ -67,7 +67,7 @@ Windows or Linux with glibc 2.36+ (arm64 and x64). Keep optional dependencies
 enabled. Installation works with `--ignore-scripts`.
 
 Use `require("openwatch-media").executable` for the absolute worker path.
-See the [examples](https://github.com/respanai/openwatch/blob/v{version}/media/README.md)
+See the [examples](https://github.com/respanai/openwatch/blob/v{version}/docs/guides/vp9-source.md)
 and [third-party sources](https://github.com/respanai/openwatch/releases/tag/v{version}).
 """)
 
