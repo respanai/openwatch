@@ -106,13 +106,10 @@ def _api_key(explicit: str | None) -> str:
     return key.strip()
 
 
-def _base_url(explicit: str | None) -> str:
-    return (
-        explicit
-        or os.environ.get("OPENWATCH_BASE_URL")
-        or os.environ.get("SPAN03_BASE_URL")
-        or DEFAULT_BASE_URL
-    ).rstrip("/")
+def resolve_base_url(explicit: str | None) -> str:
+    """Select the API root when a client is created, preserving any proxy path."""
+    url = (explicit or "").strip() or os.environ.get("OPENWATCH_BASE_URL", "").strip()
+    return (url or DEFAULT_BASE_URL).rstrip("/")
 
 
 def _format_t(t: float) -> str:
@@ -269,7 +266,7 @@ class _Base:
         on_wait: WaitHook | None,
         respan_params: Mapping[str, Any] | None = None,
     ) -> None:
-        self.base_url = _base_url(base_url)
+        self.base_url = resolve_base_url(base_url)
         self.retry = retry or RetryPolicy()
         self.on_wait = on_wait
         self._respan_params: dict[str, Any] | None = (

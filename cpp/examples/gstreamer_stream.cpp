@@ -32,14 +32,12 @@ int main(int argc, char** argv) {
 
     gst_init(&argc, &argv);
 
-    std::string src_desc;
-    if (source.rfind("rtsp://", 0) == 0) {
-        src_desc = "rtspsrc location=\"" + source + "\" protocols=tcp latency=100 ! decodebin";
-    } else if (source == "videotestsrc") {
-        src_desc = "videotestsrc num-buffers=25";
-    } else {
-        src_desc = "filesrc location=\"" + source + "\" ! decodebin";
-    }
+    const bool live = source.rfind("rtsp://", 0) == 0 || source.rfind("rtsps://", 0) == 0;
+    const bool test = source == "videotestsrc";
+    // The input is a property, never part of the pipeline language.
+    const std::string src_desc = test ? "videotestsrc num-buffers=25" :
+        (live ? "rtspsrc name=input protocols=tcp latency=100 ! decodebin"
+              : "filesrc name=input ! decodebin");
 
     const std::string pipeline_desc =
         src_desc +
@@ -50,7 +48,8 @@ int main(int argc, char** argv) {
 
     GError* err = nullptr;
     GstElement* pipeline = gst_parse_launch(pipeline_desc.c_str(), &err);
-    if (!pipeline) {
+    if (!pipeline || err) {
+        if (pipeline) gst_object_unref(pipeline);
         std::cerr << "Failed to build GStreamer pipeline: "
                   << (err ? err->message : "unknown") << "\n";
         if (err) {
@@ -59,11 +58,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    if (!test) {
+        GstElement* input = gst_bin_get_by_name(GST_BIN(pipeline), "input");
+        g_object_set(input, "location", source.c_str(), nullptr);
+        gst_object_unref(input);
+    }
     GstElement* sink = gst_bin_get_by_name(GST_BIN(pipeline), "ow_sink");
-    const char* base_env = std::getenv("OPENWATCH_BASE_URL");
-    std::string base_url = base_env ? std::string(base_env) : openwatch::DEFAULT_BASE_URL;
-
-    openwatch::OpenWatchClient client(key, base_url);
+    openwatch::OpenWatchClient client(key);
     auto stream = client.connect(
         R"({
             "model": "span-03",

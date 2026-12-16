@@ -10,9 +10,35 @@ use openwatch::{
 };
 
 #[test]
-fn defaults_to_public_gateway() {
-    let client = OpenWatchClient::new("test-key", None).unwrap();
-    assert_eq!(client.base_url(), "https://gateway.respan.ai");
+fn base_url_precedence() {
+    // Set the environment only in child processes, never in the parallel test runner.
+    if let Ok(expected) = std::env::var("OPENWATCH_TEST_EXPECTED_URL") {
+        for explicit in [None, Some(""), Some("   ")] {
+            let client = OpenWatchClient::new("test-key", explicit).unwrap();
+            assert_eq!(client.base_url(), expected);
+        }
+        let client = OpenWatchClient::new("test-key", Some(" https://custom.example/ ")).unwrap();
+        assert_eq!(client.base_url(), "https://custom.example");
+        return;
+    }
+    for (env, expected) in [
+        (None, "https://gateway.respan.ai"),
+        (Some("  "), "https://gateway.respan.ai"),
+        (
+            Some(" https://proxy.example/base/// "),
+            "https://proxy.example/base",
+        ),
+    ] {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "base_url_precedence"])
+            .env_remove("OPENWATCH_BASE_URL")
+            .env("SPAN03_BASE_URL", "https://legacy.example")
+            .env("OPENWATCH_TEST_EXPECTED_URL", expected);
+        if let Some(value) = env {
+            cmd.env("OPENWATCH_BASE_URL", value);
+        }
+        assert!(cmd.status().unwrap().success());
+    }
 }
 
 #[test]

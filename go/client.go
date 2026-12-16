@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,8 +74,12 @@ type Client struct {
 }
 
 // NewClient constructs a new OpenWatch Span-03 v3 Client.
-// If baseURL is empty, DefaultBaseURL is used.
+// A blank baseURL uses OPENWATCH_BASE_URL, then DefaultBaseURL.
 func NewClient(apiKey, baseURL string, opts ...ClientOption) (*Client, error) {
+	baseURL = strings.TrimSpace(baseURL)
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(os.Getenv("OPENWATCH_BASE_URL"))
+	}
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
 	}

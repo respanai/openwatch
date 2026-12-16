@@ -16,6 +16,7 @@ pub mod mock;
 pub mod protocol;
 pub mod replay_buffer;
 pub mod vp9;
+pub mod vp9_source;
 
 pub use client::{LiveStream, OpenWatchClient};
 pub use engine::{DebounceSpec, FilterEngine, FilterOptions, StreamEvent};
@@ -32,3 +33,4 @@ pub use vp9::{
     decode_v3_frame, encode_v3_frame, is_vp9_keyframe, parse_vp9_header, synthetic_vp9_delta,
     synthetic_vp9_keyframe, Vp9FrameInfo, FRAME_HEADER_BYTES,
 };
+pub use vp9_source::{Vp9Backend, Vp9Source, Vp9SourceOptions};

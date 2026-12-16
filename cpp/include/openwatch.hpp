@@ -7,6 +7,7 @@
 #include "openwatch/replay_buffer.hpp"
 #include "openwatch/version.hpp"
 #include "openwatch/vp9.hpp"
+#include "openwatch/vp9_source.hpp"
 
 #include <string>
 

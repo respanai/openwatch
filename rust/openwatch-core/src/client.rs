@@ -118,9 +118,15 @@ pub struct OpenWatchClient {
 }
 
 impl OpenWatchClient {
+    /// A missing or blank base URL uses `OPENWATCH_BASE_URL`, then the public gateway.
     pub fn new(api_key: impl Into<String>, base_url: Option<&str>) -> Result<Self> {
         let key = api_key.into();
+        let env_base = std::env::var("OPENWATCH_BASE_URL").ok();
         let base = base_url
+            .into_iter()
+            .chain(env_base.as_deref())
+            .map(str::trim)
+            .find(|url| !url.is_empty())
             .unwrap_or(DEFAULT_BASE_URL)
             .trim_end_matches('/')
             .to_string();

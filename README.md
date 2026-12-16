@@ -14,8 +14,8 @@ queries, and agent memory. Powered out of the box by **Span-03** (Respan's real-
 understanding model), with identical Python and TypeScript runtimes pinned by a shared conformance
 spec in [`spec/`](spec).
 
-> **Alpha release** · [Download v0.1.0-alpha.3 for all six SDKs](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.3).
-> Each SDK defaults to `https://gateway.respan.ai`. Python uses version `0.1.0a3`.
+> **Alpha release** · [Download v0.1.0-alpha.4 for all six SDKs](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.4).
+> Each SDK defaults to `https://gateway.respan.ai`. Python uses version `0.1.0a4`.
 
 | Runtime | Architecture | Guide |
 |---|---|---|
@@ -27,7 +27,40 @@ spec in [`spec/`](spec).
 | **Rust** | Pure native Rust (`tokio` + `tokio-tungstenite` + `reqwest`) | [Rust SDK](rust/README.md) |
 | **Shared Spec** | 50 signal cases + Span-03 v3 protocol vectors + shared scenario mock server | [Spec](spec/README.md) |
 
-For direct VP9 streaming, see [Encode VP9 locally](docs/local-vp9.md) for camera and file examples across all six SDKs.
+To capture an RTSP camera or video file, see [Local VP9 capture](media/README.md). All six server SDKs support the optional native GStreamer worker
+with FFmpeg fallback. For browser frames, OpenCV and CLI examples, see
+[Encode VP9 locally](docs/local-vp9.md).
+
+## Install OpenWatch Media
+
+For local file and RTSP capture, install the optional GStreamer runtime alongside the SDK.
+
+```sh
+python -m pip install "openwatch[media]==0.1.0a4"
+# Or, for Node.js
+npm install openwatch@0.1.0-alpha.4 openwatch-media@0.1.0-alpha.4
+```
+
+Go, Java, Rust and C++ use the same executable. Download the appropriate
+[release ZIP](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.4),
+verify it against `SHA256SUMS`, extract it and add the entire `bin` directory
+to PATH. Keep the plugins and libraries beside the executable. All six SDKs
+also accept an absolute executable path in `OPENWATCH_MEDIA_BIN`.
+
+## API base URL
+
+All six SDKs, including the Python and TypeScript `V3Client` and the Next.js proxy,
+use the first nonblank value in this order.
+
+1. The base URL passed to the client or proxy.
+2. The `OPENWATCH_BASE_URL` environment variable, when available.
+3. `https://gateway.respan.ai`.
+
+Use the API root without `/v1`. The SDK trims whitespace and trailing slashes and
+keeps any proxy path prefix. In a browser, pass `baseUrl` directly. For v3 streams,
+the selected gateway returns the WebSocket URL.
+
+If you used `SPAN03_BASE_URL`, move its value to `OPENWATCH_BASE_URL` before upgrading.
 
 ## Quickstart
 

@@ -26,28 +26,43 @@ afterEach(() => {
 });
 
 describe("Span03 client", () => {
-  it("uses the public gateway by default for both clients", async () => {
-    vi.stubEnv("OPENWATCH_BASE_URL", "");
-    vi.stubEnv("SPAN03_BASE_URL", "");
-    expect(new Span03({ apiKey: API_KEY }).baseUrl).toBe("https://gateway.respan.ai");
+  it.each([
+    [undefined, undefined, "https://gateway.respan.ai"],
+    ["", "  ", "https://gateway.respan.ai"],
+    [undefined, " https://proxy.example/base/// ", "https://proxy.example/base"],
+    ["  ", "http://localhost:8000", "http://localhost:8000"],
+    [" https://custom.example/ ", "https://proxy.example", "https://custom.example"],
+  ] as const)("resolves baseUrl %s with environment %s to %s", async (baseUrl, env, expected) => {
+    vi.stubEnv("OPENWATCH_BASE_URL", env);
+    vi.stubEnv("SPAN03_BASE_URL", "https://legacy.example");
+    const options = { apiKey: API_KEY, baseUrl };
+    expect(new Span03(options).baseUrl).toBe(expected);
     const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
     try {
-      await new V3Client({ apiKey: API_KEY }).getStream("example");
-      expect(request.mock.calls[0]?.[0]).toBe("https://gateway.respan.ai/v1/streams/example");
+      await new V3Client(options).getStream("example");
+      expect(request.mock.calls[0]?.[0]).toBe(expected + "/v1/streams/example");
     } finally {
       request.mockRestore();
     }
-    vi.stubEnv("OPENWATCH_BASE_URL", "https://proxy.example");
-    expect(new Span03({ apiKey: API_KEY }).baseUrl).toBe("https://proxy.example");
-    expect(new Span03({ baseUrl: "/custom" }).baseUrl).toBe("/custom");
+  });
+
+  it("works in a browser without process.env", () => {
+    vi.stubGlobal("process", undefined);
+    try {
+      expect(new Span03({ apiKey: API_KEY }).baseUrl).toBe("https://gateway.respan.ai");
+      expect(new Span03({ baseUrl: "/custom/" }).baseUrl).toBe("/custom");
+      expect(() => new V3Client({ apiKey: API_KEY })).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("requires a key unless pointed at a proxy", () => {
     vi.stubEnv("RESPAN_API_KEY", "");
     vi.stubEnv("OPENWATCH_API_KEY", "");
     vi.stubEnv("SPAN03_API_KEY", "");
-    vi.stubEnv("OPENWATCH_BASE_URL", "");
-    vi.stubEnv("SPAN03_BASE_URL", "");
+    vi.stubEnv("OPENWATCH_BASE_URL", "  ");
+    vi.stubEnv("SPAN03_BASE_URL", "https://legacy.example");
     expect(() => new Span03()).toThrow(/no API key/);
     expect(() => new Span03({ baseUrl: "/api/span03" })).not.toThrow();
     vi.stubEnv("RESPAN_API_KEY", "op://YourVault/YourItem/RESPAN_API_KEY");

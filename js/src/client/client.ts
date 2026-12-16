@@ -9,7 +9,7 @@
  */
 
 import { isAbortError, monotonic, sleep } from "../internal/async.js";
-import { DEFAULT_BASE_URL } from "../internal/gateway.js";
+import { DEFAULT_BASE_URL, env, resolveBaseUrl } from "../internal/gateway.js";
 import { VERSION } from "../version.js";
 import { coerceWatch, coerceWatches, type WatchLike, type WatchesInput } from "../watches.js";
 import { AuthenticationError, Span03Error, errorFromResponse } from "./errors.js";
@@ -69,7 +69,7 @@ export interface Span03Options {
    * May be omitted when `baseUrl` points at a proxy that adds the key server-side.
    */
   apiKey?: string;
-  /** API root. Defaults to `OPENWATCH_BASE_URL` / `SPAN03_BASE_URL`, then the public gateway. */
+  /** API root. Defaults to `OPENWATCH_BASE_URL`, then the public gateway. */
   baseUrl?: string;
   /** Per-request timeout in seconds. */
   timeout?: number;
@@ -144,11 +144,6 @@ interface Call {
   headers?: Record<string, string>;
   idempotent?: boolean;
   retryBusy?: boolean;
-}
-
-function env(name: string): string | undefined {
-  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
-  return proc?.env?.[name];
 }
 
 /** Frame time without float noise: `0.30000000000000004` -> `0.3`. */
@@ -272,9 +267,8 @@ export class Span03 {
   readonly #sleep: (seconds: number, signal?: AbortSignal) => Promise<void>;
 
   constructor(options: Span03Options = {}) {
-    const explicitBase =
-      options.baseUrl ?? (env("OPENWATCH_BASE_URL") || env("SPAN03_BASE_URL") || undefined);
-    this.baseUrl = (explicitBase || DEFAULT_BASE_URL).replace(/\/+$/, "");
+    const { baseUrl, configured } = resolveBaseUrl(options.baseUrl);
+    this.baseUrl = baseUrl;
     this.retry = { ...DEFAULT_RETRY, ...options.retry };
     this.timeout = options.timeout ?? DEFAULT_TIMEOUT;
     this.onWait = options.onWait;
@@ -300,7 +294,7 @@ export class Span03 {
         throw new AuthenticationError("API key is a 1Password reference; run under `op run`");
       }
       headers.Authorization = `Bearer ${key}`;
-    } else if (!explicitBase) {
+    } else if (!configured) {
       throw new AuthenticationError(
         "no API key: pass apiKey, set RESPAN_API_KEY (fallback: OPENWATCH_API_KEY / SPAN03_API_KEY), or set baseUrl to a proxy that adds the key",
       );

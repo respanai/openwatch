@@ -151,9 +151,10 @@ private:
 /// HTTP + WebSocket client for the OpenWatch Span-03 v3 API (`/v1/streams`).
 class OpenWatchClient {
 public:
+    /// A blank or omitted base URL uses OPENWATCH_BASE_URL, then the public gateway.
     explicit OpenWatchClient(
         const std::string& api_key,
-        const std::string& base_url = DEFAULT_BASE_URL
+        const std::string& base_url = ""
     );
 
     const std::string& base_url() const noexcept { return base_url_; }

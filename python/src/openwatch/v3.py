@@ -22,20 +22,22 @@ import contextlib
 import json
 import math
 import os
-import shutil
 import struct
 import subprocess
 import time
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
+from importlib.util import find_spec
+from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
 from .client import DEFAULT_BASE_URL
+from .client.client import resolve_base_url
 from .client.types import Where
 from .client.ws import (
     WebSocketClosed,
@@ -2113,7 +2115,7 @@ class V3Client:
         self,
         api_key: str | None = None,
         *,
-        base_url: str = DEFAULT_V3_BASE_URL,
+        base_url: str | None = None,
         timeout: float = HTTP_REQUEST_TIMEOUT_S,
         ws_connect_timeout_s: float = WS_CONNECT_TIMEOUT_S,
         max_http_retries: int = 3,
@@ -2121,10 +2123,10 @@ class V3Client:
         ws_connect: WebSocketConnector | None = None,
     ) -> None:
         self._api_key = api_key if api_key is not None else os.environ.get("RESPAN_API_KEY", "")
-        base = base_url.rstrip("/")
+        base = resolve_base_url(base_url)
         if not base.startswith(("http://", "https://")):
             raise V3Error(
-                f"base_url must start with http:// or https://, got {base_url!r}",
+                f"base_url must start with http:// or https://, got {base!r}",
                 code="invalid_config",
             )
         self.base_url = base
@@ -2454,7 +2456,7 @@ def build_gstreamer_vp9_args(
     res: int = 640,
     keyint: int | None = None,
 ) -> list[str]:
-    """Build ``gst-launch-1.0`` args to stream raw VP9 (GDP-framed) from RTSP, file, or testsrc."""
+    """Legacy GDP diagnostic arguments. Vp9Source uses the native GStreamer API worker."""
     gop = keyint if keyint is not None else max(1, fps * 2)
     if source.startswith("rtsp://"):
         src_part = [
@@ -2495,8 +2497,12 @@ def build_gstreamer_vp9_args(
     ]
 
 
-class GStreamerVp9Source:
-    """Async VP9 frame source backed by GStreamer (``vp9enc ! gdppay``), with FFmpeg fallback."""
+class Vp9Source:
+    """Read raw VP9 from a file or RTSP. Use aclosing(frames()) when breaking early.
+
+    The optional openwatch-gst-vp9 worker calls GStreamer directly. Auto may try
+    FFmpeg only before yielding a frame. Restarting later would replay the input.
+    """
 
     def __init__(
         self,
@@ -2506,115 +2512,138 @@ class GStreamerVp9Source:
         res: int = 640,
         keyint: int | None = None,
         backend: EncoderBackend = "auto",
-        gst_bin: str = "gst-launch-1.0",
+        gst_bin: str = "openwatch-gst-vp9",
         ffmpeg_bin: str = "ffmpeg",
     ) -> None:
+        if not source or "\0" in source or backend not in ("auto", "gstreamer", "ffmpeg"):
+            raise ValueError("invalid video source or backend")
+        if not 1 <= fps <= 240 or not 64 <= res <= 8192:
+            raise ValueError("fps must be 1..240 and res must be 64..8192")
         self.source = source
-        self.fps = max(1, fps)
-        self.res = max(64, res)
-        self.keyint = keyint if keyint is not None else self.fps * 2
+        self.fps = fps
+        self.res = res
+        self.keyint = keyint if keyint is not None else fps * 2
+        if not 1 <= self.keyint <= 65535:
+            raise ValueError("keyint must be 1..65535")
+        if gst_bin == "openwatch-gst-vp9":
+            override = os.getenv("OPENWATCH_MEDIA_BIN")
+            if override:
+                gst_bin = override
+            elif (spec := find_spec("openwatch_media")) and spec.origin:
+                exe = "openwatch-gst-vp9.exe" if os.name == "nt" else "openwatch-gst-vp9"
+                gst_bin = str(Path(spec.origin).parent / "bin" / exe)
         self._gst_bin = gst_bin
         self._ffmpeg_bin = ffmpeg_bin
-        if backend == "gstreamer":
-            self.backend: Literal["gstreamer", "ffmpeg"] = "gstreamer"
-        elif backend == "ffmpeg":
-            self.backend = "ffmpeg"
-        else:
-            self.backend = "gstreamer" if shutil.which(gst_bin) is not None else "ffmpeg"
-
-    async def frames(self) -> AsyncIterator[bytes]:
-        """Yield raw VP9 frames ready for :meth:`V3Stream.send_vp9`."""
-        if self.backend == "gstreamer":
-            args = build_gstreamer_vp9_args(
-                self.source, fps=self.fps, res=self.res, keyint=self.keyint
-            )
-            proc = await asyncio.create_subprocess_exec(
-                self._gst_bin,
-                *args,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            assert proc.stdout is not None
-            buf = bytearray()
-            try:
-                while True:
-                    chunk = await proc.stdout.read(65_536)
-                    if not chunk:
-                        break
-                    buf.extend(chunk)
-                    while len(buf) >= GDP_HEADER_BYTES:
-                        ptype = struct.unpack(">H", buf[4:6])[0]
-                        plen = struct.unpack(">I", buf[6:10])[0]
-                        total = GDP_HEADER_BYTES + plen
-                        if len(buf) < total:
-                            break
-                        payload = bytes(buf[GDP_HEADER_BYTES:total])
-                        del buf[:total]
-                        if ptype == GDP_PAYLOAD_BUFFER and payload:
-                            yield payload
-            finally:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.terminate()
-                await proc.wait()
-            return
-
-        src_args = (
-            ["-rtsp_transport", "tcp", "-i", self.source]
-            if self.source.startswith("rtsp://")
-            else ["-i", self.source]
+        self._mode: EncoderBackend = backend
+        self.backend: Literal["gstreamer", "ffmpeg"] = (
+            "ffmpeg" if backend == "ffmpeg" else "gstreamer"
         )
-        cmd = [
-            "-hide_banner",
-            "-loglevel",
+
+    def _command(self) -> list[str]:
+        if self.backend == "gstreamer":
+            return [self._gst_bin, str(self.fps), str(self.res), str(self.keyint), self.source]
+        source = (
+            ["-rtsp_transport", "tcp", "-timeout", "15000000", "-i", self.source]
+            if self.source.startswith(("rtsp://", "rtsps://"))
+            else ["-i", "file:" + self.source]
+        )
+        scale = (
+            f"fps={self.fps},scale='min({self.res},iw)':'min({self.res},ih)'"
+            ":force_original_aspect_ratio=decrease:force_divisible_by=2"
+        )
+        return [
+            self._ffmpeg_bin,
+            "-nostdin",
+            "-v",
             "error",
-            *src_args,
+            *source,
+            "-an",
             "-vf",
-            f"fps={self.fps},scale='if(gte(iw,ih),min({self.res},iw),-2)':'if(lt(iw,ih),min({self.res},ih),-2)'",
+            scale,
+            "-pix_fmt",
+            "yuv420p",
             "-c:v",
             "libvpx-vp9",
             "-g",
-            str(self.keyint),
-            "-keyint_min",
             str(self.keyint),
             "-deadline",
             "realtime",
             "-cpu-used",
             "8",
+            "-lag-in-frames",
+            "0",
+            "-auto-alt-ref",
+            "0",
+            "-flush_packets",
+            "1",
             "-f",
             "ivf",
             "pipe:1",
         ]
+
+    async def frames(self) -> AsyncGenerator[bytes]:
+        """Yield complete frames in order. Explicit backend selections never fall back."""
+        emitted = False
+        modes: tuple[Literal["gstreamer", "ffmpeg"], ...] = (
+            ("gstreamer", "ffmpeg") if self._mode == "auto" else (self._mode,)
+        )
+        for mode in modes:
+            self.backend = mode
+            try:
+                async with contextlib.aclosing(self._capture()) as frames:
+                    async for frame in frames:
+                        emitted = True
+                        yield frame
+                return
+            except (OSError, TimeoutError, asyncio.IncompleteReadError, V3Error) as exc:
+                if emitted or mode == modes[-1]:
+                    raise V3Error(
+                        f"{mode} capture failed. Check the input, decoder and VP9 encoder.",
+                        code="encode_failed",
+                    ) from exc
+
+    async def _capture(self) -> AsyncGenerator[bytes]:
         proc = await asyncio.create_subprocess_exec(
-            self._ffmpeg_bin,
-            *cmd,
+            *self._command(),
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
         )
         assert proc.stdout is not None
-        buf = bytearray()
-        header_skipped = False
+        reader = proc.stdout
+        first = True
         try:
+            header = await asyncio.wait_for(reader.readexactly(32), 20)
+            if header[:12] != b"DKIF\x00\x00\x20\x00VP90":
+                raise V3Error("invalid VP9 IVF header", code="invalid_vp9")
             while True:
-                chunk = await proc.stdout.read(65_536)
-                if not chunk:
-                    break
-                buf.extend(chunk)
-                if not header_skipped:
-                    if len(buf) < 32:
-                        continue
-                    del buf[:32]
-                    header_skipped = True
-                while len(buf) >= 12:
-                    (fsize,) = struct.unpack("<I", buf[:4])
-                    if len(buf) < 12 + fsize:
-                        break
-                    frame = bytes(buf[12 : 12 + fsize])
-                    del buf[: 12 + fsize]
-                    yield frame
+                async with asyncio.timeout(20):
+                    start = await reader.read(1)
+                    if not start:
+                        if await proc.wait() != 0 or first:
+                            raise V3Error("unexpected encoder exit", code="encode_failed")
+                        return
+                    packet = start + await reader.readexactly(11)
+                    size = int.from_bytes(packet[:4], "little")
+                    if not 0 < size <= MAX_VP9_FRAME_BYTES:
+                        raise V3Error("invalid IVF frame size", code="invalid_vp9")
+                    frame = await reader.readexactly(size)
+                if not parse_vp9_header(frame).is_keyframe and first:
+                    raise V3Error("expected initial VP9 keyframe", code="invalid_vp9")
+                first = False
+                yield frame
         finally:
-            with contextlib.suppress(ProcessLookupError):
-                proc.terminate()
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                # A paused StreamReader with unread data can otherwise block wait().
+                while await reader.read(65536):
+                    pass
             await proc.wait()
+
+
+# Compatibility with the original public name. gst_bin now points at the native worker.
+GStreamerVp9Source = Vp9Source
 
 
 def encode_video_to_vp9_frames(

@@ -15,6 +15,7 @@ import java.net.Socket;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -45,9 +46,34 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class OpenWatchTest {
 
     @Test
-    void defaultsToPublicGateway() {
-        try (OpenWatchClient client = new OpenWatchClient("test-key")) {
-            assertEquals("https://gateway.respan.ai", client.baseUrl());
+    void baseUrlPrecedence() throws Exception {
+        // ProcessBuilder provides a real environment without mutating the test runner.
+        ProcessBuilder probe = new ProcessBuilder(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", System.getProperty("java.class.path"), GatewayProbe.class.getName());
+        probe.environment().put("SPAN03_BASE_URL", "https://legacy.example");
+        probe.environment().remove("OPENWATCH_BASE_URL");
+        checkGateway(probe, "https://gateway.respan.ai");
+        probe.environment().put("OPENWATCH_BASE_URL", "  ");
+        checkGateway(probe, "https://gateway.respan.ai");
+        probe.environment().put("OPENWATCH_BASE_URL", " https://proxy.example/base/// ");
+        checkGateway(probe, "https://proxy.example/base");
+    }
+
+    private static void checkGateway(ProcessBuilder probe, String expected) throws Exception {
+        Process process = probe.redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, process.waitFor());
+        assertEquals(expected + "|" + expected + "|https://custom.example", output);
+    }
+
+    static class GatewayProbe {
+        public static void main(String[] args) {
+            try (var implicit = new OpenWatchClient("test-key");
+                 var blank = new OpenWatchClient("test-key", " ");
+                 var explicit = new OpenWatchClient("test-key", " https://custom.example/ ")) {
+                System.out.print(implicit.baseUrl() + "|" + blank.baseUrl() + "|" + explicit.baseUrl());
+            }
         }
     }
 

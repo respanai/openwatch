@@ -2,6 +2,11 @@
 
 100% pure native C++17 SDK for the OpenWatch Span-03 v3 real-time video perception API. No external runtime or cross-language bridge required — just CMake, a C++17 compiler, and OpenSSL.
 
+For RTSP cameras or files, see the [VP9 source guide](https://github.com/respanai/openwatch/blob/main/media/README.md)
+for the optional native GStreamer worker and FFmpeg fallback.
+
+Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.4) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
+
 ## Features
 
 - **Span-03 v3 HTTP + WebSocket transport**: `POST /v1/streams`, `GET /v1/streams/{id}`, `DELETE /v1/streams/{id}`, binary `seq:u64 | vp9` framing, raw `send_image()` for `span-ingress`, bidirectional acks, keyframe-aligned VP9 replay on transient disconnects (`1001`, `1006`, `1011`), zero duplicate sequence numbers across reconnects, and fail-fast handling of permanent close codes (`4001`, `4004`, `4009`, `4400`, `4402`).
@@ -26,6 +31,9 @@ ctest --test-dir cpp/build --output-on-failure
 If `gstreamer-1.0` and `gstreamer-app-1.0` are available via `pkg-config`, `examples/gstreamer_stream.cpp` is built automatically.
 
 ## Quickstart (C++17)
+
+`OpenWatchClient(key)` reads `OPENWATCH_BASE_URL`
+and defaults to `https://gateway.respan.ai`. A nonblank URL passed as the second argument takes precedence.
 
 ```cpp
 #include "openwatch.hpp"

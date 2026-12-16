@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(openwatch_cpp VERSION 0.1.0 LANGUAGES CXX)
 # CMake package compatibility uses the numeric version. Preserve the full SDK tag at runtime.
-set(OPENWATCH_SDK_VERSION "${PROJECT_VERSION}-alpha.3")
+set(OPENWATCH_SDK_VERSION "${PROJECT_VERSION}-alpha.4")
 
 if(POLICY CMP0077)
     cmake_policy(SET CMP0077 NEW)
@@ -85,6 +85,7 @@ add_library(openwatch STATIC
     src/replay_buffer.cpp
     src/engine.cpp
     src/client.cpp
+    src/vp9_source.cpp
 )
 add_library(openwatch::openwatch ALIAS openwatch)
 
@@ -120,11 +121,10 @@ if(OPENWATCH_BUILD_EXAMPLES)
 
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
-        pkg_check_modules(GSTREAMER QUIET gstreamer-1.0 gstreamer-app-1.0)
+        pkg_check_modules(GSTREAMER QUIET IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0)
         if(GSTREAMER_FOUND)
             add_executable(gstreamer_stream examples/gstreamer_stream.cpp)
-            target_include_directories(gstreamer_stream PRIVATE ${GSTREAMER_INCLUDE_DIRS})
-            target_link_libraries(gstreamer_stream PRIVATE openwatch::openwatch ${GSTREAMER_LIBRARIES})
+            target_link_libraries(gstreamer_stream PRIVATE openwatch::openwatch PkgConfig::GSTREAMER)
         endif()
     endif()
 endif()

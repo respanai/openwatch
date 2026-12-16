@@ -30,7 +30,10 @@ WATCHES = [Event("a cup is lifted", name="lift"), Condition("is the cup held", n
 
 
 def make_client(fake: FakeSpan03) -> AsyncSpan03:
-    client = AsyncSpan03(API_KEY, http_client=fake.async_client(), ws_connector=fake.ws_connect)
+    http = fake.async_client()
+    client = AsyncSpan03(
+        API_KEY, base_url=str(http.base_url), http_client=http, ws_connector=fake.ws_connect
+    )
 
     async def no_sleep(seconds: float) -> None:
         await asyncio.sleep(0)
@@ -59,7 +62,8 @@ async def test_live_connect_sends_binary_frames_over_ws() -> None:
     assert fake.streams == {}
 
 
-async def test_ws_direct_respan_v1_gateway_mock_shelf_flow() -> None:
+async def test_ws_direct_respan_v1_gateway_mock_shelf_flow(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENWATCH_BASE_URL", "https://fake.span03/")
     fake = FakeSpan03()
     client = OpenWatch(
         API_KEY,
@@ -79,6 +83,7 @@ async def test_ws_direct_respan_v1_gateway_mock_shelf_flow() -> None:
 
     results = [r async for r in conn]
     assert len(results) == 3
+    assert fake.ws_urls_in[0] == "wss://fake.span03/v1/streams/docs_cam_01/ws?model=mock-shelf"
     assert "WS /v1/streams/docs_cam_01/ws" in fake.calls
     assert "POST /v1/watch_streams" not in fake.calls
     assert "DELETE /v1/streams/docs_cam_01" in fake.calls

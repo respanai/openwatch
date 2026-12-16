@@ -30,11 +30,16 @@ public final class OpenWatchClient implements AutoCloseable {
     private final HttpClient http;
 
     public OpenWatchClient(String apiKey) {
-        this(apiKey, Protocol.DEFAULT_BASE_URL);
+        this(apiKey, null);
     }
 
+    /** A blank or omitted base URL uses OPENWATCH_BASE_URL, then the public gateway. */
     public OpenWatchClient(String apiKey, String baseUrl) {
-        String rawBase = (baseUrl == null || baseUrl.isBlank()) ? Protocol.DEFAULT_BASE_URL : baseUrl.trim();
+        String rawBase = baseUrl;
+        if (rawBase == null || rawBase.isBlank()) {
+            rawBase = System.getenv("OPENWATCH_BASE_URL");
+        }
+        rawBase = (rawBase == null || rawBase.isBlank()) ? Protocol.DEFAULT_BASE_URL : rawBase.strip();
         while (rawBase.endsWith("/")) {
             rawBase = rawBase.substring(0, rawBase.length() - 1);
         }

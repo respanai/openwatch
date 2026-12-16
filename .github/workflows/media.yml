@@ -2,8 +2,8 @@ name: Media bundles
 on:
   workflow_call:
   workflow_dispatch:
-  push:
-    branches: [media-packaging]
+  pull_request:
+    paths: ["media/**", "cpp/src/vp9_source.cpp", ".github/workflows/media.yml"]
 permissions:
   contents: read
 jobs:
@@ -47,6 +47,21 @@ jobs:
       - name: Install isolated wheel and encode H.264 and synthetic inputs
         shell: bash
         run: python media/packaging/package.py "$RUNNER_TEMP/worker" dist
+      - name: Compile and run the C++ SDK capture adapter
+        shell: bash
+        run: |
+          mkdir -p include/nlohmann
+          curl -fsSL --retry 4 https://raw.githubusercontent.com/nlohmann/json/9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03/single_include/nlohmann/json.hpp -o include/nlohmann/json.hpp
+          python -c 'import hashlib; assert hashlib.sha256(open("include/nlohmann/json.hpp","rb").read()).hexdigest() == "9bea4c8066ef4a1c206b2be5a36302f8926f7fdc6087af5d20b417d0cf103ea6"'
+          files="media/packaging/capture.cpp cpp/src/vp9_source.cpp cpp/src/vp9.cpp"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cl -EHsc -std:c++17 -Icpp/include -Iinclude $files -Fecapture.exe
+            export OPENWATCH_MEDIA_BIN="$RUNNER_TEMP/worker/openwatch-gst-vp9.exe"
+          else
+            c++ -std=c++17 -Icpp/include -Iinclude $files -o capture
+            export OPENWATCH_MEDIA_BIN="$RUNNER_TEMP/worker/openwatch-gst-vp9"
+          fi
+          ./capture media/packaging/test.mp4
       - uses: actions/upload-artifact@v4
         with:
           name: media-${{ matrix.runner }}

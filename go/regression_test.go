@@ -16,13 +16,23 @@ import (
 	openwatch "github.com/respanai/openwatch/go"
 )
 
-func TestDefaultGateway(t *testing.T) {
-	client, err := openwatch.NewClient("test-key", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := client.BaseURL(); got != "https://gateway.respan.ai" {
-		t.Fatalf("unexpected default gateway %q", got)
+func TestBaseURLPrecedence(t *testing.T) {
+	t.Setenv("SPAN03_BASE_URL", "https://legacy.example")
+	for _, tc := range []struct{ explicit, env, want string }{
+		{"", "", "https://gateway.respan.ai"},
+		{"", "  ", "https://gateway.respan.ai"},
+		{"", " https://proxy.example/base/// ", "https://proxy.example/base"},
+		{" ", "http://localhost:8000", "http://localhost:8000"},
+		{" https://custom.example/ ", "https://proxy.example", "https://custom.example"},
+	} {
+		t.Setenv("OPENWATCH_BASE_URL", tc.env)
+		client, err := openwatch.NewClient("test-key", tc.explicit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := client.BaseURL(); got != tc.want {
+			t.Errorf("explicit %q, env %q: got %q, want %q", tc.explicit, tc.env, got, tc.want)
+		}
 	}
 }
 

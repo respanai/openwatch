@@ -15,7 +15,8 @@ from wheel.wheelfile import WheelFile
 
 HERE = Path(__file__).resolve().parent
 VERSION = json.loads((HERE.parents[1] / "js/package.json").read_text())["version"]
-PYVER = re.sub(r"-alpha\.(\d+)$", r"a\1", VERSION)
+PYVER = re.sub(r"-(alpha|beta|rc)\.(\d+)$",
+               lambda m: {"alpha": "a", "beta": "b", "rc": "rc"}[m[1]] + m[2], VERSION)
 SYSTEM = platform.system()
 CPU = platform.machine().lower()
 assert CPU in ("aarch64", "arm64", "amd64", "x86_64"), CPU

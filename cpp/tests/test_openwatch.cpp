@@ -444,6 +444,52 @@ void run_protocol_state_machine_spec(const fs::path& path) {
     std::cout << "[PASS] spec/protocol/state_machine.json (states, timeouts, limits, retry statuses)\n";
 }
 
+void test_vp9_source() {
+    try {
+        openwatch::Vp9Source invalid("");
+        OW_CHECK(false);
+    } catch (const std::invalid_argument&) {}
+    const auto* path = std::getenv("OPENWATCH_TEST_VIDEO");
+    if (!path || !*path) return;
+    using Backend = openwatch::Vp9Backend;
+    for (const auto mode : {Backend::Auto, Backend::GStreamer, Backend::FFmpeg}) {
+        openwatch::Vp9Source source(path, {mode});
+        OW_CHECK(source.backend() == (mode == Backend::Auto ? Backend::GStreamer : mode));
+        int count = 0;
+        while (auto frame = source.next_frame()) {
+            if (!count) OW_CHECK(openwatch::is_vp9_keyframe(*frame));
+            ++count;
+        }
+        OW_CHECK(count == 10);
+    }
+}
+
+void test_base_url_precedence() {
+    // Run before any worker threads are started and restore the caller's environment.
+    std::map<std::string, std::optional<std::string>> saved;
+    for (const auto* name : {"OPENWATCH_BASE_URL", "SPAN03_BASE_URL"}) {
+        const char* value = std::getenv(name);
+        saved[name] = value ? std::optional<std::string>(value) : std::nullopt;
+    }
+    unsetenv("OPENWATCH_BASE_URL");
+    setenv("SPAN03_BASE_URL", "https://legacy.example", 1);
+    OW_CHECK(openwatch::OpenWatchClient("test-key").base_url() == "https://gateway.respan.ai");
+    setenv("OPENWATCH_BASE_URL", "  ", 1);
+    OW_CHECK(openwatch::OpenWatchClient("test-key", "").base_url() == "https://gateway.respan.ai");
+    setenv("OPENWATCH_BASE_URL", " https://proxy.example/base/// ", 1);
+    OW_CHECK(openwatch::OpenWatchClient("test-key").base_url() == "https://proxy.example/base");
+    OW_CHECK(openwatch::OpenWatchClient("test-key", " ").base_url() == "https://proxy.example/base");
+    OW_CHECK(openwatch::OpenWatchClient("test-key", " https://custom.example/ ").base_url()
+             == "https://custom.example");
+    for (const auto& [name, value] : saved) {
+        if (value) {
+            setenv(name.c_str(), value->c_str(), 1);
+        } else {
+            unsetenv(name.c_str());
+        }
+    }
+}
+
 void test_all_protocol_specs_autodiscovered() {
     auto files = discover_json_files(std::string(OPENWATCH_SPEC_DIR) + "/protocol");
     size_t handled = 0;
@@ -1629,7 +1675,8 @@ void test_n7_unknown_server_message_ignored() {
 int main() {
     std::cout << "OpenWatch Pure C++17 SDK Test Suite (v" << openwatch::version() << ")\n";
     OW_CHECK(!openwatch::version().empty());
-    OW_CHECK(openwatch::OpenWatchClient("test-key").base_url() == "https://gateway.respan.ai");
+    test_base_url_precedence();
+    test_vp9_source();
     test_all_protocol_specs_autodiscovered();
     test_all_signal_specs_autodiscovered_via_v3_engine();
     test_filter_engine_and_bounded_events();

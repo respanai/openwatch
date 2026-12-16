@@ -26,7 +26,7 @@ public final class StreamVp9 {
 
         var config = Protocol.StreamConfig.of(
                 Protocol.Question.yesNo("door", "Is the door open?")).withFps(5).withRes(640);
-        try (var client = new OpenWatchClient(key, System.getenv("OPENWATCH_BASE_URL"))) {
+        try (var client = new OpenWatchClient(key)) {
             CompletableFuture<Void> results;
             try (OpenWatchStream stream = client.connect(config, Map.of())) {
                 results = CompletableFuture.runAsync(() -> {

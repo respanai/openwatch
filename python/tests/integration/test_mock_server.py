@@ -88,13 +88,14 @@ def _default_questions() -> list[dict[str, Any]]:
 
 
 @pytest.mark.asyncio
-async def test_mock_scenario_normal(mock_server_url: str) -> None:
+async def test_mock_scenario_normal(mock_server_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Scenario: normal — validates VP9 framing, monotonic seqs, results, and clean close."""
     await _reset(mock_server_url)
     kf = synthetic_vp9_keyframe(640, 480)
     delta = synthetic_vp9_delta()
 
-    async with V3Client(api_key="test-key", base_url=mock_server_url) as client:
+    monkeypatch.setenv("OPENWATCH_BASE_URL", mock_server_url)
+    async with V3Client(api_key="test-key") as client:
         stream = await client.connect(
             questions=_default_questions(),
             fps=5,

@@ -33,7 +33,7 @@ func run(ctx context.Context, input io.Reader) error {
 		return errors.New("expected VP9 in a standard IVF stream")
 	}
 
-	client, err := openwatch.NewClient(key, os.Getenv("OPENWATCH_BASE_URL"))
+	client, err := openwatch.NewClient(key, "")
 	if err != nil {
 		return err
 	}

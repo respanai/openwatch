@@ -10,12 +10,17 @@ into typed events with clean temporal semantics (`debounce`, `hysteresis`, `thro
 by **Span-03** (Respan's real-time video understanding model), with strict behavioural parity with
 the Python runtime ([`python/`](https://github.com/respanai/openwatch/tree/main/python)).
 
-> **Status:** alpha pre-release (`0.1.0-alpha.3`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0-alpha.4`). The API is stabilizing.
+
+For RTSP cameras or files, see the [VP9 source guide](https://github.com/respanai/openwatch/blob/main/media/README.md)
+for the optional native GStreamer worker and FFmpeg fallback.
+
+Install `npm install openwatch@0.1.0-alpha.4 openwatch-media@0.1.0-alpha.4` for Node.js capture.
 
 ## Install
 
 ```bash
-npm install openwatch@0.1.0-alpha.3
+npm install openwatch@0.1.0-alpha.4
 ```
 
 ESM only. Runs in Node 22.4+, edge runtimes, and browsers (uses built-in `fetch` and `WebSocket`). Zero runtime dependencies.
@@ -97,10 +102,13 @@ console.log(analysis.frames.length, frame0Jpg.byteLength);
 
 ## Configuration
 
-| Variable             | Purpose                                                                                      |
-| -------------------- | -------------------------------------------------------------------------------------------- |
-| `RESPAN_API_KEY`     | Respan API key (server-side only; fallback: `OPENWATCH_API_KEY` / `SPAN03_API_KEY`)          |
-| `OPENWATCH_BASE_URL` | Override the API endpoint (default `https://gateway.respan.ai`, fallback: `SPAN03_BASE_URL`) |
+| Variable             | Purpose                                                                               |
+| -------------------- | ------------------------------------------------------------------------------------- |
+| `RESPAN_API_KEY`     | Respan API key (server-side only; fallback: `OPENWATCH_API_KEY` / `SPAN03_API_KEY`)   |
+| `OPENWATCH_BASE_URL` | API root when `baseUrl` is omitted or blank. Defaults to `https://gateway.respan.ai`. |
+
+TypeScript clients, including `V3Client`, and the Next.js proxy
+use the first nonblank value from `baseUrl`, `OPENWATCH_BASE_URL`, and the default gateway. In a browser, pass `baseUrl` directly.
 
 ## Development
 

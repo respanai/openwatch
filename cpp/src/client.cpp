@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 #include <mutex>
 #include <random>
@@ -31,7 +32,24 @@ void ensure_net_system() {
     std::call_once(flag, []() { ix::initNetSystem(); });
 }
 
-std::string trim_trailing_slash(std::string url) {
+std::string resolve_base_url(const std::string& explicit_url) {
+    const auto trim = [](const std::string& value) {
+        const char* whitespace = " \t\r\n\f\v";
+        const auto start = value.find_first_not_of(whitespace);
+        if (start == std::string::npos) {
+            return std::string{};
+        }
+        return value.substr(start, value.find_last_not_of(whitespace) - start + 1);
+    };
+    auto url = trim(explicit_url);
+    if (url.empty()) {
+        if (const char* value = std::getenv("OPENWATCH_BASE_URL")) {
+            url = trim(value);
+        }
+    }
+    if (url.empty()) {
+        return DEFAULT_BASE_URL;
+    }
     while (!url.empty() && url.back() == '/') {
         url.pop_back();
     }
@@ -1788,7 +1806,7 @@ void LiveStream::close() {
 
 OpenWatchClient::OpenWatchClient(const std::string& api_key, const std::string& base_url)
     : api_key_(api_key),
-      base_url_(trim_trailing_slash(base_url.empty() ? std::string(DEFAULT_BASE_URL) : base_url)) {
+      base_url_(resolve_base_url(base_url)) {
     ensure_net_system();
     if (base_url_.rfind("http://", 0) != 0 && base_url_.rfind("https://", 0) != 0) {
         throw OpenWatchError(

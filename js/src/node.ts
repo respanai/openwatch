@@ -1,8 +1,21 @@
 /** Node-only capture. No Node imports enter the browser entry point. */
 import { spawn } from "node:child_process";
 import { Buffer } from "node:buffer";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { MAX_VP9_FRAME_BYTES, parseVp9Header } from "./v3.js";
+
+function mediaWorker(): string {
+  if (process.env.OPENWATCH_MEDIA_BIN) return process.env.OPENWATCH_MEDIA_BIN;
+  try {
+    const file = createRequire(import.meta.url).resolve("openwatch-media/package.json");
+    const name = process.platform === "win32" ? "openwatch-gst-vp9.exe" : "openwatch-gst-vp9";
+    return join(dirname(file), "platforms", `${process.platform}-${process.arch}`, "bin", name);
+  } catch {
+    return "openwatch-gst-vp9";
+  }
+}
 
 type Encoder = "gstreamer" | "ffmpeg";
 export interface Vp9SourceOptions {
@@ -90,7 +103,7 @@ export class Vp9Source {
   private command(mode: Encoder): [string, string[]] {
     const { fps, res, keyint, source } = this;
     if (mode === "gstreamer")
-      return ["openwatch-gst-vp9", [String(fps), String(res), String(keyint), source]];
+      return [mediaWorker(), [String(fps), String(res), String(keyint), source]];
     const input = /^rtsps?:\/\//.test(source)
       ? ["-rtsp_transport", "tcp", "-timeout", "15000000", "-i", source]
       : ["-i", "file:" + source];

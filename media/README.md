@@ -1,10 +1,51 @@
-# Local VP9 capture (unreleased)
+# Local VP9 capture
 
 Use `Vp9Source` to read an RTSP camera or a local video file. It produces raw VP9
 frames for an existing v3 stream. It does not contact OpenWatch, read an API key,
 or upload the video. Browsers use [WebCodecs](../docs/local-vp9.md) instead.
 
-## Build the GStreamer worker
+## Install OpenWatch Media
+
+For local file and RTSP capture, install the optional GStreamer runtime alongside the SDK.
+
+```sh
+python -m pip install "openwatch[media]==0.1.0a4"
+# Or, for Node.js
+npm install openwatch@0.1.0-alpha.4 openwatch-media@0.1.0-alpha.4
+```
+
+Go, Java, Rust and C++ use the same executable. Download the appropriate
+[release ZIP](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.4),
+verify it against `SHA256SUMS`, extract it and add the entire `bin` directory
+to PATH. Keep the plugins and libraries beside the executable. All six SDKs
+also accept an absolute executable path in `OPENWATCH_MEDIA_BIN`.
+
+| Platform | x64 | ARM64 |
+|---|---|---|
+| macOS 13+ | `darwin-x64` | `darwin-arm64` |
+| Windows | `win32-x64` | `win32-arm64` |
+| Linux with glibc 2.36+ | `linux-x64` | `linux-arm64` |
+
+The ZIP filename ends with the platform identifier. Linux requires glibc
+(e.g. Debian 12 or Ubuntu 24.04). Alpine with musl needs a custom build.
+macOS binaries are ad hoc signed and unnotarized. Windows workers are unsigned.
+The bundles target H.264 MP4 and RTSP. Codec support varies by platform.
+For other codecs, use a custom build or install FFmpeg with libvpx-vp9.
+
+```sh
+export OPENWATCH_MEDIA_BIN="/path/to/bin/openwatch-gst-vp9"
+```
+
+```powershell
+$env:OPENWATCH_MEDIA_BIN = 'C:\OpenWatch\bin\openwatch-gst-vp9.exe'
+```
+
+An explicit application override takes priority, followed by the environment variable.
+Python and Node then look for the installed media package. Without the package
+the SDKs look on PATH. A Python installation can also provide the worker path
+to other SDKs with `openwatch-gst-vp9 --path`.
+
+## Build the GStreamer worker from source (optional)
 
 This optional executable links the GStreamer C API. It builds a pipeline, pulls
 samples from `GstAppSink`, and checks the GStreamer bus for errors. Each SDK starts
@@ -48,7 +89,7 @@ visible to other processes on the host.
 
 GStreamer alone is sufficient in explicit GStreamer mode. FFmpeg alone is sufficient
 in auto or FFmpeg mode. Use a trusted PATH and trusted inputs. Only pass file paths
-or `rtsp://` and `rtsps://` URLs. The C++ capture adapter targets macOS and Linux.
+or `rtsp://` and `rtsps://` URLs.
 
 The defaults are 5 fps, a maximum edge of 640 pixels, and a 10-frame keyframe interval.
 Match the capture settings to the stream. Frames are yielded in order. To limit latency
@@ -71,7 +112,7 @@ URL named `input`. The application can receive results concurrently as usual.
 from contextlib import aclosing
 from openwatch import Vp9Source
 
-source = Vp9Source(input, backend="auto", fps=5, res=640)
+source = Vp9Source(input, fps=5, res=640)
 async with aclosing(source.frames()) as frames:
     async for frame in frames:
         await stream.send_vp9(frame)
@@ -86,7 +127,7 @@ The in-memory OpenCV/Pillow encoder is a separate FFmpeg feature.
 ```ts
 import { Vp9Source } from "openwatch/node";
 
-const source = new Vp9Source(input, { backend: "auto" });
+const source = new Vp9Source(input);
 for await (const frame of source.frames()) {
   stream.sendVp9(frame);
 }

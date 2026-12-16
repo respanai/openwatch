@@ -17,7 +17,7 @@
  * In the browser: `new Span03({ baseUrl: "/api/span03" })`.
  */
 
-import { DEFAULT_BASE_URL } from "./internal/gateway.js";
+import { DEFAULT_BASE_URL, env, resolveBaseUrl } from "./internal/gateway.js";
 
 export const DEFAULT_UPSTREAM = DEFAULT_BASE_URL;
 
@@ -27,7 +27,7 @@ export type AuthorizeResult = boolean | Response | void | undefined;
 export interface Span03ProxyOptions {
   /** API key. Defaults to `process.env.RESPAN_API_KEY` (fallback: `OPENWATCH_API_KEY` / `SPAN03_API_KEY`), read on every request. */
   apiKey?: string | (() => string | undefined);
-  /** Upstream API root. Defaults to `process.env.OPENWATCH_BASE_URL` (fallback: `SPAN03_BASE_URL`), then the public gateway. */
+  /** Upstream API root. Defaults to `process.env.OPENWATCH_BASE_URL`, then the public gateway. */
   baseUrl?: string;
   /**
    * Extra headers for upstream requests, added server-side (e.g. a Cloudflare
@@ -96,11 +96,6 @@ const ROUTES: readonly [RegExp, readonly string[]][] = [
 const FORWARD_REQUEST = ["content-type", "accept", "x-data-respan-params", "idempotency-key"];
 /** Response headers passed back to the browser. */
 const FORWARD_RESPONSE = ["content-type", "retry-after", "x-respan-request-id", "x-respan-log-id"];
-
-function env(name: string): string | undefined {
-  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
-  return proc?.env?.[name];
-}
 
 function apiError(status: number, code: string, message: string): Response {
   return Response.json(
@@ -243,10 +238,7 @@ export function createSpan03Proxy(options: Span03ProxyOptions): Span03Proxy {
       }
     }
 
-    const base = (
-      options.baseUrl ??
-      (env("OPENWATCH_BASE_URL") || env("SPAN03_BASE_URL") || DEFAULT_UPSTREAM)
-    ).replace(/\/+$/, "");
+    const { baseUrl: base } = resolveBaseUrl(options.baseUrl);
     const url = `${base}/${path}${new URL(request.url).search}`;
     const doFetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
     const headerTimeout = new AbortController();

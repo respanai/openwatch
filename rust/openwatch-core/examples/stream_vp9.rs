@@ -20,10 +20,7 @@ async fn main() -> Result<()> {
         return Err("Expected VP9 in a standard IVF stream".into());
     }
 
-    let base_url = env::var("OPENWATCH_BASE_URL")
-        .ok()
-        .filter(|s| !s.is_empty());
-    let client = OpenWatchClient::new(key, base_url.as_deref())?;
+    let client = OpenWatchClient::new(key, None)?;
     let config = StreamConfig {
         model: DEFAULT_MODEL.into(),
         fps: 5,

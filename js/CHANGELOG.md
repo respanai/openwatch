@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0-alpha.4]
+
+### Added
+
+- Node.js can import `Vp9Source` from `openwatch/node` for file and RTSP capture. Browser imports stay independent of Node.js. Auto mode can switch to FFmpeg only before the first frame.
+
+### Changed
+
+- TypeScript clients, including `V3Client`, and the Next.js proxy now use `baseUrl`, then `OPENWATCH_BASE_URL`, then `https://gateway.respan.ai`. Blank values are ignored. Migrate `SPAN03_BASE_URL` to `OPENWATCH_BASE_URL` before upgrading.
+
 ## [0.1.0-alpha.3]
 
 - Coordinated release with the other five SDKs. The [local VP9 guide](https://github.com/respanai/openwatch/blob/v0.1.0-alpha.3/docs/local-vp9.md) covers browser encoding with `WebCodecsVp9Encoder`. The TypeScript API is unchanged.

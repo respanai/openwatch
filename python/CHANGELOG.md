@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0a4]
+
+### Added
+
+- Use `Vp9Source` for file and RTSP capture. The existing `GStreamerVp9Source` name remains available. If set, `gst_bin` must now point to the native `openwatch-gst-vp9` worker. Auto mode can switch to FFmpeg only before the first frame.
+
+### Changed
+
+- Python clients, including `V3Client`, now use `base_url`, then `OPENWATCH_BASE_URL`, then `https://gateway.respan.ai`. Blank values are ignored. Migrate `SPAN03_BASE_URL` to `OPENWATCH_BASE_URL` before upgrading.
+
 ## [0.1.0a3]
 
 ### Added

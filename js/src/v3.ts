@@ -7,7 +7,7 @@
  */
 
 import { EventFired, type SignalEvent } from "./events.js";
-import { DEFAULT_BASE_URL } from "./internal/gateway.js";
+import { DEFAULT_BASE_URL, resolveBaseUrl } from "./internal/gateway.js";
 import { observation, type Observation } from "./observations.js";
 import {
   CountSignal,
@@ -2058,6 +2058,7 @@ function parseRetryAfterMs(headerVal: string | null): number | null {
 
 export interface V3ClientOptions {
   apiKey?: string;
+  /** API root. Defaults to `OPENWATCH_BASE_URL`, then the public gateway. */
   baseUrl?: string;
   httpTimeoutMs?: number;
   wsConnectTimeoutMs?: number;
@@ -2075,7 +2076,7 @@ export class V3Client {
 
   constructor(opts?: V3ClientOptions) {
     this.apiKey = opts?.apiKey ?? "";
-    this.baseUrl = (opts?.baseUrl ?? DEFAULT_V3_BASE_URL).replace(/\/+$/, "");
+    this.baseUrl = resolveBaseUrl(opts?.baseUrl).baseUrl;
     this.httpTimeoutMs = opts?.httpTimeoutMs ?? V3_TIMEOUTS_S.http_request * 1000;
     this.wsConnectTimeoutMs = opts?.wsConnectTimeoutMs ?? V3_TIMEOUTS_S.ws_connect * 1000;
     this.endDrainTimeoutMs = opts?.endDrainTimeoutMs ?? V3_TIMEOUTS_S.end_drain * 1000;

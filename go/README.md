@@ -8,13 +8,21 @@ Includes:
 - Direct raw image ingestion (`SendImage`) for `span-ingress` edge transcoding
 - Complete 8-filter client engine (`debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`, `integer`, `min_conf`) with semantic events, current values, and timeline summaries
 
+For RTSP cameras or files, see the [VP9 source guide](https://github.com/respanai/openwatch/blob/main/media/README.md)
+for the optional native GStreamer worker and FFmpeg fallback.
+
+Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.4) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
+
 ## Installation
 
 ```bash
-go get github.com/respanai/openwatch/go@v0.1.0-alpha.3
+go get github.com/respanai/openwatch/go@v0.1.0-alpha.4
 ```
 
 ## Quickstart: Direct VP9 Stream (`SendVP9`)
+
+`openwatch.NewClient(key, "")` reads `OPENWATCH_BASE_URL`
+and defaults to `https://gateway.respan.ai`. A nonblank URL passed as the second argument takes precedence.
 
 To stream a file or camera, run the [FFmpeg example](examples/vp9/main.go) with the [local VP9 guide](../docs/local-vp9.md).
 

@@ -11,10 +11,7 @@ int main() {
         return 1;
     }
 
-    const char* base_env = std::getenv("OPENWATCH_BASE_URL");
-    std::string base_url = base_env ? std::string(base_env) : openwatch::DEFAULT_BASE_URL;
-
-    openwatch::OpenWatchClient client(key, base_url);
+    openwatch::OpenWatchClient client(key);
 
     const std::string config = R"({
         "model": "span-03",

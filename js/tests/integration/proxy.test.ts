@@ -35,10 +35,15 @@ afterEach(() => {
 });
 
 describe("createSpan03Proxy", () => {
-  it("defaults to the public upstream", async () => {
-    vi.stubEnv("OPENWATCH_BASE_URL", "");
-    vi.stubEnv("SPAN03_BASE_URL", "");
+  it.each([
+    [undefined, undefined, "https://gateway.respan.ai/health"],
+    [" ", " https://proxy.example/base/ ", "https://proxy.example/base/health"],
+    ["https://custom.example/", "https://proxy.example", "https://custom.example/health"],
+  ] as const)("resolves upstream %s with environment %s", async (baseUrl, env, expected) => {
+    vi.stubEnv("OPENWATCH_BASE_URL", env);
+    vi.stubEnv("SPAN03_BASE_URL", "https://legacy.example");
     const proxy = createSpan03Proxy({
+      baseUrl,
       apiKey: API_KEY,
       authorize: () => true,
       fetch: async (url) => new Response(url),
@@ -46,7 +51,7 @@ describe("createSpan03Proxy", () => {
     const response = await proxy.handle(new Request(APP + "/health"), {
       params: { path: ["health"] },
     });
-    expect(await response.text()).toBe("https://gateway.respan.ai/health");
+    expect(await response.text()).toBe(expected);
   });
 
   it("forwards a full stream round trip and adds the key server-side", async () => {

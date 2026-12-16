@@ -22,6 +22,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   verify-versions:
     runs-on: ubuntu-latest
@@ -44,12 +48,14 @@ jobs:
           if not dry_run and not os.environ["GITHUB_REF"].startswith("refs/tags/v"):
               raise SystemExit("Select a version tag to publish")
 
-          if ref_name.startswith("v"):
+          if os.environ["GITHUB_REF"].startswith("refs/tags/v"):
               tag_ver = ref_name[1:]
           else:
               tag_ver = js_ver
 
-          # Convert semver prerelease (e.g. 0.1.0-alpha.3) to PEP 440 (0.1.0a3)
+          assert re.fullmatch(r"\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?", tag_ver)
+
+          # Convert semver prerelease (e.g. 0.1.0-alpha.4) to PEP 440 (0.1.0a4)
           py_expected = re.sub(r"-alpha\.(\d+)$", r"a\1", tag_ver)
           py_expected = re.sub(r"-beta\.(\d+)$", r"b\1", py_expected)
           py_expected = re.sub(r"-rc\.(\d+)$", r"rc\1", py_expected)
@@ -69,6 +75,8 @@ jobs:
           assert java_ver == tag_ver, f"java/pom.xml ({java_ver}) != tag ({tag_ver})"
           assert py_ver == py_expected, f"python/_version.py ({py_ver}) != expected ({py_expected})"
 
+          assert f'"openwatch-media=={py_expected}"' in open("python/pyproject.toml").read()
+
           cpp = open("cpp/CMakeLists.txt").read()
           cpp_numeric = re.search(r"project\(openwatch_cpp VERSION ([\d.]+)", cpp).group(1)
           cpp_ver = re.search(r'set\(OPENWATCH_SDK_VERSION "([^"]+)"', cpp).group(1)
@@ -86,8 +94,13 @@ jobs:
         env:
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
 
-  publish-python:
+  media:
     needs: verify-versions
+    if: inputs.dry_run || !inputs.target || contains(fromJSON('["all", "pypi", "npm"]'), inputs.target)
+    uses: ./.github/workflows/media.yml
+
+  publish-python:
+    needs: [verify-versions, media]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -104,51 +117,98 @@ jobs:
           python -m pip install --upgrade pip build twine
           python -m build
           twine check dist/*
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: media-*
+          path: bundles
+          merge-multiple: true
+      - name: Verify all six media wheels and test the extra
+        run: |
+          mkdir wheels
+          mv bundles/*.whl wheels/
+          test "$(ls wheels | wc -l)" -eq 6
+          twine check wheels/*
+          python -m pip install --find-links wheels "openwatch[media] @ file://$(realpath python/dist/*.whl)"
+          python - <<'PY'
+          import asyncio
+          from openwatch import Vp9Source
+          async def check():
+              source = Vp9Source("media/packaging/test.mp4")
+              frames = [frame async for frame in source.frames()]
+              assert len(frames) == 5 and source.backend == "gstreamer"
+          asyncio.run(check())
+          PY
       - name: Upload Python artifacts
         uses: actions/upload-artifact@v4
         with:
           name: python-dist
           path: python/dist/*
+      - name: Publish openwatch-media wheels
+        if: needs.verify-versions.outputs.dry_run == 'false' && (!inputs.target || inputs.target == 'all' || inputs.target == 'pypi')
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: wheels/
+          skip-existing: true
       - name: Publish to PyPI
         if: needs.verify-versions.outputs.dry_run == 'false' && (!inputs.target || inputs.target == 'all' || inputs.target == 'pypi')
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: python/dist/
+          skip-existing: true
 
 
   publish-npm:
-    needs: verify-versions
+    needs: [verify-versions, media]
     runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
-          registry-url: "https://registry.npmjs.org"
-      - name: Build and verify TypeScript package
-        working-directory: js
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: media-*
+          path: bundles
+          merge-multiple: true
+      - name: Pack both npm packages and verify local capture
         run: |
-          npm ci
-          npm run build
-          npm pack
+          npm install --global npm@12.2.3
+          mkdir dist consumer
+          python3 media/packaging/npm.py bundles media-package
+          (cd media-package && npm pack --silent --pack-destination ../dist)
+          (cd js && npm ci && npm run build && npm pack --ignore-scripts --pack-destination ../dist)
+          cd consumer
+          echo '{"private": true}' > package.json
+          npm install --ignore-scripts --no-audit --no-fund ../dist/*.tgz
+          node --input-type=module <<'JS'
+          import { Vp9Source } from "openwatch/node";
+          const source = new Vp9Source("../media/packaging/test.mp4");
+          let count = 0;
+          for await (const frame of source.frames()) count++;
+          if (count !== 5 || source.backend !== "gstreamer") throw Error("capture failed");
+          JS
       - uses: actions/upload-artifact@v4
         with:
           name: npm-dist
-          path: js/openwatch-*.tgz
-      - name: Publish to npm
-        if: needs.verify-versions.outputs.dry_run == 'false' && (!inputs.target || inputs.target == 'all' || inputs.target == 'npm') && env.NODE_AUTH_TOKEN != ''
-        working-directory: js
+          path: dist/*.tgz
+      - name: Publish npm packages using trusted publishing
+        if: needs.verify-versions.outputs.dry_run == 'false' && (!inputs.target || inputs.target == 'all' || inputs.target == 'npm')
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.verify-versions.outputs.semver }}
         run: |
-          if [ "${{ needs.verify-versions.outputs.is_prerelease }}" = "true" ]; then
-            npm publish ./openwatch-*.tgz --access public --tag alpha
-          else
-            npm publish ./openwatch-*.tgz --access public
-          fi
+          for name in openwatch-media openwatch; do
+            if [ "$(npm view "$name@$VERSION" version 2>/dev/null)" != "$VERSION" ]; then
+              npm publish "dist/$name-$VERSION.tgz" --access public --tag latest --provenance
+            fi
+          done
 
   publish-rust:
-    needs: verify-versions
+    needs: [verify-versions, media]
+    if: always() && !cancelled() && needs.verify-versions.result == 'success' && (needs.media.result == 'success' || inputs.target == 'crates')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -161,14 +221,15 @@ jobs:
           name: rust-dist
           path: rust/target/package/openwatch-*.crate
       - name: Publish to crates.io
-        if: needs.verify-versions.outputs.dry_run == 'false' && (!inputs.target || inputs.target == 'all' || inputs.target == 'crates') && env.CARGO_REGISTRY_TOKEN != ''
+        if: needs.verify-versions.outputs.dry_run == 'false' && (!inputs.target || inputs.target == 'all' || inputs.target == 'crates')
         working-directory: rust
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: cargo publish -p openwatch --locked
 
   publish-java:
-    needs: verify-versions
+    needs: [verify-versions, media]
+    if: always() && !cancelled() && needs.verify-versions.result == 'success' && (needs.media.result == 'success' || inputs.target == 'central' || inputs.target == 'github-packages')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -210,33 +271,85 @@ jobs:
           </settings>
           EOF
           mvn --batch-mode -s /tmp/gh-settings.xml deploy -DskipTests
-      - name: Publish to Maven Central (when configured)
-        if: needs.verify-versions.outputs.dry_run == 'false' && (!inputs.target || inputs.target == 'all' || inputs.target == 'central') && env.CENTRAL_USER != '' && env.CENTRAL_PASS != '' && env.GPG_KEY != ''
-        working-directory: java
+
+  publish-central:
+    needs: [verify-versions, publish-java]
+    if: needs.verify-versions.outputs.dry_run == 'false' && (!inputs.target || inputs.target == 'all' || inputs.target == 'central')
+    environment: central
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: java-dist
+          path: jars
+      - name: Sign the verified release artifacts
+        env:
+          VERSION: ${{ needs.verify-versions.outputs.semver }}
+          GPG_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          trap 'gpgconf --kill gpg-agent' EXIT
+          printf '%s' "$GPG_KEY" | gpg --batch --import
+          target="bundle/dev/openwatch/openwatch/$VERSION"
+          mkdir -p "$target"
+          cp java/pom.xml "$target/openwatch-$VERSION.pom"
+          cp jars/openwatch-"$VERSION"{,-sources,-javadoc}.jar "$target/"
+          for file in "$target"/*; do
+            printf '%s' "$GPG_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 --armor --detach-sign "$file"
+            gpg --verify "$file.asc" "$file"
+            for alg in md5 sha1 sha256 sha512; do
+              "${alg}sum" "$file" | cut -d' ' -f1 > "$file.$alg"
+            done
+          done
+          (cd bundle && zip -qr ../central.zip dev)
+      - name: Publish the signed bundle and wait for Central
         env:
           CENTRAL_USER: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           CENTRAL_PASS: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
-          GPG_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-          MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          VERSION: ${{ needs.verify-versions.outputs.semver }}
         run: |
-          echo "$GPG_KEY" | gpg --batch --import
-          cat > /tmp/central-settings.xml <<'EOF'
-          <settings>
-            <servers>
-              <server>
-                <id>central</id>
-                <username>${env.CENTRAL_USER}</username>
-                <password>${env.CENTRAL_PASS}</password>
-              </server>
-            </servers>
-          </settings>
-          EOF
-          mvn --batch-mode -s /tmp/central-settings.xml -Pcentral deploy -DskipTests
+          python3 - <<'PY'
+          import base64, json, os, time, urllib.request, uuid
+          from pathlib import Path
+          username, password = os.environ["CENTRAL_USER"], os.environ["CENTRAL_PASS"]
+          assert username and password, "Missing Central Portal publishing token"
+          auth = base64.b64encode(f"{username}:{password}".encode()).decode()
+          root = "https://central.sonatype.com/api/v1/publisher/"
+          def post(path, data=b"", content_type="application/octet-stream"):
+              request = urllib.request.Request(root + path, data=data, headers={
+                  "Authorization": "Bearer " + auth, "Content-Type": content_type})
+              with urllib.request.urlopen(request, timeout=90) as response:
+                  return response.read().decode()
+          boundary = uuid.uuid4().hex
+          body = (f'--{boundary}\r\nContent-Disposition: form-data; name="bundle"; filename="central.zip"\r\n'
+                  f'Content-Type: application/zip\r\n\r\n').encode()
+          body += Path("central.zip").read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+          deployment = post("upload?publishingType=AUTOMATIC&name=openwatch-" + os.environ["VERSION"],
+                            body, "multipart/form-data; boundary=" + boundary).strip()
+          print("Central deployment", uuid.UUID(deployment), flush=True)
+          for attempt in range(115):
+              time.sleep(10)
+              status = json.loads(post("status?id=" + deployment))
+              state = status["deploymentState"]
+              print(state, flush=True)
+              if state == "PUBLISHED":
+                  break
+              if state == "FAILED":
+                  raise SystemExit(status.get("errors", "Central validation failed"))
+          else:
+              raise SystemExit("Check the existing deployment in Central before retrying")
+          PY
 
   github-release:
     permissions:
       contents: write
-    needs: [verify-versions, publish-python, publish-npm, publish-rust, publish-java]
+    needs: [verify-versions, publish-python, publish-npm, publish-rust, publish-java, publish-central]
     if: needs.verify-versions.outputs.dry_run == 'false' && startsWith(github.ref, 'refs/tags/v') && (!inputs.target || inputs.target == 'all')
     runs-on: ubuntu-latest
     steps:
@@ -254,7 +367,24 @@ jobs:
           for sdk in go cpp; do
             git archive --format=tar.gz --prefix="openwatch-$VERSION/" -o "dist/openwatch-$sdk-$VERSION.tar.gz" HEAD "$sdk" spec examples/vp9-ivf.sh docs/local-vp9.md
           done
-          (cd dist && sha256sum openwatch-* > SHA256SUMS)
+          (
+            cd dist
+            curl -fsSL --retry 4 -O https://gstreamer.freedesktop.org/data/pkg/src/1.28.9/cerbero-1.28.9.tar.xz
+            grep cerbero ../media/packaging/SHA256SUMS | sha256sum -c -
+            sha256sum * > SHA256SUMS
+          )
+      - name: Tag the Go module at the same commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify-versions.outputs.semver }}
+        run: |
+          tag="go/v$VERSION"
+          current=$(git ls-remote --refs origin "refs/tags/$tag" | cut -f1)
+          if [ -z "$current" ]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$(git rev-parse HEAD)"
+          else
+            test "$current" = "$(git rev-parse HEAD)"
+          fi
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:

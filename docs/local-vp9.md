@@ -7,7 +7,7 @@ and handles sequence numbers, WebSocket framing and reconnect replay.
 | Input | Where to start |
 |---|---|
 | OpenCV, NumPy or Pillow images | [Python webcam example](../python/examples/vp9_camera.py) with `Vp9FrameEncoder` |
-| RTSP or video files in Python | `GStreamerVp9Source(source, fps=5, res=640).frames()` with GStreamer or FFmpeg |
+| RTSP cameras and video files in all six server SDKs | [Vp9Source setup and examples](../media/README.md) using the native GStreamer API with FFmpeg fallback |
 | Files or cameras in Go, Java or Rust | [Go](../go/examples/vp9/main.go), [Java](../java/examples/StreamVp9.java) or [Rust](../rust/openwatch-core/examples/stream_vp9.rs) with the FFmpeg command below |
 | Browser `VideoFrame` | [WebCodecsVp9Encoder](../js/src/v3.ts) with a VP9-capable browser, forwarding each chunk to `sendVp9` |
 | C++17 | [GStreamer appsink example](../cpp/examples/gstreamer_stream.cpp) |
@@ -26,7 +26,8 @@ node spec/mock-server/server.mjs --port 8901
 ```
 
 In another terminal, run one example below. The mock checks the wire format and returns
-synthetic answers. These environment variables apply to the new examples in this guide.
+synthetic answers. Build the examples from this checkout so all six SDKs follow the
+[same base URL rules](../README.md#api-base-url).
 
 ```bash
 export OPENWATCH_BASE_URL=http://127.0.0.1:8901
@@ -73,11 +74,11 @@ stdout chunk cannot be passed directly to `send_vp9`.
 
 ## Encode OpenCV or Pillow images in Python
 
-`Vp9FrameEncoder` is available starting in `openwatch==0.1.0a3`. In a Python 3.11+
-virtual environment, run the following to stream camera 0.
+In a Python 3.11+ virtual environment, install the SDK from this checkout to stream
+camera 0. This in-memory example uses FFmpeg with libvpx-vp9.
 
 ```bash
-python -m pip install openwatch==0.1.0a3 opencv-python-headless
+python -m pip install -e ./python opencv-python-headless
 python python/examples/vp9_camera.py
 ```
 

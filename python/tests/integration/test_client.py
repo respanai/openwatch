@@ -24,18 +24,31 @@ WATCHES = [
 ]
 
 
-async def test_public_gateway_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("OPENWATCH_BASE_URL", raising=False)
-    monkeypatch.delenv("SPAN03_BASE_URL", raising=False)
-    gateway = "https://gateway.respan.ai"
-    with Span03(API_KEY) as sync_client:
-        assert sync_client.base_url == gateway
-    async with AsyncSpan03(API_KEY) as client, V3Client(API_KEY) as v3:
-        assert client.base_url == v3.base_url == gateway
-    monkeypatch.setenv("OPENWATCH_BASE_URL", "https://proxy.example")
-    with Span03(API_KEY) as via_env, Span03(API_KEY, base_url="https://custom.example") as explicit:
-        assert via_env.base_url == "https://proxy.example"
-        assert explicit.base_url == "https://custom.example"
+@pytest.mark.parametrize(
+    ("explicit", "environment", "expected"),
+    [
+        (None, None, "https://gateway.respan.ai"),
+        ("", "  ", "https://gateway.respan.ai"),
+        (None, " https://proxy.example/base/// ", "https://proxy.example/base"),
+        ("  ", "http://localhost:8000", "http://localhost:8000"),
+        (" https://custom.example/ ", "https://proxy.example", "https://custom.example"),
+    ],
+)
+async def test_base_url_precedence(
+    monkeypatch: pytest.MonkeyPatch, explicit: str | None, environment: str | None, expected: str
+) -> None:
+    monkeypatch.setenv("SPAN03_BASE_URL", "https://legacy.example")
+    if environment is None:
+        monkeypatch.delenv("OPENWATCH_BASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("OPENWATCH_BASE_URL", environment)
+    with Span03(API_KEY, base_url=explicit) as sync_client:
+        assert sync_client.base_url == expected
+    async with (
+        AsyncSpan03(API_KEY, base_url=explicit) as client,
+        V3Client(API_KEY, base_url=explicit) as v3,
+    ):
+        assert client.base_url == v3.base_url == expected
 
 
 def test_requires_key(monkeypatch: pytest.MonkeyPatch) -> None:

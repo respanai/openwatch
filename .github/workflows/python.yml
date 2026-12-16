@@ -3,9 +3,9 @@ name: Python
 on:
   push:
     branches: [main]
-    paths: ["python/**", "spec/**", ".github/workflows/python.yml"]
+    paths: ["python/**", "media/**", "spec/**", ".github/workflows/python.yml"]
   pull_request:
-    paths: ["python/**", "spec/**", ".github/workflows/python.yml"]
+    paths: ["python/**", "media/**", "spec/**", ".github/workflows/python.yml"]
 
 concurrency:
   group: python-${{ github.ref }}
@@ -50,6 +50,19 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Build native GStreamer capture and an offline video fixture
+        if: matrix.python-version == '3.12'
+        working-directory: .
+        run: |
+          sudo apt-get install -y pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+          cmake -S media -B media/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build media/build --parallel
+          echo "$PWD/media/build" >> "$GITHUB_PATH"
+          video="$RUNNER_TEMP/test sample.mp4"
+          ffmpeg -nostdin -v error -y -f lavfi -i testsrc2=size=960x540:rate=10 \
+            -f lavfi -i sine -t 2 -c:v libx264 -pix_fmt yuv420p -c:a aac "$video"
+          echo "OPENWATCH_TEST_VIDEO=$video" >> "$GITHUB_ENV"
       - name: Install
         run: |
           python -m venv .venv

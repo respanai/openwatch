@@ -7,5 +7,6 @@
 !.env.example
 rust/target/
 cpp/build/
+media/build/
 java/build/
 java/target/
