@@ -13,7 +13,7 @@ A **100% pure Java 17+ SDK** for the OpenWatch Span-03 v3 streaming perception A
 <dependency>
     <groupId>dev.openwatch</groupId>
     <artifactId>openwatch</artifactId>
-    <version>0.1.0-alpha.2</version>
+    <version>0.1.0-alpha.3</version>
 </dependency>
 ```
 
@@ -25,6 +25,8 @@ mvn test
 ```
 
 ## Quickstart (Java 17+)
+
+To stream a file or camera, run the [FFmpeg example](examples/StreamVp9.java) with the [local VP9 guide](../docs/local-vp9.md).
 
 ```java
 import dev.openwatch.FilterEngine;

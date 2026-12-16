@@ -11,10 +11,12 @@ Includes:
 ## Installation
 
 ```bash
-go get github.com/respanai/openwatch/go@v0.1.0-alpha.2
+go get github.com/respanai/openwatch/go@v0.1.0-alpha.3
 ```
 
 ## Quickstart: Direct VP9 Stream (`SendVP9`)
+
+To stream a file or camera, run the [FFmpeg example](examples/vp9/main.go) with the [local VP9 guide](../docs/local-vp9.md).
 
 ```go
 package main

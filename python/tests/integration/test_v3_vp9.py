@@ -13,15 +13,20 @@ import asyncio
 import json
 import shutil
 import struct
+import subprocess
+import sys
 import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
 import pytest
 from aiohttp import WSMsgType, web
+from PIL import Image
 
+from openwatch import Vp9FrameEncoder
 from openwatch.events import CountChanged, EventFired, StateEnded, StateStarted
 from openwatch.v3 import (
     FilterEngine,
@@ -308,6 +313,147 @@ def test_ffmpeg_libvpx_vp9_encoder_parsed_in_pure_python() -> None:
     assert first.height == 64
     second = parse_vp9_header(frames[1])
     assert second.is_keyframe is False
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
+async def test_vp9_encoder_sends_one_packet_per_image_and_preserves_colors() -> None:
+    state = MockV3ServerState()
+    # Cropped BGR (non-contiguous), RGB, BGRA and Pillow all represent red.
+    bgr = np.zeros((64, 100, 3), dtype=np.uint8)
+    bgr[:, :, 2] = 255
+    crop = bgr[:, 2:98]
+    bgra = np.zeros((64, 96, 4), dtype=np.uint8)
+    bgra[:, :, 2:] = 255
+    images = [
+        (crop, True),
+        (crop[:, :, ::-1].copy(), False),
+        (bgra, True),
+        (Image.new("RGBA", (96, 64), "red"), True),
+    ]
+    frames: list[bytes] = []
+    async with (
+        run_mock_v3_server(state) as base_url,
+        V3Client(api_key="test-key", base_url=base_url) as client,
+        await client.connect(
+            questions=[{"id": "door", "text": "Is the door open?", "type": "yes_no"}]
+        ) as stream,
+        Vp9FrameEncoder(fps=5, keyint=3) as encoder,
+    ):
+        for seq, (image, use_bgr) in enumerate(images):
+            # No second input or EOF should be needed to flush this frame.
+            frame = await encoder.encode(image, bgr=use_bgr)
+            info = parse_vp9_header(frame)
+            assert info.profile == 0
+            assert info.is_keyframe == (seq % 3 == 0)
+            if info.is_keyframe:
+                assert (info.width, info.height) == (96, 64)
+            frames.append(frame)
+            assert await stream.send_vp9(frame) == seq
+            result = await stream.receive(wait_s=2)
+            assert result is not None
+            assert result["seq"] == seq
+            if seq == 0:
+                with pytest.raises(ValueError, match="dimensions changed"):
+                    await encoder.encode(bgr)
+    assert state.received_seqs_by_conn == [[0, 1, 2, 3]]
+    await encoder.aclose()
+    with pytest.raises(V3Error, match="closed"):
+        await encoder.encode(crop)
+
+    # Rewrap for an independent decode. A swapped RGB/BGR channel still has a
+    # valid VP9 header, so checking just the header would miss this regression.
+    ivf = struct.pack("<4sHH4sHHIIII", b"DKIF", 0, 32, b"VP90", 96, 64, 5, 1, len(frames), 0)
+    ivf += b"".join(struct.pack("<IQ", len(frame), i) + frame for i, frame in enumerate(frames))
+    decoded = await asyncio.to_thread(
+        subprocess.check_output,
+        [
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-f",
+            "ivf",
+            "-i",
+            "pipe:0",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ],
+        input=ivf,
+        timeout=10,
+    )
+    pixels = np.frombuffer(decoded, dtype=np.uint8).reshape(4, 64, 96, 3)
+    assert pixels[:, :, :, 0].min() > 220
+    assert pixels[:, :, :, 1:].max() < 30
+
+
+async def test_vp9_encoder_validates_input_before_launch() -> None:
+    with pytest.raises(ValueError, match="fps"):
+        Vp9FrameEncoder(fps=0)
+    with pytest.raises(ValueError, match="keyint"):
+        Vp9FrameEncoder(keyint=0)
+    with pytest.raises(ValueError, match="timeout_s"):
+        Vp9FrameEncoder(timeout_s=float("nan"))
+    async with Vp9FrameEncoder(ffmpeg_bin="openwatch-no-such-ffmpeg") as encoder:
+        for image in (np.zeros((24, 24, 3)), np.zeros((24, 24), dtype=np.uint8), b"jpeg"):
+            with pytest.raises(ValueError, match="uint8"):
+                await encoder.encode(image)
+        with pytest.raises(V3Error, match="Install FFmpeg") as exc:
+            await encoder.encode(Image.new("RGB", (32, 32)))
+        assert exc.value.code == "encode_failed"
+
+
+@pytest.mark.parametrize(
+    ("output", "message"),
+    [
+        (b"truncated", "ended unexpectedly"),
+        (b"DKIF" + bytes(28), "expected VP9 IVF"),
+        (b"DKIF\0\0 \0VP90" + bytes(20) + struct.pack("<IQ", 2**32 - 1, 0), "packet size"),
+        (b"DKIF\0\0 \0VP90" + bytes(20) + struct.pack("<IQ", 20, 0) + b"x", "ended unexpectedly"),
+    ],
+)
+async def test_vp9_encoder_rejects_bad_output(
+    monkeypatch: pytest.MonkeyPatch, output: bytes, message: str
+) -> None:
+    start = asyncio.create_subprocess_exec
+
+    async def fake_ffmpeg(*args: str, **kwargs: Any) -> asyncio.subprocess.Process:
+        code = f"import sys; sys.stdin.buffer.read(3072); sys.stdout.buffer.write({output!r})"
+        return await start(sys.executable, "-c", code, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_ffmpeg)
+    async with Vp9FrameEncoder() as encoder:
+        with pytest.raises(V3Error, match=message):
+            await encoder.encode(Image.new("RGB", (32, 32)))
+        with pytest.raises(V3Error, match="closed"):
+            await encoder.encode(Image.new("RGB", (32, 32)))
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_vp9_encoder_reaps_stalled_process(
+    monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    start = asyncio.create_subprocess_exec
+    ready: asyncio.Future[asyncio.subprocess.Process] = asyncio.get_running_loop().create_future()
+
+    async def fake_ffmpeg(*args: str, **kwargs: Any) -> asyncio.subprocess.Process:
+        proc = await start(sys.executable, "-c", "import time; time.sleep(30)", **kwargs)
+        ready.set_result(proc)
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_ffmpeg)
+    async with Vp9FrameEncoder(timeout_s=5 if cancel else 0.1) as encoder:
+        task = asyncio.create_task(encoder.encode(Image.new("RGB", (320, 240))))
+        proc = await asyncio.wait_for(ready, 5)
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            with pytest.raises(V3Error, match="timed out"):
+                await task
+        assert proc.returncode is not None
 
 
 def test_pure_python_filter_engine_all_signals() -> None:

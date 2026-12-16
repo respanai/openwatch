@@ -49,7 +49,7 @@ jobs:
           else:
               tag_ver = js_ver
 
-          # Convert semver prerelease (e.g. 0.1.0-alpha.2) to PEP 440 (0.1.0a2)
+          # Convert semver prerelease (e.g. 0.1.0-alpha.3) to PEP 440 (0.1.0a3)
           py_expected = re.sub(r"-alpha\.(\d+)$", r"a\1", tag_ver)
           py_expected = re.sub(r"-beta\.(\d+)$", r"b\1", py_expected)
           py_expected = re.sub(r"-rc\.(\d+)$", r"rc\1", py_expected)
@@ -68,6 +68,13 @@ jobs:
           assert rust_ver == tag_ver, f"rust/Cargo.toml ({rust_ver}) != tag ({tag_ver})"
           assert java_ver == tag_ver, f"java/pom.xml ({java_ver}) != tag ({tag_ver})"
           assert py_ver == py_expected, f"python/_version.py ({py_ver}) != expected ({py_expected})"
+
+          cpp = open("cpp/CMakeLists.txt").read()
+          cpp_numeric = re.search(r"project\(openwatch_cpp VERSION ([\d.]+)", cpp).group(1)
+          cpp_ver = re.search(r'set\(OPENWATCH_SDK_VERSION "([^"]+)"', cpp).group(1)
+          cpp_ver = cpp_ver.replace("${PROJECT_VERSION}", cpp_numeric)
+          assert cpp_ver == tag_ver, f"cpp SDK ({cpp_ver}) != tag ({tag_ver})"
+          assert f'VERSION = "{js_ver}"' in open("js/src/version.ts").read()
 
           is_pre = "true" if "-" in tag_ver else "false"
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
@@ -245,7 +252,7 @@ jobs:
           cp release-artifacts/*/* dist/
           cp java/pom.xml "dist/openwatch-$VERSION.pom"
           for sdk in go cpp; do
-            git archive --format=tar.gz --prefix="openwatch-$VERSION/" -o "dist/openwatch-$sdk-$VERSION.tar.gz" HEAD "$sdk" spec
+            git archive --format=tar.gz --prefix="openwatch-$VERSION/" -o "dist/openwatch-$sdk-$VERSION.tar.gz" HEAD "$sdk" spec examples/vp9-ivf.sh docs/local-vp9.md
           done
           (cd dist && sha256sum openwatch-* > SHA256SUMS)
       - name: Create GitHub Release

@@ -11,6 +11,8 @@ Pure Rust async SDK for the **Span-03 v3** real-time video intelligence API (`/v
 
 ## Quick Start
 
+To stream a file or camera, run the [FFmpeg example](https://github.com/respanai/openwatch/blob/v0.1.0-alpha.3/rust/openwatch-core/examples/stream_vp9.rs) with the [local VP9 guide](https://github.com/respanai/openwatch/blob/v0.1.0-alpha.3/docs/local-vp9.md).
+
 ### 1. Streaming raw VP9 frames (`send_vp9`)
 
 ```rust

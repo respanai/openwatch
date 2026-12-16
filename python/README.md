@@ -9,18 +9,20 @@ semantics (`debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`
 queries, a queryable `Timeline`, and deterministic offline `replay()`. Powered out of the box by
 **Span-03** (Respan's real-time video understanding model).
 
-> **Status:** alpha pre-release (`0.1.0a2`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0a3`). The API is stabilizing.
 
 ## Install
 
 ```bash
-pip install openwatch==0.1.0a2       # Python 3.11+
+pip install openwatch==0.1.0a3       # Python 3.11+
 ```
 
 Optional integrations work automatically if installed — zero hard dependency:
 - `opencv-python-headless` for `np.ndarray` BGR frames and `OpenCVSource`
 - `pillow` for `PIL.Image.Image` and PyAV/LiveKit `VideoFrame`
 - `ffmpeg` binary (`brew install ffmpeg`) for `LiveStream` (RTSP/HLS/RTMP/SRT), `Webcam`, and `VideoFile`
+
+For direct v3 streaming from OpenCV or Pillow, see [local VP9 encoding](https://github.com/respanai/openwatch/blob/v0.1.0-alpha.3/docs/local-vp9.md) and the [webcam example](https://github.com/respanai/openwatch/blob/v0.1.0-alpha.3/python/examples/vp9_camera.py). The encoder requires FFmpeg with `libvpx-vp9`.
 
 ## Quickstart
 

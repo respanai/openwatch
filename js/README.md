@@ -10,12 +10,12 @@ into typed events with clean temporal semantics (`debounce`, `hysteresis`, `thro
 by **Span-03** (Respan's real-time video understanding model), with strict behavioural parity with
 the Python runtime ([`python/`](https://github.com/respanai/openwatch/tree/main/python)).
 
-> **Status:** alpha pre-release (`0.1.0-alpha.2`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0-alpha.3`). The API is stabilizing.
 
 ## Install
 
 ```bash
-npm install https://github.com/respanai/openwatch/releases/download/v0.1.0-alpha.2/openwatch-0.1.0-alpha.2.tgz
+npm install openwatch@0.1.0-alpha.3
 ```
 
 ESM only. Runs in Node 22.4+, edge runtimes, and browsers (uses built-in `fetch` and `WebSocket`). Zero runtime dependencies.

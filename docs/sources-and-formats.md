@@ -4,6 +4,8 @@ OpenWatch never hijacks your capture loop. Push frames directly into `stream.sen
 whatever library or framework you already use — OpenCV, Pillow, LiveKit/WebRTC, ROS, FFmpeg, or
 browser `<video>`/`<canvas>` — or upload recorded video files to `client.analyze_video()`.
 
+For the v3 streaming API, see [Encode VP9 locally](local-vp9.md) for OpenCV, Pillow, FFmpeg, WebCodecs and GStreamer.
+
 ## Supported Frame Inputs (`stream.send(frame)`)
 
 ### Python (`pip install openwatch`)

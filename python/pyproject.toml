@@ -41,6 +41,8 @@ Source = "https://github.com/respanai/openwatch"
 [dependency-groups]
 dev = [
     "aiohttp>=3.9",  # examples/live_dashboard
+    "numpy>=1.24",  # in-memory VP9 input tests
+    "pillow>=10",
     "pre-commit>=4",
     "pyright>=1.1.390",
     "pytest>=8.3",

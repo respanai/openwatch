@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0a3]
+
+### Added
+
+- `Vp9FrameEncoder` streams OpenCV, NumPy and Pillow frames through a local FFmpeg process for `V3Stream.send_vp9()`.
+
 ## [0.1.0a2]
 
 ### Fixed

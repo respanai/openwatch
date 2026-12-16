@@ -4,12 +4,12 @@ OpenWatch publishes six pure-native SDKs under a single coordinated version (`vX
 
 | SDK | Registry | Package / Coordinate | Version Format |
 |---|---|---|---|
-| **Python** | PyPI | `openwatch` | `0.1.0a2` (PEP 440) |
-| **TypeScript** | npm | `openwatch` | `0.1.0-alpha.2` |
-| **Rust** | crates.io | `openwatch` | `0.1.0-alpha.2` |
-| **Java 17+** | Maven Central & GitHub Packages | `dev.openwatch:openwatch` | `0.1.0-alpha.2` |
-| **Go** | Go Module Proxy (`pkg.go.dev`) | `github.com/respanai/openwatch/go` | tag `go/v0.1.0-alpha.2` |
-| **C++17** | GitHub Tag / CMake `FetchContent` | `respanai/openwatch` (`cpp/`) | tag `v0.1.0-alpha.2` |
+| **Python** | PyPI | `openwatch` | `0.1.0a3` (PEP 440) |
+| **TypeScript** | npm | `openwatch` | `0.1.0-alpha.3` |
+| **Rust** | crates.io | `openwatch` | `0.1.0-alpha.3` |
+| **Java 17+** | Maven Central & GitHub Packages | `dev.openwatch:openwatch` | `0.1.0-alpha.3` |
+| **Go** | Go Module Proxy (`pkg.go.dev`) | `github.com/respanai/openwatch/go` | tag `go/v0.1.0-alpha.3` |
+| **C++17** | GitHub Tag / CMake `FetchContent` | `respanai/openwatch` (`cpp/`) | tag `v0.1.0-alpha.3` |
 
 ## One-Time Registry Setup
 
@@ -33,18 +33,19 @@ OpenWatch publishes six pure-native SDKs under a single coordinated version (`vX
 
 ## Cutting a Release
 
-1. Verify versions match across all four manifests:
-   - `python/src/openwatch/_version.py` (`0.1.0a2`)
-   - `js/package.json` & `js/src/version.ts` (`0.1.0-alpha.2`)
-   - `rust/Cargo.toml` (`0.1.0-alpha.2`)
-   - `java/pom.xml` (`0.1.0-alpha.2`)
+1. Verify that the SDK versions match:
+   - `python/src/openwatch/_version.py` (`0.1.0a3`)
+   - `js/package.json` & `js/src/version.ts` (`0.1.0-alpha.3`)
+   - `rust/Cargo.toml` (`0.1.0-alpha.3`)
+   - `java/pom.xml` (`0.1.0-alpha.3`)
+   - `cpp/CMakeLists.txt` (numeric `0.1.0`, full SDK version `0.1.0-alpha.3`)
 2. (Optional) Trigger **Actions → Release SDKs → Run workflow (`dry_run: true`)** to verify all builds without publishing.
 3. Tag and push both the root release tag and the Go submodule tag:
 
 ```bash
-git tag v0.1.0-alpha.2
-git tag go/v0.1.0-alpha.2
-git push origin v0.1.0-alpha.2 go/v0.1.0-alpha.2
+git tag v0.1.0-alpha.3
+git tag go/v0.1.0-alpha.3
+git push origin v0.1.0-alpha.3 go/v0.1.0-alpha.3
 ```
 
 GitHub Actions (`.github/workflows/release.yml`) will verify version parity, build every package, publish to all configured registries, and create the GitHub Release.
@@ -53,5 +54,5 @@ GitHub Actions (`.github/workflows/release.yml`) will verify version parity, bui
 To retry a single registry, select the existing version tag in **Release SDKs**, disable the dry run, and choose the corresponding target. Check the individual publish steps for skipped registries. For example, after configuring npm credentials, run
 
 ```bash
-gh workflow run release.yml --ref v0.1.0-alpha.2 -f dry_run=false -f target=npm
+gh workflow run release.yml --ref v0.1.0-alpha.3 -f dry_run=false -f target=npm
 ```

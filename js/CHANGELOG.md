@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0-alpha.3]
+
+- Coordinated release with the other five SDKs. The [local VP9 guide](https://github.com/respanai/openwatch/blob/v0.1.0-alpha.3/docs/local-vp9.md) covers browser encoding with `WebCodecsVp9Encoder`. The TypeScript API is unchanged.
+
 ## [0.1.0-alpha.2]
 
 ### Fixed

@@ -77,6 +77,7 @@ from .v3 import (
     synthetic_vp9_delta,
     synthetic_vp9_keyframe,
 )
+from .vp9_encoder import Vp9FrameEncoder
 from .watches import Category, Condition, Count, Event, Location, Watch, parse_watch
 
 __all__ = [
@@ -144,6 +145,7 @@ __all__ = [
     "Verifier",
     "VideoAnalysis",
     "VideoFile",
+    "Vp9FrameEncoder",
     "Vp9FrameInfo",
     "Watch",
     "Webcam",

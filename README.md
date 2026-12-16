@@ -14,8 +14,8 @@ queries, and agent memory. Powered out of the box by **Span-03** (Respan's real-
 understanding model), with identical Python and TypeScript runtimes pinned by a shared conformance
 spec in [`spec/`](spec).
 
-> **Alpha release** · [Download v0.1.0-alpha.2 for all six SDKs](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.2).
-> Each SDK defaults to `https://gateway.respan.ai`. Python uses version `0.1.0a2`.
+> **Alpha release** · [Download v0.1.0-alpha.3 for all six SDKs](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.3).
+> Each SDK defaults to `https://gateway.respan.ai`. Python uses version `0.1.0a3`.
 
 | Runtime | Architecture | Guide |
 |---|---|---|
@@ -26,6 +26,8 @@ spec in [`spec/`](spec).
 | **C++17** | Pure native C++17 (CMake + `IXWebSocket` + `nlohmann/json` + OpenSSL) | [C++ SDK](cpp/README.md) |
 | **Rust** | Pure native Rust (`tokio` + `tokio-tungstenite` + `reqwest`) | [Rust SDK](rust/README.md) |
 | **Shared Spec** | 50 signal cases + Span-03 v3 protocol vectors + shared scenario mock server | [Spec](spec/README.md) |
+
+For direct VP9 streaming, see [Encode VP9 locally](docs/local-vp9.md) for camera and file examples across all six SDKs.
 
 ## Quickstart
 
