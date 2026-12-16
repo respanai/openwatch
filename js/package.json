@@ -1,6 +1,6 @@
 {
   "name": "openwatch",
-  "version": "0.1.0-alpha.3",
+  "version": "0.1.0-alpha.4",
   "description": "The real-time video streaming runtime for AI.",
   "keywords": [
     "video",
@@ -24,6 +24,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "import": "./dist/node.js"
     },
     "./next": {
       "types": "./dist/next.d.ts",

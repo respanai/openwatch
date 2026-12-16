@@ -1,0 +1,55 @@
+name: Media bundles
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches: [media-packaging]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install wheel pefile
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - name: Build Linux runtime in Debian 12
+        if: runner.os == 'Linux'
+        run: |
+          docker build -t media-build -f media/packaging/Dockerfile media/packaging
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP:/out" media-build \
+            python3 media/packaging/build.py --out /out/worker --sources /out/debian-src
+          docker run --rm --network none -v "$RUNNER_TEMP/worker:/media:ro" \
+            -v "$PWD/media/packaging/test.mp4:/sample.mp4:ro" debian:bookworm-slim \
+            /media/openwatch-gst-vp9 5 640 10 /sample.mp4 > "$RUNNER_TEMP/smoke.ivf"
+          test -s "$RUNNER_TEMP/smoke.ivf"
+          mkdir -p dist
+          tar -cf "dist/openwatch-media-sources-debian-${RUNNER_ARCH}.tar" -C "$RUNNER_TEMP/debian-src" .
+      - name: Build with the official GStreamer SDK
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          script="$PWD/media/packaging/build.py"
+          cd "$RUNNER_TEMP"
+          python "$script" --install --out worker
+          mv sdk disabled-sdk
+      - name: Install isolated wheel and encode H.264 and synthetic inputs
+        shell: bash
+        run: python media/packaging/package.py "$RUNNER_TEMP/worker" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: media-${{ matrix.runner }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
