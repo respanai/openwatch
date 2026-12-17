@@ -28,6 +28,12 @@ at [respan.ai/docs](https://respan.ai/docs), not here.
 - Each SDK's own `README.md` stays short, because PyPI, npm, crates.io and pkg.go.dev show it: what the package is,
   install, one example and links here. Those READMEs use absolute links, since relative links break on the registries.
 
+## Preview
+
+The site in [`site/`](../../site/) builds these pages with Interspan's docs layout. To read a change as it will be
+published, run `npm install` and `npm run dev` in `site/`, then open `localhost:3000/docs`. `npm run build` writes the
+static site to `site/out/`.
+
 `node scripts/check-docs.mjs` checks the rules that can be checked: every page has a title and is in `SUMMARY.md`,
 and every relative link in `docs/` and in each README points at a file that exists. CI runs it on every pull
 request that touches Markdown.
