@@ -1,9 +1,9 @@
-"""Pure Python Span-03 v3 VP9 streaming client, protocol primitives, and 8-filter engine.
+"""Pure Python Span-03 protocol v2 VP9 streaming client, protocol primitives, and 8-filter engine.
 
-Implements the full Span-03 v3 wire protocol in pure Python (``asyncio`` + ``httpx`` +
+Implements the full Span-03 protocol v2 in pure Python (``asyncio`` + ``httpx`` +
 ``websockets``/``aiohttp``) with zero native/FFI dependencies:
 
-* VP9 uncompressed header inspection and ``seq:u64 | vp9`` binary framing
+* VP9 uncompressed header inspection and ``seq:u64 | t_ms:u64 | vp9`` binary framing
 * Keyframe-aligned :class:`ReplayBuffer` with GOP-preserving trim and eviction
 * Canonical WebSocket close-code classification (:func:`classify_close_code`)
 * Client-side 8-filter :class:`FilterEngine` backed by :mod:`openwatch.signals`
@@ -53,8 +53,8 @@ from .watches import Category, Condition, Count, Event, Location
 
 DEFAULT_V3_BASE_URL = DEFAULT_BASE_URL
 DEFAULT_V3_MODEL = "span-03"
-FRAME_HEADER_BYTES = 8
-MAX_VP9_FRAME_BYTES = 16 * 1024 * 1024
+FRAME_HEADER_BYTES = 16
+MAX_VP9_FRAME_BYTES = 1024 * 1024
 DEFAULT_MAX_BUFFER_BYTES = 40 * 1024 * 1024
 DEFAULT_MAX_BUFFER_FRAMES = 3_600
 
@@ -92,7 +92,7 @@ CloseAction = Literal[
 
 
 class V3Error(Exception):
-    """Error raised by the Span-03 v3 client, VP9 parser, or media pipeline."""
+    """Error raised by the Span-03 protocol v2 client, VP9 parser, or media pipeline."""
 
     def __init__(
         self,
@@ -264,22 +264,24 @@ def is_vp9_keyframe(data: bytes) -> bool:
     return parse_vp9_header(data).is_keyframe
 
 
-def encode_v3_frame(seq: int, vp9_bytes: bytes) -> bytes:
-    """Encode a Span-03 v3 binary WebSocket frame: ``seq:u64 (big-endian) | vp9_bytes``."""
+def encode_v3_frame(seq: int, vp9_bytes: bytes, t_ms: int = 0) -> bytes:
+    """Encode a protocol v2 binary frame as ``seq:u64 BE | t_ms:u64 BE | vp9_bytes``."""
     if seq < 0 or seq >= (1 << 64):
         raise V3Error(f"seq must be in 0..2^64-1, got {seq}", code="invalid_config")
     parse_vp9_header(vp9_bytes)
-    return struct.pack(">Q", seq) + vp9_bytes
+    if type(t_ms) is not int or not 0 <= t_ms < 1 << 64:
+        raise V3Error("t_ms must be an unsigned 64-bit integer", code="invalid_config")
+    return struct.pack(">QQ", seq, t_ms) + vp9_bytes
 
 
 def decode_v3_frame(payload: bytes) -> tuple[int, bytes]:
-    """Decode a Span-03 v3 binary WebSocket frame into ``(seq, vp9_bytes)``."""
+    """Decode a Span-03 protocol v2 binary WebSocket frame into ``(seq, vp9_bytes)``."""
     if len(payload) <= FRAME_HEADER_BYTES:
         raise V3Error(
             f"binary frame too short ({len(payload)} bytes; expected > {FRAME_HEADER_BYTES})",
             code="invalid_vp9",
         )
-    (seq,) = struct.unpack(">Q", payload[:FRAME_HEADER_BYTES])
+    seq, _ = struct.unpack(">QQ", payload[:FRAME_HEADER_BYTES])
     vp9 = payload[FRAME_HEADER_BYTES:]
     parse_vp9_header(vp9)
     return int(seq), vp9
@@ -338,10 +340,11 @@ class BufferedFrame:
     seq: int
     is_keyframe: bool
     vp9: bytes
+    t_ms: int = 0
 
 
 class ReplayBuffer:
-    """Keyframe-aligned VP9 replay buffer for Span-03 v3 reconnect recovery.
+    """Keyframe-aligned VP9 replay buffer for Span-03 protocol v2 reconnect recovery.
 
     * Enforces that frame 0 (``seq == 0``) is a VP9 keyframe.
     * Retains frames until acknowledged by ``{"type": "ack", "seq"}``, snapping trims back
@@ -390,7 +393,7 @@ class ReplayBuffer:
     def __len__(self) -> int:
         return len(self._frames)
 
-    def push(self, vp9: bytes) -> int:
+    def push(self, vp9: bytes, t_ms: int = 0) -> int:
         """Validate and buffer one VP9 frame, returning its assigned ``seq``."""
         info = parse_vp9_header(vp9)
         if self._next_seq == 0 and not info.is_keyframe:
@@ -405,7 +408,9 @@ class ReplayBuffer:
         elif self._awaiting_keyframe:
             return seq
         self._total_bytes += len(vp9)
-        self._frames.append(BufferedFrame(seq=seq, is_keyframe=info.is_keyframe, vp9=vp9))
+        self._frames.append(
+            BufferedFrame(seq=seq, is_keyframe=info.is_keyframe, vp9=vp9, t_ms=t_ms)
+        )
         self._enforce_caps()
         return seq
 
@@ -485,7 +490,7 @@ class ReplayBuffer:
 
 @dataclass(frozen=True, slots=True)
 class CloseDisposition:
-    """Canonical handling policy for a Span-03 v3 WebSocket close code."""
+    """Canonical handling policy for a Span-03 protocol v2 WebSocket close code."""
 
     code: int
     action: CloseAction
@@ -494,7 +499,7 @@ class CloseDisposition:
 
 
 def classify_close_code(code: int) -> CloseDisposition:
-    """Classify a Span-03 v3 WebSocket close code per ``spec/protocol/close_codes.json``."""
+    """Classify a WebSocket close code using ``spec/protocol/close_codes.json``."""
     if code == 1000:
         return CloseDisposition(code=code, action="clean_end", retryable=False, error_code="closed")
     if code in (1001, 1005, 1006, 1011, 1012, 1013):
@@ -1086,13 +1091,13 @@ def _build_stream_config(
     model: str,
     fps: int,
     res: int,
-    answers_per_s: int,
+    answers_per_s: Mapping[str, int] | None,
     metadata: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
     if config is not None:
         payload: dict[str, Any] = dict(config)
         payload.setdefault("model", model)
-        payload.setdefault("fps", fps)
+        payload.pop("fps", None)
         payload.setdefault("res", res)
         payload.setdefault("answers_per_s", answers_per_s)
         if questions is not None:
@@ -1102,7 +1107,6 @@ def _build_stream_config(
     else:
         payload = {
             "model": model,
-            "fps": fps,
             "res": res,
             "questions": [dict(q) for q in (questions or [])],
             "answers_per_s": answers_per_s,
@@ -1115,10 +1119,18 @@ def _build_stream_config(
         raise V3Error("model must not be empty", code="invalid_config")
     payload["model"] = model_str
 
-    fps_val = int(payload.get("fps", 0))
-    if fps_val <= 0:
-        raise V3Error("fps must be > 0", code="invalid_config")
-    payload["fps"] = fps_val
+    rates = payload.get("answers_per_s")
+    if rates is None:
+        payload.pop("answers_per_s", None)
+    elif not isinstance(rates, Mapping) or any(
+        kind not in {"yes_no", "count", "choice", "points", "boxes", "moment"}
+        or type(rate) is not int
+        or not 0 <= rate <= 255
+        for kind, rate in cast(Mapping[str, Any], rates).items()
+    ):
+        raise V3Error("invalid per-kind rates", code="invalid_config")
+    else:
+        payload["answers_per_s"] = dict(cast(Mapping[str, int], rates))
 
     res_val = int(payload.get("res", 0))
     if res_val <= 0:
@@ -1156,7 +1168,9 @@ def _build_stream_config(
     return payload
 
 
-def _build_ws_attach_url(ws_url: str, token: str, ack: int) -> str:
+def _build_ws_attach_url(
+    ws_url: str, token: str, ack: int, image_base: int = 0, image_elapsed_ms: int = 0
+) -> str:
     parts = urlsplit(ws_url)
     if parts.scheme not in ("ws", "wss"):
         raise V3Error(f"invalid ws_url {ws_url!r}", code="invalid_config")
@@ -1164,9 +1178,11 @@ def _build_ws_attach_url(ws_url: str, token: str, ack: int) -> str:
     existing = [
         (k, v)
         for k, v in parse_qsl(parts.query, keep_blank_values=True)
-        if k not in ("token", "ack")
+        if k not in ("token", "ack", "image_base", "image_elapsed_ms")
     ]
     query = [*existing, ("token", token), ("ack", str(ack))]
+    if image_base:
+        query.extend([("image_base", str(image_base)), ("image_elapsed_ms", str(image_elapsed_ms))])
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
 
@@ -1348,9 +1364,16 @@ def _validate_server_message(
         return "ack", payload
     if mtype == "ended":
         return "ended", payload
+    if mtype == "dropped":
+        count = payload.get("count")
+        if not _is_non_neg_int(count) or not count or not isinstance(payload.get("reason"), str):
+            raise V3Error("invalid dropped notification", code="protocol_error")
+        return "dropped", payload
     if mtype != "result":
         # N7: forward-compatible — ignore valid JSON objects with unrecognized string type.
         return "ignored", payload
+    if "client_seq" in payload and not _is_non_neg_int(payload["client_seq"]):
+        raise V3Error("invalid client_seq", code="protocol_error")
     # mtype == "result"
     if "seq" not in payload or not _is_non_neg_int(payload["seq"]):
         raise V3Error(
@@ -1394,7 +1417,7 @@ _OutboundCmd = _OutboundFrame | _OutboundEnd
 
 
 class V3Stream:
-    """Async pure-Python Span-03 v3 WebSocket stream.
+    """Async pure-Python Span-03 protocol v2 WebSocket stream.
 
     Features:
     * Explicit state machine (``connecting`` -> ``open`` / ``reconnecting`` -> ``closing``
@@ -1428,10 +1451,15 @@ class V3Stream:
         self.fps: int = max(1, int(fps))
         self._engine = engine
         self._replay = replay
+        self._dropped_frames: dict[str, int] = {}
         self._ws_connect = ws_connect
         self._ack_interval_s = max(0.05, float(ack_interval_s))
         self._ws_connect_timeout_s = max(0.05, float(ws_connect_timeout_s))
         self._next_image_seq = 0
+        self._image_base = 0
+        self._started_ns = time.monotonic_ns()
+        self._last_ms = -1
+        self._timestamps: dict[int, int] = {}
         self._max_fps: float | None = None
         self._last_paced: float | None = None
         self._state: StreamState = "open"
@@ -1470,6 +1498,11 @@ class V3Stream:
     @property
     def server_ack(self) -> int:
         return self._replay.server_ack
+
+    @property
+    def dropped_frames(self) -> dict[str, int]:
+        """Cumulative image drops reported by ingress, grouped by reason."""
+        return self._dropped_frames.copy()
 
     @property
     def client_ack(self) -> int:
@@ -1553,7 +1586,15 @@ class V3Stream:
                 with contextlib.suppress(asyncio.CancelledError):
                     await term_task
 
-    async def send_vp9(self, vp9_bytes: bytes) -> int:
+    def _elapsed_ms(self) -> int:
+        return (time.monotonic_ns() - self._started_ns) // 1_000_000
+
+    def _record_time(self, seq: int, t_ms: int) -> None:
+        self._last_ms = t_ms
+        self._timestamps[seq] = t_ms
+        self._timestamps.pop(seq - DEFAULT_MAX_BUFFER_FRAMES, None)
+
+    async def send_vp9(self, vp9_bytes: bytes, t_ms: int | None = None) -> int:
         """Push one raw VP9 frame (frame 0 must be a keyframe).
 
         Returns assigned ``seq``. Never silently drops already-encoded VP9 frames
@@ -1561,8 +1602,13 @@ class V3Stream:
         should check :meth:`should_send` before encoding.
         """
         self._require_sendable()
-        seq = self._replay.push(vp9_bytes)
-        encoded = encode_v3_frame(seq, vp9_bytes)
+        if t_ms is None:
+            t_ms = max(self._last_ms + 1, self._elapsed_ms())
+        if type(t_ms) is not int or not self._last_ms < t_ms < 1 << 64:
+            raise V3Error("t_ms must strictly increase and fit in uint64", code="invalid_config")
+        seq = self._replay.push(vp9_bytes, t_ms)
+        self._record_time(seq, t_ms)
+        encoded = encode_v3_frame(seq, vp9_bytes, t_ms)
         self._last_paced = time.monotonic()
         await self._enqueue_cmd(_OutboundFrame(seq=seq, encoded=encoded))
         return seq
@@ -1579,6 +1625,7 @@ class V3Stream:
             return None
         seq = self._next_image_seq
         self._next_image_seq += 1
+        self._record_time(seq, self._elapsed_ms())
         self._last_paced = time.monotonic()
         await self._enqueue_cmd(_OutboundFrame(seq=None, encoded=image_bytes))
         return seq
@@ -1703,7 +1750,9 @@ class V3Stream:
             if remaining <= 0.0 or self._closed:
                 break
 
-            url = _build_ws_attach_url(ws_url, token, self._replay.client_ack)
+            url = _build_ws_attach_url(
+                ws_url, token, self._replay.client_ack, self._image_base, self._elapsed_ms()
+            )
             connect_timeout = min(self._ws_connect_timeout_s, remaining)
             try:
                 new_ws = await asyncio.wait_for(
@@ -1789,7 +1838,7 @@ class V3Stream:
                 send_ok = True
                 for frame in frames:
                     try:
-                        await new_ws.send_bytes(encode_v3_frame(frame.seq, frame.vp9))
+                        await new_ws.send_bytes(encode_v3_frame(frame.seq, frame.vp9, frame.t_ms))
                     except Exception:
                         send_ok = False
                         break
@@ -1826,6 +1875,7 @@ class V3Stream:
         hold_seconds = max(0.05, float(self._created.get("hold_seconds", DEFAULT_HOLD_SECONDS)))
         question_kinds = self._engine.question_kinds
         cmd_queue = self._cmd_queue
+        unsent: list[asyncio.Task[_OutboundCmd]] = []
         ack_interval_s = self._ack_interval_s
 
         try:
@@ -1869,7 +1919,9 @@ class V3Stream:
 
                 recv_task: asyncio.Task[str | bytes] = asyncio.create_task(ws.recv())
                 cmd_task: asyncio.Task[_OutboundCmd] | None = (
-                    asyncio.create_task(cmd_queue.get()) if ending_event is None else None
+                    (unsent.pop() if unsent else asyncio.create_task(cmd_queue.get()))
+                    if ending_event is None
+                    else None
                 )
                 ack_task: asyncio.Task[None] = asyncio.create_task(asyncio.sleep(ack_interval_s))
                 should_exit_outer = False
@@ -1880,13 +1932,14 @@ class V3Stream:
                             ending_event is None
                             and self._end_pending is not None
                             and self._cmd_queue.empty()
+                            and (cmd_task is None or not cmd_task.done())
                         ):
                             ending_event = self._end_pending
                             self._end_pending = None
                             try:
                                 await ws.send_text(json.dumps({"type": "end"}))
                             except Exception:
-                                self._mark_closed()
+                                self._fail(V3Error("failed to send end", code="transport"))
                                 should_exit_outer = True
                                 break
 
@@ -1904,8 +1957,16 @@ class V3Stream:
                                     if isinstance(maybe_cmd, _OutboundEnd):
                                         ending_event = maybe_cmd.done
                                 disp = classify_close_code(closed.code)
-                                if disp.action == "clean_end" or ending_event is not None:
+                                if disp.action == "clean_end":
                                     self._mark_closed()
+                                    should_exit_outer = True
+                                elif ending_event is not None or self._closed:
+                                    self._fail(
+                                        V3Error(
+                                            f"WebSocket closed during drain ({closed.code})",
+                                            code="transport",
+                                        )
+                                    )
                                     should_exit_outer = True
                                 elif disp.retryable:
                                     reconnecting = True
@@ -1924,7 +1985,9 @@ class V3Stream:
                                 break
                             except Exception:
                                 if ending_event is not None or self._closed:
-                                    self._mark_closed()
+                                    self._fail(
+                                        V3Error("connection lost during drain", code="transport")
+                                    )
                                     should_exit_outer = True
                                 else:
                                     reconnecting = True
@@ -1942,11 +2005,21 @@ class V3Stream:
                                 self._replay.apply_server_ack(ack_seq)
                                 if reconnect_deadline is not None and ack_seq > pre_drop_server_ack:
                                     reconnect_deadline = None
+                            elif mtype == "dropped":
+                                reason = payload["reason"]
+                                self._dropped_frames[reason] = (
+                                    self._dropped_frames.get(reason, 0) + payload["count"]
+                                )
                             elif mtype == "result":
                                 seq = int(payload["seq"])
                                 # P4: drop duplicate results before filters & delivery.
                                 if seq >= self._replay.client_ack:
-                                    t = round(seq / self.fps, 6)
+                                    t = (
+                                        self._timestamps.get(
+                                            payload.get("client_seq", seq), self._elapsed_ms()
+                                        )
+                                        / 1000
+                                    )
                                     raw_err: Any = payload.get("error")
                                     err_str: str | None = (
                                         None
@@ -1964,6 +2037,8 @@ class V3Stream:
                                         "error": err_str,
                                         "latency_ms": float(payload.get("latency_ms") or 0.0),
                                     }
+                                    if "client_seq" in payload:
+                                        fr["client_seq"] = payload["client_seq"]
                                     # P2: validate & process result BEFORE advancing client_ack.
                                     try:
                                         emitted = self._engine.process_result(fr)
@@ -2005,7 +2080,7 @@ class V3Stream:
                                 try:
                                     await ws.send_text(json.dumps({"type": "end"}))
                                 except Exception:
-                                    self._mark_closed()
+                                    self._fail(V3Error("failed to send end", code="transport"))
                                     should_exit_outer = True
                                     break
                             else:
@@ -2018,6 +2093,8 @@ class V3Stream:
                                     pass
                                 else:
                                     try:
+                                        if cmd.seq is None:
+                                            self._image_base += 1
                                         await ws.send_bytes(cmd.encoded)
                                     except Exception:
                                         reconnecting = True
@@ -2035,13 +2112,17 @@ class V3Stream:
                                     break
                             ack_task = asyncio.create_task(asyncio.sleep(ack_interval_s))
                 finally:
-                    to_cancel: list[asyncio.Task[Any]] = []
-                    for task in (recv_task, cmd_task, ack_task):
-                        if task is not None and not task.done():
+                    # A simultaneous socket failure and queue read must preserve the
+                    # first unsent frame ahead of any images added during reconnect.
+                    if reconnecting and cmd_task is not None and cmd_task.done():
+                        unsent.append(cmd_task)
+                    tasks: list[asyncio.Task[Any]] = [
+                        task for task in (recv_task, cmd_task, ack_task) if task is not None
+                    ]
+                    for task in tasks:
+                        if not task.done():
                             task.cancel()
-                            to_cancel.append(task)
-                    if to_cancel:
-                        await asyncio.gather(*to_cancel, return_exceptions=True)
+                    await asyncio.gather(*tasks, return_exceptions=True)
 
                 if should_exit_outer:
                     break
@@ -2109,7 +2190,7 @@ class V3Stream:
 
 
 class V3Client:
-    """Async pure-Python Span-03 v3 HTTP + WebSocket client (``/v1/streams``)."""
+    """Async pure-Python Span-03 protocol v2 HTTP + WebSocket client (``/v1/streams``)."""
 
     def __init__(
         self,
@@ -2213,7 +2294,7 @@ class V3Client:
         model: str = DEFAULT_V3_MODEL,
         fps: int = 5,
         res: int = 640,
-        answers_per_s: int = 0,
+        answers_per_s: Mapping[str, int] | None = None,
         metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """``POST /v1/streams`` — create a v3 stream and obtain its WebSocket URL and token."""
@@ -2294,7 +2375,7 @@ class V3Client:
         model: str = DEFAULT_V3_MODEL,
         fps: int = 5,
         res: int = 640,
-        answers_per_s: int = 0,
+        answers_per_s: Mapping[str, int] | None = None,
         metadata: Mapping[str, Any] | None = None,
         max_fps: float | None = None,
         max_buffer_bytes: int = DEFAULT_MAX_BUFFER_BYTES,
@@ -2302,7 +2383,7 @@ class V3Client:
         ack_interval_s: float = ACK_INTERVAL_S,
         ws_connect_timeout_s: float | None = None,
     ) -> V3Stream:
-        """Create a Span-03 v3 stream, attach WS, wait for initial ack (P5), and return stream."""
+        """Create a stream and wait for its initial WebSocket acknowledgement."""
         self._require_open()
         payload = _build_stream_config(
             config,
@@ -2386,7 +2467,7 @@ class V3Client:
             client=self,
             ws=ws,
             created=created,
-            fps=int(payload["fps"]),
+            fps=fps,
             engine=engine,
             replay=replay,
             ws_connect=self._ws_connect,

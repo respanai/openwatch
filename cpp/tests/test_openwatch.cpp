@@ -171,7 +171,7 @@ void run_protocol_vp9_spec(const fs::path& path) {
         auto vp9 = hex_to_bytes(c.at("vp9_hex").get<std::string>());
         auto expected_wire = hex_to_bytes(c.at("wire_hex").get<std::string>());
 
-        auto encoded = openwatch::encode_v3_frame(seq, vp9);
+        auto encoded = openwatch::encode_v3_frame(seq, vp9, c.at("t_ms").get<uint64_t>());
         OW_CHECK_MSG(encoded == expected_wire, desc);
 
         auto [dec_seq, dec_vp9] = openwatch::decode_v3_frame(expected_wire);
@@ -876,7 +876,14 @@ void test_shared_mock_server_scenarios() {
 
         // P6: Even with max_fps=0.1, send_vp9 must NOT drop encoded VP9 frames.
         stream.set_max_fps(0.1);
-        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+        OW_CHECK(stream.send_vp9(kf, 0) == std::optional<uint64_t>(0));
+        bool rejected_duplicate_time = false;
+        try {
+            (void)stream.send_vp9(delta, 0);
+        } catch (const openwatch::OpenWatchError& e) {
+            rejected_duplicate_time = e.code() == openwatch::ErrorCode::InvalidConfig;
+        }
+        OW_CHECK(rejected_duplicate_time);
         OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(1));
         OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(2));
 

@@ -338,6 +338,7 @@ fn v3_filter_engine_answer_decoding_and_question_mapping() {
     .expect("decode v3 Answer JSON");
 
     let ev0 = engine.process_frame(&FrameResult {
+        client_seq: None,
         seq: 0,
         t: 0.0,
         answers: raw_answers,
@@ -347,6 +348,7 @@ fn v3_filter_engine_answer_decoding_and_question_mapping() {
     assert_eq!(ev0.len(), 3); // mode started, people count_changed, fall fired
 
     let ev1 = engine.process_frame(&FrameResult {
+        client_seq: None,
         seq: 1,
         t: 0.2,
         answers: vec![Answer {

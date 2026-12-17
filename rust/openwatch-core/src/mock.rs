@@ -418,6 +418,7 @@ async fn handle_ws(
                     }
                 }
                 let res_msg = serde_json::to_string(&ServerMsg::Result {
+                    client_seq: None,
                     seq,
                     answers: Some(answers),
                     error: None,

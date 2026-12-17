@@ -297,12 +297,12 @@ func (q Question) Validate() error {
 
 // StreamConfig is the POST /v1/streams request payload.
 type StreamConfig struct {
-	Model       string         `json:"model"`
-	FPS         uint8          `json:"fps"`
-	Res         uint16         `json:"res"`
-	Questions   []Question     `json:"questions"`
-	AnswersPerS uint8          `json:"answers_per_s"`
-	Metadata    map[string]any `json:"metadata,omitempty"`
+	Model       string           `json:"model"`
+	FPS         uint8            `json:"-"`
+	Res         uint16           `json:"res"`
+	Questions   []Question       `json:"questions"`
+	AnswersPerS map[string]uint8 `json:"answers_per_s,omitempty"`
+	Metadata    map[string]any   `json:"metadata,omitempty"`
 }
 
 // NewStreamConfig returns a StreamConfig populated with Span-03 v3 defaults
@@ -336,8 +336,12 @@ func (c StreamConfig) Validate() error {
 	if strings.TrimSpace(c.Model) == "" {
 		return fmt.Errorf("%w: model must not be empty", ErrInvalidConfig)
 	}
-	if c.FPS == 0 {
-		return fmt.Errorf("%w: fps must be > 0", ErrInvalidConfig)
+	for kind := range c.AnswersPerS {
+		switch kind {
+		case "yes_no", "count", "choice", "points", "boxes", "moment":
+		default:
+			return fmt.Errorf("%w: unknown question kind %q", ErrInvalidConfig, kind)
+		}
 	}
 	if c.Res == 0 {
 		return fmt.Errorf("%w: res must be > 0", ErrInvalidConfig)
@@ -609,6 +613,8 @@ const ServerMsgTypeUnknown = "unknown"
 
 // ServerMsg represents a server-to-client JSON WebSocket message.
 type ServerMsg struct {
+	ClientSeq *uint64         `json:"client_seq,omitempty"`
+	Count     uint64          `json:"count,omitempty"`
 	Type      string          `json:"type"`
 	Seq       uint64          `json:"seq"`
 	Answers   []Answer        `json:"answers,omitempty"`
@@ -648,6 +654,7 @@ func (m ServerMsg) MarshalJSON() ([]byte, error) {
 
 // FrameResult is one received frame result exposed to callers.
 type FrameResult struct {
+	ClientSeq *uint64  `json:"client_seq,omitempty"`
 	Seq       uint64   `json:"seq"`
 	T         float64  `json:"t"`
 	Answers   []Answer `json:"answers"`
@@ -755,7 +762,21 @@ func ParseServerMsg(data []byte) (*ServerMsg, error) {
 		msg.Seq = seq
 		return msg, nil
 
+	case "dropped":
+		n, err := parseStrictUint64(obj["count"], "count")
+		if err != nil || n == 0 || json.Unmarshal(obj["reason"], &msg.Reason) != nil || msg.Reason == "" {
+			return nil, fmt.Errorf("%w: invalid dropped notification", ErrProtocol)
+		}
+		msg.Count = n
+		return msg, nil
 	case "result":
+		if raw, ok := obj["client_seq"]; ok {
+			input, err := parseStrictUint64(raw, "client_seq")
+			if err != nil {
+				return nil, err
+			}
+			msg.ClientSeq = &input
+		}
 		seqRaw, ok := obj["seq"]
 		if !ok {
 			return nil, fmt.Errorf("%w: result message missing seq", ErrProtocol)

@@ -197,6 +197,7 @@ fn filter_engine_all_eight_canonical_filters() {
 
     // Frame at t=0.0: door=false (initial false -> no event), people=2.0 -> CountChanged(2.0)
     let ev0 = engine.process_frame(&FrameResult {
+        client_seq: None,
         seq: 0,
         t: 0.0,
         answers: vec![
@@ -221,6 +222,7 @@ fn filter_engine_all_eight_canonical_filters() {
 
     // Frame at t=0.2 & t=0.6: door=true confirmed after 0.4s debounce; spill fires once and throttles within 1.0s.
     let ev1 = engine.process_frame(&FrameResult {
+        client_seq: None,
         seq: 1,
         t: 0.2,
         answers: vec![
@@ -244,6 +246,7 @@ fn filter_engine_all_eight_canonical_filters() {
     assert!(matches!(ev1[0], StreamEvent::EventFired { ref name, .. } if name == "spill"));
 
     let ev2 = engine.process_frame(&FrameResult {
+        client_seq: None,
         seq: 2,
         t: 0.6,
         answers: vec![
@@ -281,7 +284,6 @@ async fn live_v3_stream_end_to_end_all_question_kinds() {
 
     let config = StreamConfig {
         model: "span-03".to_string(),
-        fps: 5,
         res: 640,
         questions: vec![
             Question {
@@ -315,7 +317,7 @@ async fn live_v3_stream_end_to_end_all_question_kinds() {
                 kind: Kind::Boxes { heatmap: true },
             },
         ],
-        answers_per_s: 0,
+        answers_per_s: Default::default(),
         metadata: BTreeMap::new(),
     };
 
@@ -334,9 +336,11 @@ async fn live_v3_stream_end_to_end_all_question_kinds() {
     let kf = synthetic_vp9_keyframe(640, 360, &[1, 2, 3]);
     let delta = synthetic_vp9_delta(&[4, 5, 6]);
 
-    assert_eq!(stream.send_vp9(kf).unwrap(), Some(0));
-    assert_eq!(stream.send_vp9(delta.clone()).unwrap(), Some(1));
-    assert_eq!(stream.send_vp9(delta).unwrap(), Some(2));
+    assert_eq!(stream.send_vp9_at(kf, 0).unwrap(), Some(0));
+    assert_eq!(stream.send_vp9_at(delta.clone(), 225).unwrap(), Some(1));
+    assert!(stream.send_vp9_at(delta.clone(), 225).is_err());
+    assert!(stream.send_vp9_at(delta.clone(), 224).is_err());
+    assert_eq!(stream.send_vp9_at(delta, 450).unwrap(), Some(2));
 
     let mut results = Vec::new();
     for _ in 0..3 {
@@ -350,6 +354,7 @@ async fn live_v3_stream_end_to_end_all_question_kinds() {
     assert_eq!(results.len(), 3);
     assert_eq!(results[0].seq, 0);
     assert_eq!(results[2].seq, 2);
+    assert_eq!(results[2].t, 0.45);
     assert_eq!(results[0].answers.len(), 6);
     assert!(results[0]
         .answers
@@ -384,14 +389,13 @@ async fn live_v3_stream_auto_reconnects_and_replays_from_keyframe() {
     let client = OpenWatchClient::new("test-key", Some(&server.base_url())).unwrap();
     let config = StreamConfig {
         model: "span-03".to_string(),
-        fps: 5,
         res: 640,
         questions: vec![Question {
             id: "door".into(),
             text: "is the door open?".into(),
             kind: Kind::YesNo,
         }],
-        answers_per_s: 0,
+        answers_per_s: Default::default(),
         metadata: BTreeMap::new(),
     };
 
@@ -449,14 +453,13 @@ async fn h4_frames_sent_during_reconnect_are_not_duplicated() {
     let client = OpenWatchClient::new("test-key", Some(&server.base_url())).unwrap();
     let config = StreamConfig {
         model: "span-03".to_string(),
-        fps: 5,
         res: 640,
         questions: vec![Question {
             id: "door".into(),
             text: "is the door open?".into(),
             kind: Kind::YesNo,
         }],
-        answers_per_s: 0,
+        answers_per_s: Default::default(),
         metadata: BTreeMap::new(),
     };
 
@@ -520,14 +523,13 @@ async fn h5_permanent_close_4001_on_reconnect_fails_immediately() {
     let client = OpenWatchClient::new("test-key", Some(&server.base_url())).unwrap();
     let config = StreamConfig {
         model: "span-03".to_string(),
-        fps: 5,
         res: 640,
         questions: vec![Question {
             id: "door".into(),
             text: "is the door open?".into(),
             kind: Kind::YesNo,
         }],
-        answers_per_s: 0,
+        answers_per_s: Default::default(),
         metadata: BTreeMap::new(),
     };
 
@@ -599,14 +601,13 @@ async fn n3_create_stream_idempotency_key_and_safe_retry_policy() {
 
     let cfg = StreamConfig {
         model: "span-03".to_string(),
-        fps: 5,
         res: 640,
         questions: vec![Question {
             id: "door".into(),
             text: "is the door open?".into(),
             kind: Kind::YesNo,
         }],
-        answers_per_s: 0,
+        answers_per_s: Default::default(),
         metadata: BTreeMap::new(),
     };
 
@@ -807,14 +808,13 @@ async fn n4_n7_n12_idle_second_drop_unknown_server_msgs_and_single_delete() {
     let client = OpenWatchClient::new("test-key", Some(&format!("http://{addr}"))).unwrap();
     let cfg = StreamConfig {
         model: "span-03".to_string(),
-        fps: 5,
         res: 640,
         questions: vec![Question {
             id: "door".into(),
             text: "is the door open?".into(),
             kind: Kind::YesNo,
         }],
-        answers_per_s: 0,
+        answers_per_s: Default::default(),
         metadata: BTreeMap::new(),
     };
 

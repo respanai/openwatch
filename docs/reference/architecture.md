@@ -29,7 +29,7 @@ flowchart TD
         ING["span-ingress (Cloudflare Worker + Container)<br/>Edge Auth · Durable Object Shard<br/>GStreamer vp9enc · 5m Replay Buffer"]
     end
 
-    SPAN["4. Span-03 v3 Model Server<br/>POST /v1/streams · WSS /v1/streams/{id}/ws<br/>Binary: seq:u64 | VP9 · JSON: results & acks"]
+    SPAN["4. Span-03 protocol v2 Model Server<br/>POST /v1/streams · WSS /v1/streams/{id}/ws<br/>Binary: seq:u64 | t_ms:u64 | VP9 · JSON: results & acks"]
 
     PY --> SDKS
     TS --> SDKS
@@ -93,7 +93,7 @@ flowchart TD
 
 ## Six Pure-Native SDKs & Shared `spec/` Contract
 
-Because Span-03 v3 runs over standard HTTP + WebSocket with compact binary framing (`seq:u64 | VP9`),
+Because Span-03 protocol v2 runs over standard HTTP + WebSocket with compact binary framing (`seq:u64 | t_ms:u64 | VP9`),
 OpenWatch ships **six pure-native SDKs** with zero FFI/JNI packaging overhead and native async/IO
 runtimes in every ecosystem:
 
@@ -105,7 +105,7 @@ runtimes in every ecosystem:
 - **Rust** (`rust/`): pure native crate (`tokio` + `tokio-tungstenite` + `reqwest`)
 
 Cross-language parity is enforced by [`spec/`](spec.md) in CI: every SDK runs the exact
-same 50 signal filter conformance cases (`spec/signals/*.json`) and Span-03 v3 protocol vectors
+same 50 signal filter conformance cases (`spec/signals/*.json`) and Span-03 protocol v2 vectors
 (`spec/protocol/*.json`), plus the shared out-of-process scenario mock server
 (`spec/mock-server/server.mjs`). Clients without a local VP9 encoder still run through their SDK's
 full lifecycle and 8-filter engine by calling `send_image()` / `sendImage()` against `span-ingress`.

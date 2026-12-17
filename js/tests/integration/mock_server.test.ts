@@ -211,14 +211,15 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
       metadata: { scenario: "replay_duplicate_result", hold_seconds: 10 },
     });
 
-    expect(stream.sendVp9(kf)).toBe(0);
+    expect(stream.sendVp9(kf, 0)).toBe(0);
+    expect(() => stream.sendVp9(delta, 0)).toThrow(V3Error);
     const r0 = await stream.receive(3000);
     expect(r0?.seq).toBe(0);
 
     // Frame 1 triggers 1011; on reattach, mock intentionally re-sends result seq=0.
-    expect(stream.sendVp9(delta)).toBe(1);
+    expect(stream.sendVp9(delta, 217)).toBe(1);
     await new Promise((r) => setTimeout(r, 50));
-    expect(stream.sendVp9(delta)).toBe(2);
+    expect(stream.sendVp9(delta, 434)).toBe(2);
 
     const r1 = await stream.receive(5000);
     const r2 = await stream.receive(5000);

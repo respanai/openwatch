@@ -25,7 +25,6 @@ async def main() -> None:
             asyncio.TaskGroup() as tasks,
             await client.connect(
                 questions=[{"id": "door", "text": "Is the door open?", "type": "yes_no"}],
-                fps=5,
                 res=640,
                 max_fps=5,
             ) as stream,

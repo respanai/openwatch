@@ -10,7 +10,7 @@ into typed events with clean temporal semantics (`debounce`, `hysteresis`, `thro
 by **Span-03** (Respan's real-time video understanding model), with strict behavioural parity with
 the Python runtime ([`python/`](../../python)).
 
-> **Status:** alpha pre-release (`0.1.0-alpha.6`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0-alpha.7`). The API is stabilizing.
 
 For RTSP cameras or files, see the [VP9 source guide](../guides/vp9-source.md)
 for the optional native GStreamer worker and FFmpeg fallback.
@@ -22,7 +22,7 @@ Keep optional dependencies enabled. If you manage the worker separately, set `OP
 ## Install
 
 ```bash
-npm install openwatch@0.1.0-alpha.6
+npm install openwatch@0.1.0-alpha.7
 ```
 
 ESM only. Runs in Node 22.4+, edge runtimes, and browsers (uses built-in `fetch` and `WebSocket`). Zero runtime dependencies.

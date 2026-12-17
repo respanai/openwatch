@@ -25,7 +25,7 @@ public final class ReplayBuffer {
 
     private static final int MIN_MAX_BYTES = 64 * 1024;
 
-    public record BufferedFrame(long seq, boolean isKeyframe, byte[] vp9) {}
+    public record BufferedFrame(long seq, boolean isKeyframe, byte[] vp9, long tMs) {}
 
     private final ArrayDeque<BufferedFrame> frames = new ArrayDeque<>();
     private final int maxBytes;
@@ -73,6 +73,10 @@ public final class ReplayBuffer {
      * Record a new VP9 frame, validating its header and ensuring frame 0 is a keyframe.
      */
     public long push(byte[] vp9) {
+        return push(vp9, 0);
+    }
+
+    long push(byte[] vp9, long tMs) {
         Vp9.Vp9FrameInfo info = Vp9.parseHeader(vp9);
         if (nextSeq == 0L && !info.isKeyframe()) {
             throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_VP9,
@@ -88,7 +92,7 @@ public final class ReplayBuffer {
             return seq;
         }
         totalBytes += copy.length;
-        frames.addLast(new BufferedFrame(seq, info.isKeyframe(), copy));
+        frames.addLast(new BufferedFrame(seq, info.isKeyframe(), copy, tMs));
         enforceCaps();
         return seq;
     }

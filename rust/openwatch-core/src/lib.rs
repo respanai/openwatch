@@ -1,7 +1,7 @@
-//! Pure Rust SDK for OpenWatch (Span-03 v3 real-time video intelligence).
+//! Pure Rust SDK for OpenWatch (Span-03 protocol v2 real-time video intelligence).
 //!
 //! Provides:
-//! * Span-03 v3 HTTP & WebSocket wire protocol (`/v1/streams`, `questions`, `res`, 8-byte `seq:u64 | vp9`)
+//! * Span-03 protocol v2 HTTP & WebSocket wire protocol (`/v1/streams`, `questions`, `res`, 16-byte `seq:u64 | t_ms:u64 | vp9`)
 //! * Real VP9 uncompressed header parsing (keyframe/profile/dimensions)
 //! * Keyframe-aligned 5-minute VP9 replay buffer & bidirectional acks
 //! * Canonical WebSocket close-code classification (`CloseAction`, `classify_close_code`)
@@ -30,7 +30,7 @@ pub use protocol::{
 };
 pub use replay_buffer::{BufferedFrame, ReplayBuffer};
 pub use vp9::{
-    decode_v3_frame, encode_v3_frame, is_vp9_keyframe, parse_vp9_header, synthetic_vp9_delta,
-    synthetic_vp9_keyframe, Vp9FrameInfo, FRAME_HEADER_BYTES,
+    decode_v3_frame, encode_v3_frame, encode_v3_frame_at, is_vp9_keyframe, parse_vp9_header,
+    synthetic_vp9_delta, synthetic_vp9_keyframe, Vp9FrameInfo, FRAME_HEADER_BYTES,
 };
 pub use vp9_source::{Vp9Backend, Vp9Source, Vp9SourceOptions};

@@ -1,9 +1,9 @@
 # OpenWatch Go SDK
 
-Pure Go (zero CGo) client SDK for the OpenWatch Span-03 v3 streaming perception API.
+Pure Go (zero CGo) client SDK for the OpenWatch Span-03 protocol v2 streaming perception API.
 
 Includes:
-- VP9 uncompressed header inspection and Span-03 v3 binary framing (`seq:u64 | vp9`)
+- VP9 uncompressed header inspection and Span-03 protocol v2 binary framing (`seq:u64 | t_ms:u64 | vp9`)
 - Keyframe-aligned VP9 replay buffer with bidirectional acks and automatic reconnect/resume
 - Direct raw image ingestion (`SendImage`) for `span-ingress` edge transcoding
 - Complete 8-filter client engine (`debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`, `integer`, `min_conf`) with semantic events, current values, and timeline summaries
@@ -11,12 +11,12 @@ Includes:
 For RTSP cameras or files, see the [VP9 source guide](../guides/vp9-source.md)
 for the optional native GStreamer worker and FFmpeg fallback.
 
-Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.6) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
+Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.7) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
 
 ## Installation
 
 ```bash
-go get github.com/respanai/openwatch/go@v0.1.0-alpha.6
+go get github.com/respanai/openwatch/go@v0.1.0-alpha.7
 ```
 
 ## Quickstart: Direct VP9 Stream (`SendVP9`)

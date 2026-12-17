@@ -244,6 +244,7 @@ jobs:
             (cd "$package" && npm pack --ignore-scripts --silent --pack-destination ../../dist)
           done
           (cd js && npm ci && npm run build && npm pack --ignore-scripts --pack-destination ../dist)
+          python3 media/packaging/test_publish_npm.py
           python3 media/packaging/test_npm.py dist
           python3 media/packaging/publish_npm.py dist "$VERSION" --dry-run
       - uses: actions/upload-artifact@v4

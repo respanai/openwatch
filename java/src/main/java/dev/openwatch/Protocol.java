@@ -324,7 +324,7 @@ public final class Protocol {
         private final int fps;
         private final int res;
         private final List<Question> questions;
-        private final int answersPerS;
+        private final Map<String, Integer> answersPerS;
         private final Map<String, Object> metadata;
 
         public StreamConfig(
@@ -332,19 +332,19 @@ public final class Protocol {
                 int fps,
                 int res,
                 List<Question> questions,
-                int answersPerS,
+                Map<String, Integer> answersPerS,
                 Map<String, Object> metadata
         ) {
             this.model = model != null ? model : DEFAULT_MODEL;
             this.fps = fps;
             this.res = res;
             this.questions = questions == null ? List.of() : List.copyOf(questions);
-            this.answersPerS = answersPerS;
+            this.answersPerS = answersPerS == null ? Map.of() : Map.copyOf(answersPerS);
             this.metadata = metadata == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(metadata));
         }
 
         public static StreamConfig of(List<Question> questions) {
-            return new StreamConfig(DEFAULT_MODEL, DEFAULT_FPS, DEFAULT_RES, questions, 0, Map.of());
+            return new StreamConfig(DEFAULT_MODEL, DEFAULT_FPS, DEFAULT_RES, questions, Map.of(), Map.of());
         }
 
         public static StreamConfig of(Question... questions) {
@@ -363,7 +363,8 @@ public final class Protocol {
             return new StreamConfig(model, fps, res, questions, answersPerS, metadata);
         }
 
-        public StreamConfig withAnswersPerS(int answersPerS) {
+        /** @hidden */
+        public StreamConfig withAnswersPerS(Map<String, Integer> answersPerS) {
             return new StreamConfig(model, fps, res, questions, answersPerS, metadata);
         }
 
@@ -387,7 +388,8 @@ public final class Protocol {
             return questions;
         }
 
-        public int answersPerS() {
+        /** @hidden */
+        public Map<String, Integer> answersPerS() {
             return answersPerS;
         }
 
@@ -399,6 +401,12 @@ public final class Protocol {
             if (model == null || model.trim().isEmpty()) {
                 throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
                         "model must not be empty");
+            }
+            for (var entry : answersPerS.entrySet()) {
+                if (!Set.of("yes_no", "count", "choice", "points", "boxes", "moment").contains(entry.getKey())
+                        || entry.getValue() < 0 || entry.getValue() > 255) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "invalid per-kind rates");
+                }
             }
             if (fps <= 0 || fps > 255) {
                 throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
@@ -429,14 +437,13 @@ public final class Protocol {
         public Map<String, Object> toMap() {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("model", model);
-            m.put("fps", fps);
             m.put("res", res);
             List<Map<String, Object>> qs = new ArrayList<>(questions.size());
             for (Question q : questions) {
                 qs.add(q.toMap());
             }
             m.put("questions", qs);
-            m.put("answers_per_s", answersPerS);
+            if (!answersPerS.isEmpty()) m.put("answers_per_s", answersPerS);
             if (!metadata.isEmpty()) {
                 m.put("metadata", metadata);
             }
@@ -456,7 +463,18 @@ public final class Protocol {
             if (model == null) model = DEFAULT_MODEL;
             Integer fps = Json.asInt(map.get("fps"));
             Integer res = Json.asInt(map.get("res"));
-            Integer aps = Json.asInt(map.get("answers_per_s"));
+            Map<String, Integer> aps = new LinkedHashMap<>();
+            if (map.containsKey("answers_per_s")) {
+                Map<String, Object> rates = Json.asMap(map.get("answers_per_s"));
+                if (rates == null) throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "invalid rates");
+                for (var entry : rates.entrySet()) {
+                    Integer n = Json.asInt(entry.getValue());
+                    if (!(entry.getValue() instanceof Number number) || n == null || n != number.doubleValue()) {
+                        throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "invalid rate");
+                    }
+                    aps.put(entry.getKey(), n);
+                }
+            }
             List<Object> qArr = Json.asList(map.get("questions"));
             List<Question> qs = new ArrayList<>();
             if (qArr != null) {
@@ -475,7 +493,7 @@ public final class Protocol {
                     fps != null ? fps : DEFAULT_FPS,
                     res != null ? res : DEFAULT_RES,
                     qs,
-                    aps != null ? aps : 0,
+                    aps,
                     meta != null ? meta : Map.of()
             );
         }
@@ -758,8 +776,13 @@ public final class Protocol {
             double t,
             List<Answer> answers,
             String error,
-            double latencyMs
+            double latencyMs,
+            Long clientSeq
     ) {
+        public FrameResult(long seq, double t, List<Answer> answers, String error, double latencyMs) {
+            this(seq, t, answers, error, latencyMs, null);
+        }
+
         public FrameResult {
             answers = answers == null ? List.of() : List.copyOf(answers);
         }
@@ -773,6 +796,7 @@ public final class Protocol {
             m.put("answers", list);
             m.put("error", error);
             m.put("latency_ms", latencyMs);
+            if (clientSeq != null) m.put("client_seq", clientSeq);
             return m;
         }
 
@@ -809,7 +833,11 @@ public final class Protocol {
                     answers.add(Answer.fromMap(am));
                 }
             }
-            return new FrameResult(seq, t, answers, err, latency);
+            Long input = Json.asLong(map.get("client_seq"));
+            if (map.containsKey("client_seq") && (input == null || input < 0)) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL, "invalid client_seq");
+            }
+            return new FrameResult(seq, t, answers, err, latency, input);
         }
     }
 

@@ -73,6 +73,7 @@ func runSpecVP9(t *testing.T, raw []byte) {
 			Height      *uint16 `json:"height"`
 		} `json:"parse_cases"`
 		FramingCases []struct {
+			TMS         uint64 `json:"t_ms"`
 			Description string `json:"description"`
 			Seq         uint64 `json:"seq"`
 			VP9Hex      string `json:"vp9_hex"`
@@ -137,7 +138,7 @@ func runSpecVP9(t *testing.T, raw []byte) {
 			if err != nil {
 				t.Fatalf("decode wire_hex: %v", err)
 			}
-			encoded, err := openwatch.EncodeV3Frame(tc.Seq, vp9)
+			encoded, err := openwatch.EncodeV3FrameAt(tc.Seq, vp9, tc.TMS)
 			if err != nil {
 				t.Fatalf("EncodeV3Frame: %v", err)
 			}

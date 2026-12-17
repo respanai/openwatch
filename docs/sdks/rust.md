@@ -1,15 +1,15 @@
 # OpenWatch Rust SDK (`openwatch`)
 
-Pure Rust async SDK for the **Span-03 v3** real-time video intelligence API (`/v1/streams`).
+Pure Rust async SDK for the **Span-03 protocol v2** real-time video intelligence API (`/v1/streams`).
 
 For RTSP cameras or files, see the [VP9 source guide](../guides/vp9-source.md)
 for the optional native GStreamer worker and FFmpeg fallback.
 
-Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.6) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
+Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.7) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
 
 ## Features
 
-- **Span-03 v3 HTTP & WebSocket transport**: creates streams via `POST /v1/streams`, streams 8-byte big-endian `seq:u64 | vp9` binary frames, and exchanges bidirectional acks.
+- **Span-03 protocol v2 HTTP & WebSocket transport**: creates streams via `POST /v1/streams`, streams 16-byte big-endian `seq:u64 | t_ms:u64 | vp9` binary frames, and exchanges bidirectional acks.
 - **VP9 bitstream validation & keyframe-aligned replay buffer**: parses raw VP9 uncompressed headers (`parse_vp9_header`), enforces keyframe-first framing, and automatically reconnects and replays from the preceding keyframe on retryable disconnects (`1001`, `1006`, `1011`).
 - **Ingress image mode (`send_image`)**: sends raw JPEG/PNG/WebP frames directly to a `span-ingress` edge transcoder without local VP9 encoding.
 - **Client-side filter & event engine**: full conformance with all 50 shared `spec/signals/*.json` cases (`debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`, `integer`, `min_conf`), live `stream.values()`, and `stream.timeline_text()`.
@@ -38,7 +38,6 @@ async fn main() -> openwatch::Result<()> {
 
     let config = StreamConfig {
         model: "span-03".to_string(),
-        fps: 5,
         res: 640,
         questions: vec![
             Question {
@@ -52,8 +51,7 @@ async fn main() -> openwatch::Result<()> {
                 kind: Kind::Count,
             },
         ],
-        answers_per_s: 0,
-        metadata: BTreeMap::new(),
+        ..Default::default()
     };
 
     let mut filters = BTreeMap::new();
@@ -100,15 +98,13 @@ async fn main() -> openwatch::Result<()> {
 
     let config = StreamConfig {
         model: "span-03".to_string(),
-        fps: 5,
         res: 640,
         questions: vec![Question {
             id: "door".to_string(),
             text: "Is the door open?".to_string(),
             kind: Kind::YesNo,
         }],
-        answers_per_s: 0,
-        metadata: BTreeMap::new(),
+        ..Default::default()
     };
 
     let stream = client.connect(config, BTreeMap::new()).await?;
@@ -136,3 +132,10 @@ This runs:
 - `spec_conformance`: all 50 shared signal filter vectors (`spec/signals/*.json`) through `FilterEngine`
 - `protocol_conformance`: auto-discovers and verifies all 6 `spec/protocol/*.json` files (`vp9`, `replay_buffer`, `close_codes`, `http_errors`, `questions`, `state_machine`)
 - `integration_v3`: end-to-end tests including real `libvpx-vp9` parsing, reconnect/replay, concurrent sender ordering, and shared `spec/mock-server/server.mjs` scenario tests
+
+### Migrating image result handlers
+
+If you construct `FrameResult` or `ServerMsg::Result` directly, set `client_seq`
+to `None` when the input index is unknown. Exhaustive matches on `ServerMsg`
+must also handle `Dropped { count, reason }`. See the [image result
+contract](../reference/spec.md#matching-results-to-input-images) for reconnect behavior.

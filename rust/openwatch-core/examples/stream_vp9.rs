@@ -23,15 +23,13 @@ async fn main() -> Result<()> {
     let client = OpenWatchClient::new(key, None)?;
     let config = StreamConfig {
         model: DEFAULT_MODEL.into(),
-        fps: 5,
         res: 640,
         questions: vec![Question {
             id: "door".into(),
             text: "Is the door open?".into(),
             kind: Kind::YesNo,
         }],
-        answers_per_s: 0,
-        metadata: Default::default(),
+        ..Default::default()
     };
     let stream = client.connect(config, Default::default()).await?;
     let send = async {

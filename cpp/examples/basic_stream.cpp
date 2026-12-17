@@ -15,7 +15,6 @@ int main() {
 
     const std::string config = R"({
         "model": "span-03",
-        "fps": 5,
         "res": 640,
         "questions": [
             {"id": "door", "text": "is the door open?", "type": "yes_no"},

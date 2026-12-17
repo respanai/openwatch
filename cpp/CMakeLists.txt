@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(openwatch_cpp VERSION 0.1.0 LANGUAGES CXX)
 # CMake package compatibility uses the numeric version. Preserve the full SDK tag at runtime.
-set(OPENWATCH_SDK_VERSION "${PROJECT_VERSION}-alpha.6")
+set(OPENWATCH_SDK_VERSION "${PROJECT_VERSION}-alpha.7")
 
 if(POLICY CMP0077)
     cmake_policy(SET CMP0077 NEW)

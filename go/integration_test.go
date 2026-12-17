@@ -389,13 +389,18 @@ func TestIntegrationFullStreamLifecycle(t *testing.T) {
 	kf := openwatch.SyntheticVP9Keyframe(640, 360, []byte{1, 2, 3})
 	delta := openwatch.SyntheticVP9Delta([]byte{4, 5, 6})
 
-	if seq, err := stream.SendVP9(kf); err != nil || seq != 0 {
+	if seq, err := stream.SendVP9At(kf, 0); err != nil || seq != 0 {
 		t.Fatalf("SendVP9(kf) = (%d, %v), want (0, nil)", seq, err)
 	}
-	if seq, err := stream.SendVP9(delta); err != nil || seq != 1 {
+	if seq, err := stream.SendVP9At(delta, 235); err != nil || seq != 1 {
 		t.Fatalf("SendVP9(delta1) = (%d, %v), want (1, nil)", seq, err)
 	}
-	if seq, err := stream.SendVP9(delta); err != nil || seq != 2 {
+	for _, ts := range []uint64{235, 234} {
+		if _, err := stream.SendVP9At(delta, ts); !errors.Is(err, openwatch.ErrInvalidConfig) {
+			t.Fatalf("timestamp %d should fail before enqueue, got %v", ts, err)
+		}
+	}
+	if seq, err := stream.SendVP9At(delta, 470); err != nil || seq != 2 {
 		t.Fatalf("SendVP9(delta2) = (%d, %v), want (2, nil)", seq, err)
 	}
 
@@ -406,6 +411,9 @@ func TestIntegrationFullStreamLifecycle(t *testing.T) {
 			t.Fatalf("ReceiveResult(%d): %v", i, err)
 		}
 		results = append(results, r)
+	}
+	if results[2].T != 0.47 {
+		t.Fatalf("unexpected elapsed time %v", results[2].T)
 	}
 	if results[0].Seq != 0 || results[2].Seq != 2 {
 		t.Fatalf("unexpected seqs: %d..%d", results[0].Seq, results[2].Seq)
@@ -498,6 +506,9 @@ func TestIntegrationSendImageRawJPEGPath(t *testing.T) {
 	}
 
 	for i := uint64(0); i < 3; i++ {
+		if i != 0 {
+			time.Sleep(205 * time.Millisecond)
+		}
 		seq, err := stream.SendImage(fakeJPEG)
 		if err != nil || seq != i {
 			t.Fatalf("SendImage(%d) = (%d, %v), want (%d, nil)", i, seq, err, i)

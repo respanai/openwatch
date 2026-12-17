@@ -350,6 +350,15 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ error: "invalid_request", message: "JSON body must be an object" }));
       return;
     }
+    const rates = body.answers_per_s;
+    if ("fps" in body || (rates !== undefined && (!rates || typeof rates !== "object" ||
+        Array.isArray(rates) || Object.entries(rates).some(([kind, rate]) =>
+          !["yes_no", "count", "choice", "points", "boxes", "moment"].includes(kind) ||
+          !Number.isInteger(rate) || rate < 0 || rate > 255)))) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "invalid_request", message: "invalid protocol v2 configuration" }));
+      return;
+    }
     const scenario = body?.metadata?.scenario || "normal";
     const holdSeconds =
       body?.metadata?.hold_seconds !== undefined ? Number(body.metadata.hold_seconds) : 60;
@@ -370,7 +379,7 @@ const server = http.createServer(async (req, res) => {
       scenario,
       holdSeconds,
       questions: body.questions || [],
-      fps: body.fps || 5,
+      timestamps: new Map(),
       status: "open",
       attachCount: 0,
       serverAck: 0,
@@ -562,12 +571,20 @@ server.on("upgrade", (req, socket) => {
             rec.imageCount += 1;
             rec.receivedSeqs.push(seq);
           } else {
-            if (payload.length <= 8) {
-              sendWsClose(socket, conn, 4400, "short binary frame");
+            if (payload.length <= 16 || payload.length > 16 + 1024 * 1024) {
+              sendWsClose(socket, conn, 4400, "invalid frame size");
               return;
             }
             seq = Number(payload.readBigUInt64BE(0));
-            const vp9Body = payload.subarray(8);
+            const tMs = payload.readBigUInt64BE(8);
+            const original = rec.timestamps.get(seq);
+            if (original !== undefined ? original !== tMs :
+                seq !== rec.timestamps.size || tMs <= (rec.timestamps.get(seq - 1) ?? -1n)) {
+              sendWsClose(socket, conn, 4400, "invalid sequence or timestamp");
+              return;
+            }
+            rec.timestamps.set(seq, tMs);
+            const vp9Body = payload.subarray(16);
             const vp9 = inspectVp9(vp9Body);
             if (!vp9.ok) {
               rec.vp9Errors.push({ seq, reason: "invalid_vp9" });

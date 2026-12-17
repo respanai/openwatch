@@ -106,7 +106,7 @@ def test_vp9_framing_spec(case: dict[str, Any]) -> None:
     vp9 = bytes.fromhex(case["vp9_hex"])
     expected_wire = bytes.fromhex(case["wire_hex"])
 
-    wire = encode_v3_frame(seq, vp9)
+    wire = encode_v3_frame(seq, vp9, case["t_ms"])
     assert wire == expected_wire
 
     decoded_seq, decoded_vp9 = decode_v3_frame(wire)
@@ -235,7 +235,7 @@ def test_questions_valid_spec(case: dict[str, Any]) -> None:
         model="span-03",
         fps=5,
         res=640,
-        answers_per_s=0,
+        answers_per_s={},
         metadata=None,
     )
     assert len(cfg["questions"]) == 1
@@ -257,7 +257,7 @@ def test_questions_invalid_spec(case: dict[str, Any]) -> None:
             model="span-03",
             fps=5,
             res=640,
-            answers_per_s=0,
+            answers_per_s={},
             metadata=None,
         )
     assert exc_info.value.code == "invalid_config"
@@ -401,3 +401,43 @@ def test_validate_server_message_ignores_unknown_type_n7() -> None:
     )
     assert mtype == "ignored"
     assert payload["type"] == "stats"
+
+
+def test_v2_frame_size_and_time_bounds() -> None:
+    header = synthetic_vp9_keyframe(640, 360)
+    vp9 = header + bytes((1 << 20) - len(header))
+    wire = encode_v3_frame(0, vp9, (1 << 64) - 1)
+    assert wire[:16] == bytes(8) + b"\xff" * 8
+    assert wire[16:] == vp9
+    with pytest.raises(V3Error):
+        encode_v3_frame(0, vp9 + b"x", 0)
+    for t_ms in [-1, 1 << 64]:
+        with pytest.raises(V3Error):
+            encode_v3_frame(0, header, t_ms)
+
+
+def test_v2_stream_body() -> None:
+    question = {"id": "door", "type": "yes_no", "text": "open?"}
+    rates = {"yes_no": 2, "count": 0, "points": 5}
+    config = _build_stream_config(
+        {"fps": 15},
+        questions=[question],
+        model="span-03",
+        fps=5,
+        res=1024,
+        answers_per_s=rates,
+        metadata=None,
+    )
+    assert "fps" not in config
+    assert config["answers_per_s"] == rates
+    for invalid in [5, {"yes_no": -1}, {"boxes": 256}, {"other": 1}, {"count": True}]:
+        with pytest.raises(V3Error):
+            _build_stream_config(
+                {"answers_per_s": invalid},
+                questions=[question],
+                model="span-03",
+                fps=5,
+                res=640,
+                answers_per_s=None,
+                metadata=None,
+            )

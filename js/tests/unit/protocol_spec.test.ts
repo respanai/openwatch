@@ -59,6 +59,7 @@ interface Vp9ParseCase {
 }
 
 interface Vp9FramingCase {
+  t_ms: number;
   description: string;
   seq: number;
   vp9_hex: string;
@@ -178,7 +179,7 @@ for (const file of discoveredFiles) {
         for (const c of vp9Spec.framing_cases) {
           it(c.description, () => {
             const vp9 = fromHex(c.vp9_hex);
-            const wire = encodeV3Frame(c.seq, vp9);
+            const wire = encodeV3Frame(c.seq, vp9, c.t_ms);
             expect(toHex(wire)).toBe(c.wire_hex);
 
             const decoded = decodeV3Frame(fromHex(c.wire_hex));

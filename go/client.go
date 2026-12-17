@@ -317,7 +317,7 @@ func (c *Client) Connect(ctx context.Context, cfg StreamConfig, filters map[stri
 	return stream, nil
 }
 
-func buildWSAttachURL(wsURL, token string, ack uint64) (string, error) {
+func buildWSAttachURL(wsURL, token string, ack, imageBase, imageElapsedMS uint64) (string, error) {
 	u, err := url.Parse(wsURL)
 	if err != nil {
 		return "", fmt.Errorf("%w: invalid ws_url %q: %w", ErrInvalidConfig, wsURL, err)
@@ -325,6 +325,12 @@ func buildWSAttachURL(wsURL, token string, ack uint64) (string, error) {
 	q := u.Query()
 	q.Set("token", token)
 	q.Set("ack", strconv.FormatUint(ack, 10))
+	q.Del("image_base")
+	q.Del("image_elapsed_ms")
+	if imageBase > 0 {
+		q.Set("image_base", strconv.FormatUint(imageBase, 10))
+		q.Set("image_elapsed_ms", strconv.FormatUint(imageElapsedMS, 10))
+	}
 	u.RawQuery = q.Encode()
 	return u.String(), nil
 }
@@ -586,21 +592,25 @@ func (q *eventQueue) recv(ctx context.Context) (*StreamEvent, error) {
 // periodic bidirectional acks, keyframe-aligned VP9 replay buffer, reconnect/resume,
 // and an integrated 8-Filter Engine.
 type Stream struct {
-	client       *Client
-	id           string
-	fps          uint8
-	created      CreateStreamResponse
-	mu           sync.Mutex
-	replay       *ReplayBuffer
-	engine       *FilterEngine
-	nextImageSeq uint64
-	maxFPS       *float64
-	lastPaced    time.Time
-	hasLastPaced bool
-	state        StreamState
-	streamErr    error
-	closed       bool
-	endReqClosed bool
+	droppedFrames map[string]uint64
+	client        *Client
+	id            string
+	fps           uint8
+	created       CreateStreamResponse
+	mu            sync.Mutex
+	replay        *ReplayBuffer
+	engine        *FilterEngine
+	nextImageSeq  uint64
+	started       time.Time
+	lastMS        uint64
+	timestamps    map[uint64]uint64
+	maxFPS        *float64
+	lastPaced     time.Time
+	hasLastPaced  bool
+	state         StreamState
+	streamErr     error
+	closed        bool
+	endReqClosed  bool
 
 	outbound   *outboundQueue
 	results    *resultQueue
@@ -709,7 +719,7 @@ func attachStream(
 	created CreateStreamResponse,
 	engine *FilterEngine,
 ) (*Stream, error) {
-	initialURL, err := buildWSAttachURL(created.WSURL, created.Token, 0)
+	initialURL, err := buildWSAttachURL(created.WSURL, created.Token, 0, 0, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -785,9 +795,10 @@ func attachStream(
 	replay.ApplyServerAck(msg.Seq)
 
 	s := &Stream{
-		client:     client,
-		id:         created.ID,
-		fps:        cfg.FPS,
+		client:  client,
+		id:      created.ID,
+		fps:     cfg.FPS,
+		started: time.Now(), timestamps: make(map[uint64]uint64),
 		created:    created,
 		replay:     replay,
 		engine:     engine,
@@ -888,6 +899,23 @@ func (s *Stream) ShouldSend() bool {
 // Sequence assignment and outbound enqueue happen under the same lock so concurrent
 // senders never put frames on the wire out of order (P10).
 func (s *Stream) SendVP9(vp9 []byte) (uint64, error) {
+	return s.sendVP9(vp9, nil)
+}
+
+// SendVP9At uses a strictly increasing timestamp in milliseconds since stream start.
+func (s *Stream) SendVP9At(vp9 []byte, tMS uint64) (uint64, error) {
+	return s.sendVP9(vp9, &tMS)
+}
+
+func (s *Stream) recordTime(seq, tMS uint64) {
+	s.lastMS = tMS
+	s.timestamps[seq] = tMS
+	if seq >= DefaultMaxBufferFrames {
+		delete(s.timestamps, seq-DefaultMaxBufferFrames)
+	}
+}
+
+func (s *Stream) sendVP9(vp9 []byte, timestamp *uint64) (uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -897,11 +925,21 @@ func (s *Stream) SendVP9(vp9 []byte) (uint64, error) {
 	if s.outbound.isFull() {
 		return 0, fmt.Errorf("%w: outbound queue reached capacity (%d)", ErrQueueFull, MaxOutboundQueueSize)
 	}
-	seq, err := s.replay.Push(vp9)
+	tMS := uint64(time.Since(s.started).Milliseconds())
+	if timestamp != nil {
+		tMS = *timestamp
+	} else if len(s.timestamps) != 0 {
+		tMS = max(tMS, s.lastMS+1)
+	}
+	if len(s.timestamps) != 0 && tMS <= s.lastMS {
+		return 0, fmt.Errorf("%w: t_ms must strictly increase", ErrInvalidConfig)
+	}
+	seq, err := s.replay.pushAt(vp9, tMS)
 	if err != nil {
 		return 0, err
 	}
-	encoded, err := EncodeV3Frame(seq, vp9)
+	s.recordTime(seq, tMS)
+	encoded, err := EncodeV3FrameAt(seq, vp9, tMS)
 	if err != nil {
 		return 0, err
 	}
@@ -938,6 +976,7 @@ func (s *Stream) SendImage(img []byte) (uint64, error) {
 	}
 	seq := s.nextImageSeq
 	s.nextImageSeq++
+	s.recordTime(seq, uint64(time.Since(s.started).Milliseconds()))
 	s.lastPaced = time.Now()
 	s.hasLastPaced = true
 
@@ -985,6 +1024,17 @@ func (s *Stream) ServerAck() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.replay.ServerAck()
+}
+
+// DroppedFrames returns cumulative ingress image drops grouped by reason.
+func (s *Stream) DroppedFrames() map[string]uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := make(map[string]uint64, len(s.droppedFrames))
+	for reason, n := range s.droppedFrames {
+		result[reason] = n
+	}
+	return result
 }
 
 // ClientAck returns the latest client-to-server ack sequence number.
@@ -1133,6 +1183,7 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 
 	var (
 		lastSentAck       uint64
+		imageBase         uint64
 		ending            bool
 		endTimer          *time.Timer
 		endTimerC         <-chan time.Time
@@ -1242,7 +1293,7 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 				clientAck := s.replay.ClientAck()
 				s.mu.Unlock()
 
-				attachURL, err := buildWSAttachURL(s.created.WSURL, s.created.Token, clientAck)
+				attachURL, err := buildWSAttachURL(s.created.WSURL, s.created.Token, clientAck, imageBase, uint64(time.Since(s.started).Milliseconds()))
 				if err != nil {
 					fatalErr = err
 					break
@@ -1367,7 +1418,7 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 						sendOK    = true
 					)
 					for _, f := range frames {
-						enc, encErr := EncodeV3Frame(f.Seq, f.VP9)
+						enc, encErr := EncodeV3FrameAt(f.Seq, f.VP9, f.TMS)
 						if encErr != nil {
 							continue
 						}
@@ -1456,12 +1507,12 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 					}
 				}
 				if !flushOK {
-					s.transition(StreamStateClosed, nil)
+					s.transition(StreamStateFailed, fmt.Errorf("%w: failed to flush frames", ErrTransport))
 					return
 				}
 				if payload, err := json.Marshal(NewClientEnd()); err == nil {
 					if err := writeWithDeadline(conn, websocket.TextMessage, payload); err != nil {
-						s.transition(StreamStateClosed, nil)
+						s.transition(StreamStateFailed, fmt.Errorf("%w: failed to send end", ErrTransport))
 						return
 					}
 				}
@@ -1510,6 +1561,9 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 			if cmd.seq != nil && hasReplayed && *cmd.seq <= replayedUpTo {
 				continue
 			}
+			if cmd.seq == nil {
+				imageBase++
+			}
 			if err := writeWithDeadline(conn, websocket.BinaryMessage, cmd.encoded); err != nil {
 				enterReconnect()
 			}
@@ -1517,15 +1571,15 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 		case ev, ok := <-readCh:
 			if !ok {
 				if ending {
-					s.transition(StreamStateClosed, nil)
+					s.transition(StreamStateFailed, fmt.Errorf("%w: connection lost during drain", ErrTransport))
 					return
 				}
 				enterReconnect()
 				continue
 			}
 			if ev.err != nil {
-				if ending {
-					s.transition(StreamStateClosed, nil)
+				if ending && !websocket.IsCloseError(ev.err, websocket.CloseNormalClosure) {
+					s.transition(StreamStateFailed, fmt.Errorf("%w: connection lost during drain: %v", ErrTransport, ev.err))
 					return
 				}
 				var ce *websocket.CloseError
@@ -1564,12 +1618,25 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 				if !reconnectDeadline.IsZero() && newServerAck > preDropServerAck {
 					reconnectDeadline = time.Time{}
 				}
-			case "result":
-				fps := float64(s.fps)
-				if fps < 1 {
-					fps = 1
+			case "dropped":
+				s.mu.Lock()
+				if s.droppedFrames == nil {
+					s.droppedFrames = make(map[string]uint64)
 				}
-				t := math.Round((float64(msg.Seq)/fps)*1e6) / 1e6
+				s.droppedFrames[msg.Reason] += msg.Count
+				s.mu.Unlock()
+			case "result":
+				input := msg.Seq
+				if msg.ClientSeq != nil {
+					input = *msg.ClientSeq
+				}
+				s.mu.Lock()
+				tMS, haveTime := s.timestamps[input]
+				s.mu.Unlock()
+				if !haveTime {
+					tMS = uint64(time.Since(s.started).Milliseconds())
+				}
+				t := float64(tMS) / 1000
 				var errPtr *string
 				if len(msg.Error) > 0 && string(msg.Error) != "null" {
 					var sErr string
@@ -1585,6 +1652,7 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 					answers = []Answer{}
 				}
 				fr := &FrameResult{
+					ClientSeq: msg.ClientSeq,
 					Seq:       msg.Seq,
 					T:         t,
 					Answers:   answers,

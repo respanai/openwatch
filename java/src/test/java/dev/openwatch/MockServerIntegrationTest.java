@@ -148,7 +148,8 @@ class MockServerIntegrationTest {
             assertEquals(OpenWatchStream.State.OPEN, stream.state());
             assertTrue(stream.lastError().isEmpty());
 
-            assertEquals(OptionalLong.of(0L), stream.sendVp9(kf));
+            assertEquals(OptionalLong.of(0L), stream.sendVp9(kf, 0L));
+            assertThrows(OpenWatchException.class, () -> stream.sendVp9(delta, 0L));
             assertEquals(OptionalLong.of(1L), stream.sendVp9(delta));
             assertEquals(OptionalLong.of(2L), stream.sendVp9(delta));
 

@@ -196,7 +196,9 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
       // Push raw JPEG bytes via sendImage() (e.g. targeting span-ingress) — must NOT fail VP9 check!
       const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
       expect(stream.sendImage(fakeJpeg)).toBe(0);
+      await new Promise((resolve) => setTimeout(resolve, 210));
       expect(stream.sendImage(fakeJpeg)).toBe(1);
+      await new Promise((resolve) => setTimeout(resolve, 210));
       expect(stream.sendImage(fakeJpeg)).toBe(2);
 
       const r0 = await stream.receive(3000);

@@ -329,7 +329,7 @@ async def default_ws_connect(
             conn: Any = await ws_client.connect(
                 url,
                 additional_headers=dict(headers),
-                subprotocols=list(subprotocols),
+                subprotocols=list(subprotocols) or None,
                 compression=None,
                 ping_interval=15.0,
             )

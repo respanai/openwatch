@@ -1,15 +1,15 @@
 # OpenWatch C++17 SDK
 
-100% pure native C++17 SDK for the OpenWatch Span-03 v3 real-time video perception API. No external runtime or cross-language bridge required — just CMake, a C++17 compiler, and OpenSSL.
+100% pure native C++17 SDK for the OpenWatch Span-03 protocol v2 real-time video perception API. No external runtime or cross-language bridge required — just CMake, a C++17 compiler, and OpenSSL.
 
 For RTSP cameras or files, see the [VP9 source guide](../guides/vp9-source.md)
 for the optional native GStreamer worker and FFmpeg fallback.
 
-Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.6) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
+Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.7) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
 
 ## Features
 
-- **Span-03 v3 HTTP + WebSocket transport**: `POST /v1/streams`, `GET /v1/streams/{id}`, `DELETE /v1/streams/{id}`, binary `seq:u64 | vp9` framing, raw `send_image()` for `span-ingress`, bidirectional acks, keyframe-aligned VP9 replay on transient disconnects (`1001`, `1006`, `1011`), zero duplicate sequence numbers across reconnects, and fail-fast handling of permanent close codes (`4001`, `4004`, `4009`, `4400`, `4402`).
+- **Span-03 protocol v2 HTTP + WebSocket transport**: `POST /v1/streams`, `GET /v1/streams/{id}`, `DELETE /v1/streams/{id}`, binary `seq:u64 | t_ms:u64 | vp9` framing, raw `send_image()` for `span-ingress`, bidirectional acks, keyframe-aligned VP9 replay on transient disconnects (`1001`, `1006`, `1011`), zero duplicate sequence numbers across reconnects, and fail-fast handling of permanent close codes (`4001`, `4004`, `4009`, `4400`, `4402`).
 - **Native VP9 header inspection**: Pure C++17 bitstream parser validating VP9 frame markers, profiles, keyframe sync codes (`0x49 0x83 0x42`), and dimensions.
 - **Complete 8-Filter perception engine**: Conforms to all 50 shared cases in `spec/signals/*.json` (`debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`, `integer` with round-half-to-even, and `min_conf`), plus `values_json()`, `events_json()`, and `timeline_text()` bounded at 10,000 events.
 - **Modern CMake integration**: Static library target `openwatch` with `openwatch::openwatch` alias, pinned `FetchContent` dependencies (`nlohmann/json` v3.11.3 and `IXWebSocket` v11.4.5 with OpenSSL), and cross-platform macOS + Linux support.
@@ -44,7 +44,6 @@ int main() {
     auto stream = client.connect(
         R"({
             "model": "span-03",
-            "fps": 5,
             "res": 640,
             "questions": [
                 {"id": "door", "text": "is the door open?", "type": "yes_no"},

@@ -183,29 +183,32 @@ bool is_vp9_keyframe(const std::vector<uint8_t>& bytes) {
     return is_vp9_keyframe(bytes.data(), bytes.size());
 }
 
-std::vector<uint8_t> encode_v3_frame(uint64_t seq, const uint8_t* vp9_data, size_t vp9_len) {
+std::vector<uint8_t> encode_v3_frame(uint64_t seq, const uint8_t* vp9_data, size_t vp9_len, uint64_t t_ms) {
     (void)parse_vp9_header(vp9_data, vp9_len);
     std::vector<uint8_t> out;
     out.reserve(FRAME_HEADER_BYTES + vp9_len);
     for (int shift = 56; shift >= 0; shift -= 8) {
         out.push_back(static_cast<uint8_t>((seq >> shift) & 0xffu));
     }
+    for (int shift = 56; shift >= 0; shift -= 8) {
+        out.push_back(static_cast<uint8_t>((t_ms >> shift) & 0xffu));
+    }
     out.insert(out.end(), vp9_data, vp9_data + vp9_len);
     return out;
 }
 
-std::vector<uint8_t> encode_v3_frame(uint64_t seq, const std::vector<uint8_t>& vp9_bytes) {
-    return encode_v3_frame(seq, vp9_bytes.data(), vp9_bytes.size());
+std::vector<uint8_t> encode_v3_frame(uint64_t seq, const std::vector<uint8_t>& vp9_bytes, uint64_t t_ms) {
+    return encode_v3_frame(seq, vp9_bytes.data(), vp9_bytes.size(), t_ms);
 }
 
 std::pair<uint64_t, std::vector<uint8_t>> decode_v3_frame(const uint8_t* payload, size_t len) {
     if (!payload || len <= FRAME_HEADER_BYTES) {
         throw_invalid_vp9(
-            "binary frame too short (" + std::to_string(len) + " bytes; expected > 8)"
+            "binary frame too short (" + std::to_string(len) + " bytes; expected > 16)"
         );
     }
     uint64_t seq = 0;
-    for (size_t i = 0; i < FRAME_HEADER_BYTES; ++i) {
+    for (size_t i = 0; i < sizeof(seq); ++i) {
         seq = (seq << 8) | static_cast<uint64_t>(payload[i]);
     }
     const uint8_t* vp9_ptr = payload + FRAME_HEADER_BYTES;

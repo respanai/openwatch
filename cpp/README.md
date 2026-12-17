@@ -2,7 +2,7 @@
 
 Native C++17 SDK for streaming VP9 video to Span-03, Respan's real-time video understanding model. It needs CMake, a C++17 compiler and OpenSSL, and turns answers into filtered events, current values and a timeline.
 
-> **Status:** alpha pre-release (`0.1.0-alpha.6`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0-alpha.7`). The API is stabilizing.
 
 ## Build
 
@@ -23,7 +23,6 @@ int main() {
     auto stream = client.connect(
         R"({
             "model": "span-03",
-            "fps": 5,
             "res": 640,
             "questions": [
                 {"id": "door", "text": "is the door open?", "type": "yes_no"},

@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import re
 import subprocess
 import tarfile
 import time
@@ -69,6 +70,57 @@ def release(packages, version, dry_run):
             time.sleep(15)
 
 
+def dist_tags(name):
+    url = f"https://registry.npmjs.org/-/package/{name}/dist-tags?check={time.time_ns()}"
+    with urlopen(url, timeout=20) as response:
+        return json.load(response)
+
+
+def alpha_version(value):
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)-alpha\.(\d+)", value)
+    return tuple(map(int, match.groups())) if match else None
+
+
+def sync_alpha(name, version):
+    # A rerun can happen long after another release. Never roll back an alias.
+    deadline = time.monotonic() + 300
+    requested = False
+    while True:
+        try:
+            tags = dist_tags(name)
+            if tags.get("alpha") == version:
+                print(f"Verified {name}@alpha -> {version}", flush=True)
+                return
+            target = alpha_version(version)
+            for tag in ("latest", "alpha"):
+                current = tags.get(tag)
+                if not current:
+                    continue
+                parsed = alpha_version(current)
+                if parsed is None or parsed > target:
+                    print(f"Skipping {name}@alpha because {tag} points to {current}", flush=True)
+                    return
+            if not requested and tags.get("latest") == version:
+                subprocess.run(["npm", "dist-tag", "add", f"{name}@{version}", "alpha"], check=True)
+                requested = True
+                continue
+        except (URLError, TimeoutError) as error:
+            print(f"Registry tag check for {name} will retry ({error})", flush=True)
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Registry did not confirm {name}@alpha -> {version}")
+        time.sleep(10)
+
+
+def publish(packages, version, dry_run):
+    runtimes_and_sdk = dict(packages)
+    loader = runtimes_and_sdk.pop(NAME)
+    release(runtimes_and_sdk, version, dry_run)
+    release({NAME: loader}, version, dry_run)
+    if not dry_run and alpha_version(version):
+        for name in ("openwatch", NAME):
+            sync_alpha(name, version)
+
+
 if __name__ == "__main__":
     import argparse
 
@@ -78,6 +130,4 @@ if __name__ == "__main__":
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     packages = load_packages(args.dist.resolve(), args.version)
-    loader = packages.pop(NAME)
-    release(packages, args.version, args.dry_run)
-    release({NAME: loader}, args.version, args.dry_run)
+    publish(packages, args.version, args.dry_run)

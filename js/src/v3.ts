@@ -24,8 +24,8 @@ import { coerceWatch, type Watch } from "./watches.js";
 
 export const DEFAULT_V3_BASE_URL = DEFAULT_BASE_URL;
 export const DEFAULT_V3_MODEL = "span-03";
-export const V3_FRAME_HEADER_BYTES = 8;
-export const MAX_VP9_FRAME_BYTES = 16 * 1024 * 1024;
+export const V3_FRAME_HEADER_BYTES = 16;
+export const MAX_VP9_FRAME_BYTES = 1024 * 1024;
 export const DEFAULT_MAX_BUFFER_BYTES = 40 * 1024 * 1024;
 export const DEFAULT_MAX_BUFFER_FRAMES = 3_600;
 export const V3_MAX_WS_BUFFERED_BYTES = 16 * 1024 * 1024;
@@ -197,7 +197,10 @@ export interface V3StreamConfig {
   questions: V3Question[];
   /** Optional per-question client-side filter options (`debounce`, `hysteresis`, `throttle`, etc.). */
   filters?: Record<string, V3FilterOptions>;
-  answers_per_s?: number;
+  /** @internal */
+  answers_per_s?: Partial<
+    Record<"yes_no" | "count" | "choice" | "points" | "boxes" | "moment", number>
+  >;
   metadata?: Record<string, unknown>;
 }
 
@@ -224,6 +227,7 @@ export interface V3Answer {
 export interface V3FrameResult {
   type: "result";
   seq: number;
+  client_seq?: number;
   t: number;
   answers?: V3Answer[];
   error?: unknown;
@@ -311,6 +315,22 @@ export function validateV3Question(q: unknown): V3Question {
 export function validateV3Config(config: V3StreamConfig): void {
   if (!config || typeof config !== "object") {
     throw new V3Error("stream config must be an object", "invalid_config");
+  }
+  const rates = config.answers_per_s;
+  if (
+    rates !== undefined &&
+    (!rates ||
+      typeof rates !== "object" ||
+      Array.isArray(rates) ||
+      Object.entries(rates).some(
+        ([k, v]) =>
+          !["yes_no", "count", "choice", "points", "boxes", "moment"].includes(k) ||
+          !Number.isInteger(v) ||
+          v < 0 ||
+          v > 255,
+      ))
+  ) {
+    throw new V3Error("invalid per-kind rates", "invalid_config");
   }
   if (config.fps !== undefined) {
     if (typeof config.fps !== "number" || !Number.isFinite(config.fps) || config.fps <= 0) {
@@ -465,22 +485,34 @@ export function syntheticVp9Delta(payload: Uint8Array = new Uint8Array([0xcc, 0x
   return out;
 }
 
-export function encodeV3Frame(seq: number | bigint, vp9: Uint8Array): Uint8Array {
+export function encodeV3Frame(
+  seq: number | bigint,
+  vp9: Uint8Array,
+  tMs: number | bigint = 0,
+): Uint8Array {
   const seqBig = typeof seq === "bigint" ? seq : BigInt(seq);
-  if (seqBig < 0n) {
+  if (
+    (typeof tMs === "number" && !Number.isSafeInteger(tMs)) ||
+    tMs < 0 ||
+    tMs > 0xffffffffffffffffn
+  ) {
+    throw new V3Error("invalid t_ms", "invalid_config");
+  }
+  if (seqBig < 0n || seqBig > 0xffffffffffffffffn) {
     throw new V3Error("seq must be >= 0", "invalid_config");
   }
   parseVp9Header(vp9);
   const out = new Uint8Array(V3_FRAME_HEADER_BYTES + vp9.length);
   const view = new DataView(out.buffer);
   view.setBigUint64(0, seqBig, false);
+  view.setBigUint64(8, BigInt(tMs), false);
   out.set(vp9, V3_FRAME_HEADER_BYTES);
   return out;
 }
 
 export function decodeV3Frame(payload: Uint8Array): { seq: number; vp9: Uint8Array } {
   if (payload.length <= V3_FRAME_HEADER_BYTES) {
-    throw new V3Error("v3 binary frame shorter than 8-byte seq header", "invalid_vp9");
+    throw new V3Error("v3 binary frame shorter than 16-byte frame header", "invalid_vp9");
   }
   const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
   const seq = Number(view.getBigUint64(0, false));
@@ -490,6 +522,7 @@ export function decodeV3Frame(payload: Uint8Array): { seq: number; vp9: Uint8Arr
 }
 
 export interface BufferedVp9Frame {
+  tMs: number;
   seq: number;
   vp9: Uint8Array;
   isKeyframe: boolean;
@@ -521,14 +554,14 @@ export class Vp9ReplayBuffer {
     return this.frames.length;
   }
 
-  push(vp9: Uint8Array): number {
+  push(vp9: Uint8Array, tMs = 0): number {
     const info = parseVp9Header(vp9);
     if (this.nextSeq === 0 && !info.isKeyframe) {
       throw new V3Error("first frame (seq 0) must be a VP9 keyframe", "invalid_vp9");
     }
     const seq = this.nextSeq;
     this.nextSeq += 1;
-    this.frames.push({ seq, vp9, isKeyframe: info.isKeyframe });
+    this.frames.push({ seq, tMs, vp9: new Uint8Array(vp9), isKeyframe: info.isKeyframe });
     this.totalBytes += vp9.length;
     this.enforceBounds();
     return seq;
@@ -623,10 +656,23 @@ export class Vp9ReplayBuffer {
   }
 }
 
-function attachWsUrl(wsUrl: string, token: string, ack: number): string {
+function attachWsUrl(
+  wsUrl: string,
+  token: string,
+  ack: number,
+  imageBase = 0,
+  imageElapsedMs = 0,
+): string {
   const url = new URL(wsUrl);
   url.searchParams.set("token", token);
   url.searchParams.set("ack", String(ack));
+  if (imageBase > 0) {
+    url.searchParams.set("image_base", String(imageBase));
+    url.searchParams.set("image_elapsed_ms", String(imageElapsedMs));
+  } else {
+    url.searchParams.delete("image_base");
+    url.searchParams.delete("image_elapsed_ms");
+  }
   return url.toString();
 }
 
@@ -1208,6 +1254,13 @@ export class V3Stream {
     return this.replay.serverAck;
   }
 
+  private readonly drops = new Map<string, number>();
+
+  /** Cumulative image drops reported by ingress, grouped by reason. */
+  get droppedFrames(): Readonly<Record<string, number>> {
+    return Object.fromEntries(this.drops);
+  }
+
   get clientAck(): number {
     return this.replay.clientAck;
   }
@@ -1226,7 +1279,21 @@ export class V3Stream {
     }
   }
 
-  sendVp9(vp9: Uint8Array): number {
+  private readonly startedAt = performance.now();
+  private readonly timestamps = new Map<number, number>();
+  private lastMs = -1;
+
+  private elapsedMs(): number {
+    return Math.floor(performance.now() - this.startedAt);
+  }
+
+  private recordTime(seq: number, tMs: number): void {
+    this.lastMs = tMs;
+    this.timestamps.set(seq, tMs);
+    this.timestamps.delete(seq - DEFAULT_MAX_BUFFER_FRAMES);
+  }
+
+  sendVp9(vp9: Uint8Array, tMs = Math.max(this.lastMs + 1, this.elapsedMs())): number {
     this.assertSendable();
     if (
       this.ws.readyState === WebSocket.OPEN &&
@@ -1239,8 +1306,12 @@ export class V3Stream {
         true,
       );
     }
-    const seq = this.replay.push(vp9);
-    const wire = encodeV3Frame(seq, vp9);
+    if (!Number.isSafeInteger(tMs) || tMs <= this.lastMs) {
+      throw new V3Error("t_ms must be a strictly increasing integer", "invalid_config");
+    }
+    const seq = this.replay.push(vp9, tMs);
+    this.recordTime(seq, tMs);
+    const wire = encodeV3Frame(seq, vp9, tMs);
     // While reconnecting or awaiting the server's initial reconnect ack, buffer only;
     // the reconnect replay sends every buffered frame once in strict sequence order.
     if (!this.reconnecting && !this.awaitingReplayAck && this.ws.readyState === WebSocket.OPEN) {
@@ -1288,6 +1359,7 @@ export class V3Stream {
     }
     const seq = this.nextImageSeq;
     this.nextImageSeq += 1;
+    this.recordTime(seq, this.elapsedMs());
     if (
       !this.reconnecting &&
       !this.awaitingReplayAck &&
@@ -1383,7 +1455,7 @@ export class V3Stream {
           this.ws.send(JSON.stringify({ type: "end" }));
           await drainPromise;
         } catch {
-          // Ignore send errors on shutdown.
+          this.transitionFailed(new V3Error("failed to send end", "transport_error"));
         }
       }
       try {
@@ -1557,7 +1629,25 @@ export class V3Stream {
           // Forward progress made: clear persistent reconnect deadline (P3).
           this.reconnectDeadline = null;
         }
+      } else if (msg.type === "dropped") {
+        const { count, reason } = msg;
+        if (
+          typeof reason !== "string" ||
+          typeof count !== "number" ||
+          !Number.isSafeInteger(count) ||
+          count <= 0
+        ) {
+          throw new V3Error("invalid dropped notification", "fatal_protocol");
+        }
+        this.drops.set(reason, (this.drops.get(reason) ?? 0) + count);
       } else if (msg.type === "result") {
+        const input = msg.client_seq;
+        if (
+          input !== undefined &&
+          (typeof input !== "number" || !Number.isSafeInteger(input) || input < 0)
+        ) {
+          throw new V3Error("invalid client_seq", "fatal_protocol");
+        }
         if (typeof msg.seq !== "number" || !Number.isInteger(msg.seq) || msg.seq < 0) {
           throw new V3Error(
             "malformed server result: seq must be a non-negative integer",
@@ -1598,7 +1688,8 @@ export class V3Stream {
         const result: V3FrameResult = {
           type: "result",
           seq,
-          t: Math.round((seq / Math.max(this.meta.fps, 1e-9)) * 1e6) / 1e6,
+          ...(input === undefined ? {} : { client_seq: input }),
+          t: (this.timestamps.get(input ?? seq) ?? this.elapsedMs()) / 1000,
           answers,
           error: msg.error,
           latency_ms: msg.latency_ms,
@@ -1641,8 +1732,12 @@ export class V3Stream {
         return;
       }
       if (this._state === "closing") {
-        if (this.drainResolve !== null) {
-          this.drainResolve();
+        if (classifyCloseCode(event.code) === "clean_end") {
+          this.transitionClosed();
+        } else {
+          this.transitionFailed(
+            new V3Error(`WebSocket closed during drain (${event.code})`, "transport_error"),
+          );
         }
         return;
       }
@@ -1709,7 +1804,13 @@ export class V3Stream {
         if (remainingForAttempt <= 0) {
           break;
         }
-        const url = attachWsUrl(this.meta.wsUrl, this.meta.token, this.replay.clientAck);
+        const url = attachWsUrl(
+          this.meta.wsUrl,
+          this.meta.token,
+          this.replay.clientAck,
+          this.nextImageSeq - this.pendingImages.length,
+          this.elapsedMs(),
+        );
         const outcome = await this.attemptReconnect(
           url,
           Math.min(this.wsConnectTimeoutMs, remainingForAttempt),
@@ -1844,7 +1945,7 @@ export class V3Stream {
           }
           for (const frame of this.replay.framesFrom(ackSeq)) {
             if (ws.readyState === WebSocket.OPEN) {
-              ws.send(encodeV3Frame(frame.seq, frame.vp9));
+              ws.send(encodeV3Frame(frame.seq, frame.vp9, frame.tMs));
             }
           }
           // TS2: flush queued images in FIFO order after reattach.
@@ -2159,10 +2260,9 @@ export class V3Client {
     validateV3Config(config);
     const body = {
       model: config.model ?? DEFAULT_V3_MODEL,
-      fps: config.fps ?? 5,
       res: config.res ?? 640,
       questions: config.questions,
-      answers_per_s: config.answers_per_s ?? 0,
+      answers_per_s: config.answers_per_s,
       ...(config.metadata ? { metadata: config.metadata } : {}),
     };
     // N3: attach UUID4 Idempotency-Key and only retry HTTP 429/503 (never 500/502/504 or timeouts).

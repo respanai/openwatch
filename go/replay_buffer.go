@@ -12,6 +12,7 @@ const (
 
 // BufferedFrame holds one validated VP9 frame in the client replay buffer.
 type BufferedFrame struct {
+	TMS        uint64
 	Seq        uint64
 	IsKeyframe bool
 	VP9        []byte
@@ -69,6 +70,10 @@ func (b *ReplayBuffer) TotalBytes() int { return b.totalBytes }
 
 // Push validates and records a raw VP9 frame, enforcing that seq=0 is a keyframe.
 func (b *ReplayBuffer) Push(vp9 []byte) (uint64, error) {
+	return b.pushAt(vp9, 0)
+}
+
+func (b *ReplayBuffer) pushAt(vp9 []byte, tMS uint64) (uint64, error) {
 	info, err := ParseVP9Header(vp9)
 	if err != nil {
 		return 0, err
@@ -88,6 +93,7 @@ func (b *ReplayBuffer) Push(vp9 []byte) (uint64, error) {
 	copy(copied, vp9)
 	b.totalBytes += len(copied)
 	b.frames = append(b.frames, BufferedFrame{
+		TMS:        tMS,
 		Seq:        seq,
 		IsKeyframe: info.IsKeyframe,
 		VP9:        copied,

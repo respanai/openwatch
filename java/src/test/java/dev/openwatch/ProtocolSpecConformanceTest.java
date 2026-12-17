@@ -93,10 +93,11 @@ class ProtocolSpecConformanceTest {
             byte[] vp9 = TestSupport.fromHex(Json.asString(c.get("vp9_hex")));
             String expWire = Json.asString(c.get("wire_hex"));
 
-            byte[] encoded = Vp9.encodeV3Frame(seq, vp9);
+            byte[] encoded = Vp9.encodeV3Frame(seq, vp9, Json.asLong(c.get("t_ms")));
             assertEquals(expWire, TestSupport.toHex(encoded), desc + ": wire_hex");
 
             Vp9.V3Frame decoded = Vp9.decodeV3Frame(encoded);
+            assertEquals(Json.asLong(c.get("t_ms")).longValue(), decoded.tMs());
             assertEquals(seq, decoded.seq(), desc + ": decoded seq");
             assertArrayEquals(vp9, decoded.vp9(), desc + ": decoded vp9");
         }

@@ -182,19 +182,19 @@ async def test_mock_scenario_replay_duplicate_result_p4(mock_server_url: str) ->
             metadata={"scenario": "replay_duplicate_result", "hold_seconds": 5},
         ) as stream,
     ):
-        assert await stream.send_vp9(kf) == 0
+        assert await stream.send_vp9(kf, t_ms=0) == 0
         r0 = await stream.receive(wait_s=3.0)
         assert r0 is not None
         assert r0["seq"] == 0
 
         # Frame 1 drops WS; on reattach server intentionally re-sends result seq=0 then seq=1.
-        assert await stream.send_vp9(delta) == 1
+        assert await stream.send_vp9(delta, t_ms=200) == 1
         r1 = await stream.receive(wait_s=5.0)
         assert r1 is not None
         # P4: duplicate seq=0 MUST have been dropped!
         assert r1["seq"] == 1
 
-        assert await stream.send_vp9(delta) == 2
+        assert await stream.send_vp9(delta, t_ms=400) == 2
         r2 = await stream.receive(wait_s=3.0)
         assert r2 is not None
         assert r2["seq"] == 2

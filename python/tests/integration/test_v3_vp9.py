@@ -57,6 +57,8 @@ class MockV3ServerState:
     always_drop_with: int | None = None
     hold_seconds: float = 60.0
     image_mode: bool = False
+    close_code_on_end: int | None = None
+    image_bases: list[str | None] = field(default_factory=list)
 
     ws_connections: int = 0
     dropped_once: bool = False
@@ -67,6 +69,7 @@ class MockV3ServerState:
     last_seq_in: int = -1
     last_result_out: int = -1
     drop_event: asyncio.Event = field(default_factory=asyncio.Event)
+    reattach_event: asyncio.Event = field(default_factory=asyncio.Event)
     resume_reconnect_event: asyncio.Event | None = None
     streams: dict[str, dict[str, Any]] = field(default_factory=dict)
 
@@ -133,6 +136,7 @@ async def run_mock_v3_server(
             if state.always_drop_with is not None:
                 await ws.close(code=state.always_drop_with, message=b"simulated permanent drop")
                 return ws
+            state.reattach_event.set()
             if state.resume_reconnect_event is not None:
                 await state.resume_reconnect_event.wait()
             if state.reconnect_delay_s > 0:
@@ -146,7 +150,8 @@ async def run_mock_v3_server(
             await ws.send_json({"type": "ack", "seq": state.reconnect_ack_seq})
 
         questions = state.streams.get(sid, {}).get("questions", [])
-        image_seq = 0
+        state.image_bases.append(request.query.get("image_base"))
+        image_seq = int(request.query.get("image_base", "0"))
 
         async for msg in ws:
             if msg.type == WSMsgType.TEXT:
@@ -155,6 +160,9 @@ async def run_mock_v3_server(
                 if mtype == "ack":
                     state.received_client_acks.append(int(data.get("seq", 0)))
                 elif mtype == "end":
+                    if state.close_code_on_end is not None:
+                        await ws.close(code=state.close_code_on_end, message=b"failed to flush")
+                        break
                     await ws.send_json({"type": "ended", "reason": "client_end", "duration_s": 1.0})
                     await ws.close(code=1000, message=b"done")
                     break
@@ -563,12 +571,12 @@ async def test_v3_client_normal_vp9_stream_events_values_and_timeline() -> None:
                 await stream.send_vp9(delta)
             assert exc_info.value.code == "invalid_vp9"
 
-            assert await stream.send_vp9(kf) == 0
+            assert await stream.send_vp9(kf, t_ms=0) == 0
             r0 = await stream.receive(wait_s=2.0)
             assert r0 is not None
             assert r0["seq"] == 0
 
-            assert await stream.send_vp9(delta) == 1
+            assert await stream.send_vp9(delta, t_ms=200) == 1
             r1 = await stream.receive(wait_s=2.0)
             assert r1 is not None
             assert r1["seq"] == 1
@@ -577,7 +585,7 @@ async def test_v3_client_normal_vp9_stream_events_values_and_timeline() -> None:
                 for a in r1.get("answers", [])
             )
 
-            assert await stream.send_vp9(delta) == 2
+            assert await stream.send_vp9(delta, t_ms=400) == 2
             r2 = await stream.receive(wait_s=2.0)
             assert r2 is not None
             assert r2["seq"] == 2
@@ -638,6 +646,47 @@ async def test_v3_stream_send_image_bypasses_vp9_check() -> None:
             assert r1 is not None
             assert r1["seq"] == 1
             assert state.received_images == [fake_jpeg, fake_jpeg]
+
+
+@pytest.mark.asyncio
+async def test_image_reconnect_counts_attempts_independently_of_ack() -> None:
+    resume = asyncio.Event()
+    state = MockV3ServerState(image_mode=True, drop_once_after_seq=0, resume_reconnect_event=resume)
+    async with (
+        run_mock_v3_server(state) as base_url,
+        V3Client(api_key="test-key", base_url=base_url) as client,
+        await client.connect(
+            questions=[{"id": "door", "text": "open?", "type": "yes_no"}], fps=5
+        ) as stream,
+    ):
+        assert await stream.send_image(b"first") == 0
+        await asyncio.wait_for(state.reattach_event.wait(), timeout=3)
+        assert await stream.send_image(b"second") == 1
+        resume.set()
+        result = await stream.receive(wait_s=5)
+        assert result is not None
+        assert result["seq"] == 1
+        assert state.image_bases == [None, "1"]
+        assert state.received_images == [b"first", b"second"]
+
+
+@pytest.mark.asyncio
+async def test_abnormal_drain_preserves_queued_results_and_error() -> None:
+    state = MockV3ServerState(image_mode=True, close_code_on_end=1011)
+    async with (
+        run_mock_v3_server(state) as base_url,
+        V3Client(api_key="test-key", base_url=base_url) as client,
+        await client.connect(
+            questions=[{"id": "door", "text": "open?", "type": "yes_no"}], fps=5
+        ) as stream,
+    ):
+        await stream.send_image(b"first")
+        await stream.close()
+        result = await stream.receive()
+        assert result is not None
+        assert result["seq"] == 0
+        with pytest.raises(V3Error, match="drain"):
+            await stream.receive()
 
 
 @pytest.mark.asyncio
@@ -1046,3 +1095,27 @@ async def test_v3_bad_probs_protocol_error_before_ack_and_concurrent_waiters_p2_
             assert await asyncio.gather(ev1, ev2) == [None, None]
     finally:
         await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_v2_timestamps_reject_ties_and_reversals_without_consuming_seq() -> None:
+    state = MockV3ServerState()
+    async with (
+        run_mock_v3_server(state) as base_url,
+        V3Client(api_key="test-key", base_url=base_url) as client,
+        await client.connect(
+            questions=[{"id": "door", "text": "open?", "type": "yes_no"}]
+        ) as stream,
+    ):
+        frame = synthetic_vp9_keyframe(320, 240)
+        assert await stream.send_vp9(frame, t_ms=51) == 0
+        for invalid_ms in (51, 50):
+            with pytest.raises(V3Error, match="strictly increase"):
+                await stream.send_vp9(frame, t_ms=invalid_ms)
+        assert await stream.send_vp9(frame, t_ms=4023) == 1
+        assert await stream.send_vp9(frame, t_ms=1000000) == 2
+        assert await stream.send_vp9(frame) == 3
+        for expected in (0.051, 4.023, 1000.0, 1000.001):
+            result = await stream.receive(wait_s=2)
+            assert result is not None
+            assert result["t"] == expected

@@ -8,7 +8,7 @@
 #include <string>
 
 /**
- * Real-time GStreamer -> OpenWatch Span-03 v3 VP9 streaming example (pure C++17 SDK).
+ * Real-time GStreamer -> OpenWatch Span-03 protocol v2 VP9 streaming example (pure C++17 SDK).
  *
  * Pulls RTSP (H.264/H.265), V4L2/AVFoundation webcam, or videotestsrc, encodes
  * directly to raw VP9 with a 2-second keyframe cadence (`keyframe-max-dist=2*fps`),
@@ -68,7 +68,6 @@ int main(int argc, char** argv) {
     auto stream = client.connect(
         R"({
             "model": "span-03",
-            "fps": 5,
             "res": 640,
             "questions": [
                 {"id": "door", "text": "is the door open?", "type": "yes_no"}

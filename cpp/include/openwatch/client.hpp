@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -98,8 +99,8 @@ public:
 
     /// Push one raw VP9 frame (seq=0 must be a keyframe).
     /// Returns assigned sequence number. Never drops already-encoded VP9 frames.
-    std::optional<uint64_t> send_vp9(const uint8_t* data, size_t len);
-    std::optional<uint64_t> send_vp9(const std::vector<uint8_t>& vp9_bytes);
+    std::optional<uint64_t> send_vp9(const uint8_t* data, size_t len, std::optional<uint64_t> t_ms = std::nullopt);
+    std::optional<uint64_t> send_vp9(const std::vector<uint8_t>& vp9_bytes, std::optional<uint64_t> t_ms = std::nullopt);
 
     /// Push one raw JPEG/PNG/WebP image frame to an ingress edge transcoder (e.g. `span-ingress`).
     /// Skips local VP9 header validation and forwards raw image bytes.
@@ -130,6 +131,8 @@ public:
 
     /// Latest client ack (results below this seq have been received).
     uint64_t client_ack() const;
+    /// Cumulative ingress image drops by reason.
+    std::map<std::string, uint64_t> dropped_frames() const;
 
     /// Current connection lifecycle state (connecting/open/reconnecting/closing/closed/failed).
     StreamState state() const;

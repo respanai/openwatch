@@ -85,10 +85,9 @@ fn scenario_config(
     }
     StreamConfig {
         model: "span-03".to_string(),
-        fps: 5,
         res: 640,
         questions,
-        answers_per_s: 0,
+        answers_per_s: Default::default(),
         metadata,
     }
 }

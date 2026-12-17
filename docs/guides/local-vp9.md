@@ -83,7 +83,7 @@ python python/examples/vp9_camera.py
 ```
 
 If you already have your own capture loop, use one encoder for the lifetime of one
-`V3Client.connect(..., fps=5, max_fps=5)` stream. The [camera example](../../python/examples/vp9_camera.py)
+`V3Client.connect(..., max_fps=5)` stream. The [camera example](../../python/examples/vp9_camera.py)
 also shows how to read results concurrently.
 
 ```python
