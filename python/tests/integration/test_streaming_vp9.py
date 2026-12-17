@@ -1,4 +1,4 @@
-"""Integration tests for the pure Python Span-03 v3 client.
+"""Integration tests for the pure Python Span-03 v2 client.
 
 Covers VP9 header parsing & framing, GStreamer GDP framing, FFmpeg VP9 encoding,
 the pure Python 8-filter :class:`FilterEngine`, and live async HTTP + WebSocket
@@ -28,14 +28,14 @@ from PIL import Image
 
 from openwatch import Vp9FrameEncoder
 from openwatch.events import CountChanged, EventFired, StateEnded, StateStarted
-from openwatch.v3 import (
+from openwatch.streaming import (
     FilterEngine,
     GStreamerVp9Source,
-    V3Client,
-    V3Error,
+    OpenWatch,
+    OpenWatchError,
     build_gstreamer_vp9_args,
-    decode_v3_frame,
-    encode_v3_frame,
+    decode_frame,
+    encode_frame,
     encode_video_to_vp9_frames,
     is_vp9_keyframe,
     parse_gdp_frames,
@@ -46,8 +46,8 @@ from openwatch.v3 import (
 
 
 @dataclass
-class MockV3ServerState:
-    """Configurable in-process mock Span-03 v3 controller."""
+class MockServerState:
+    """Configurable in-process mock Span-03 v2 controller."""
 
     drop_once_after_seq: int = -1
     reconnect_ack_seq: int = 0
@@ -75,10 +75,10 @@ class MockV3ServerState:
 
 
 @asynccontextmanager
-async def run_mock_v3_server(
-    state: MockV3ServerState,
+async def run_mock_v2_server(
+    state: MockServerState,
 ) -> AsyncGenerator[str, None]:
-    """Start an in-process ``aiohttp.web`` HTTP + WebSocket v3 server on ``127.0.0.1:0``."""
+    """Start an in-process ``aiohttp.web`` HTTP + WebSocket v2 server on ``127.0.0.1:0``."""
     base_url_holder: list[str] = []
 
     async def create_stream(request: web.Request) -> web.Response:
@@ -173,7 +173,7 @@ async def run_mock_v3_server(
                     seq = image_seq
                     image_seq += 1
                 else:
-                    seq, _vp9 = decode_v3_frame(raw)
+                    seq, _vp9 = decode_frame(raw)
                 conn_seqs.append(seq)
                 state.last_seq_in = max(state.last_seq_in, seq)
 
@@ -287,7 +287,7 @@ def test_gstreamer_gdp_parser_and_rtsp_pipeline() -> None:
     assert src.keyint == 10
 
 
-def test_vp9_header_and_v3_framing() -> None:
+def test_vp9_header_and_v2_framing() -> None:
     kf = synthetic_vp9_keyframe(1280, 720)
     info = parse_vp9_header(kf)
     assert info.is_keyframe is True
@@ -300,8 +300,8 @@ def test_vp9_header_and_v3_framing() -> None:
     assert d_info.is_keyframe is False
     assert is_vp9_keyframe(delta) is False
 
-    wire = encode_v3_frame(42, kf)
-    seq, payload = decode_v3_frame(wire)
+    wire = encode_frame(42, kf)
+    seq, payload = decode_frame(wire)
     assert seq == 42
     assert payload == kf
 
@@ -325,7 +325,7 @@ def test_ffmpeg_libvpx_vp9_encoder_parsed_in_pure_python() -> None:
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
 async def test_vp9_encoder_sends_one_packet_per_image_and_preserves_colors() -> None:
-    state = MockV3ServerState()
+    state = MockServerState()
     # Cropped BGR (non-contiguous), RGB, BGRA and Pillow all represent red.
     bgr = np.zeros((64, 100, 3), dtype=np.uint8)
     bgr[:, :, 2] = 255
@@ -340,8 +340,8 @@ async def test_vp9_encoder_sends_one_packet_per_image_and_preserves_colors() -> 
     ]
     frames: list[bytes] = []
     async with (
-        run_mock_v3_server(state) as base_url,
-        V3Client(api_key="test-key", base_url=base_url) as client,
+        run_mock_v2_server(state) as base_url,
+        OpenWatch(api_key="test-key", base_url=base_url) as client,
         await client.connect(
             questions=[{"id": "door", "text": "Is the door open?", "type": "yes_no"}]
         ) as stream,
@@ -365,7 +365,7 @@ async def test_vp9_encoder_sends_one_packet_per_image_and_preserves_colors() -> 
                     await encoder.encode(bgr)
     assert state.received_seqs_by_conn == [[0, 1, 2, 3]]
     await encoder.aclose()
-    with pytest.raises(V3Error, match="closed"):
+    with pytest.raises(OpenWatchError, match="closed"):
         await encoder.encode(crop)
 
     # Rewrap for an independent decode. A swapped RGB/BGR channel still has a
@@ -407,7 +407,7 @@ async def test_vp9_encoder_validates_input_before_launch() -> None:
         for image in (np.zeros((24, 24, 3)), np.zeros((24, 24), dtype=np.uint8), b"jpeg"):
             with pytest.raises(ValueError, match="uint8"):
                 await encoder.encode(image)
-        with pytest.raises(V3Error, match="Install FFmpeg") as exc:
+        with pytest.raises(OpenWatchError, match="Install FFmpeg") as exc:
             await encoder.encode(Image.new("RGB", (32, 32)))
         assert exc.value.code == "encode_failed"
 
@@ -432,9 +432,9 @@ async def test_vp9_encoder_rejects_bad_output(
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_ffmpeg)
     async with Vp9FrameEncoder() as encoder:
-        with pytest.raises(V3Error, match=message):
+        with pytest.raises(OpenWatchError, match=message):
             await encoder.encode(Image.new("RGB", (32, 32)))
-        with pytest.raises(V3Error, match="closed"):
+        with pytest.raises(OpenWatchError, match="closed"):
             await encoder.encode(Image.new("RGB", (32, 32)))
 
 
@@ -459,7 +459,7 @@ async def test_vp9_encoder_reaps_stalled_process(
             with pytest.raises(asyncio.CancelledError):
                 await task
         else:
-            with pytest.raises(V3Error, match="timed out"):
+            with pytest.raises(OpenWatchError, match="timed out"):
                 await task
         assert proc.returncode is not None
 
@@ -538,9 +538,9 @@ def test_pure_python_filter_engine_all_signals() -> None:
 
 
 @pytest.mark.asyncio
-async def test_v3_client_normal_vp9_stream_events_values_and_timeline() -> None:
-    state = MockV3ServerState()
-    async with run_mock_v3_server(state) as base_url:
+async def test_v2_client_normal_vp9_stream_events_values_and_timeline() -> None:
+    state = MockServerState()
+    async with run_mock_v2_server(state) as base_url:
         kf = synthetic_vp9_keyframe(640, 360)
         delta = synthetic_vp9_delta()
 
@@ -561,13 +561,13 @@ async def test_v3_client_normal_vp9_stream_events_values_and_timeline() -> None:
         filters = {"door": {"debounce": 0.2}, "spill": {"throttle": 1.0}}
 
         async with (
-            V3Client(api_key="test-key", base_url=base_url) as client,
+            OpenWatch(api_key="test-key", base_url=base_url) as client,
             await client.connect(config, filters=filters, ack_interval_s=0.1) as stream,
         ):
             assert stream.stream_id.startswith("str_mock_")
 
             # Frame 0 must be a keyframe.
-            with pytest.raises(V3Error) as exc_info:
+            with pytest.raises(OpenWatchError) as exc_info:
                 await stream.send_vp9(delta)
             assert exc_info.value.code == "invalid_vp9"
 
@@ -626,12 +626,12 @@ async def test_v3_client_normal_vp9_stream_events_values_and_timeline() -> None:
 
 
 @pytest.mark.asyncio
-async def test_v3_stream_send_image_bypasses_vp9_check() -> None:
-    state = MockV3ServerState(image_mode=True)
-    async with run_mock_v3_server(state) as base_url:
+async def test_v2_stream_send_image_bypasses_vp9_check() -> None:
+    state = MockServerState(image_mode=True)
+    async with run_mock_v2_server(state) as base_url:
         fake_jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\xff\xd9"
         async with (
-            V3Client(api_key="test-key", base_url=base_url) as client,
+            OpenWatch(api_key="test-key", base_url=base_url) as client,
             await client.connect(
                 questions=[{"id": "door", "text": "is the door open?", "type": "yes_no"}],
                 fps=5,
@@ -651,10 +651,10 @@ async def test_v3_stream_send_image_bypasses_vp9_check() -> None:
 @pytest.mark.asyncio
 async def test_image_reconnect_counts_attempts_independently_of_ack() -> None:
     resume = asyncio.Event()
-    state = MockV3ServerState(image_mode=True, drop_once_after_seq=0, resume_reconnect_event=resume)
+    state = MockServerState(image_mode=True, drop_once_after_seq=0, resume_reconnect_event=resume)
     async with (
-        run_mock_v3_server(state) as base_url,
-        V3Client(api_key="test-key", base_url=base_url) as client,
+        run_mock_v2_server(state) as base_url,
+        OpenWatch(api_key="test-key", base_url=base_url) as client,
         await client.connect(
             questions=[{"id": "door", "text": "open?", "type": "yes_no"}], fps=5
         ) as stream,
@@ -672,10 +672,10 @@ async def test_image_reconnect_counts_attempts_independently_of_ack() -> None:
 
 @pytest.mark.asyncio
 async def test_abnormal_drain_preserves_queued_results_and_error() -> None:
-    state = MockV3ServerState(image_mode=True, close_code_on_end=1011)
+    state = MockServerState(image_mode=True, close_code_on_end=1011)
     async with (
-        run_mock_v3_server(state) as base_url,
-        V3Client(api_key="test-key", base_url=base_url) as client,
+        run_mock_v2_server(state) as base_url,
+        OpenWatch(api_key="test-key", base_url=base_url) as client,
         await client.connect(
             questions=[{"id": "door", "text": "open?", "type": "yes_no"}], fps=5
         ) as stream,
@@ -685,25 +685,25 @@ async def test_abnormal_drain_preserves_queued_results_and_error() -> None:
         result = await stream.receive()
         assert result is not None
         assert result["seq"] == 0
-        with pytest.raises(V3Error, match="drain"):
+        with pytest.raises(OpenWatchError, match="drain"):
             await stream.receive()
 
 
 @pytest.mark.asyncio
-async def test_v3_reconnect_h4_no_duplicate_frames_queued_during_reconnect() -> None:
+async def test_v2_reconnect_h4_no_duplicate_frames_queued_during_reconnect() -> None:
     """H4: frames sent while reconnecting are replayed once and never duplicated from cmd queue."""
     resume_gate = asyncio.Event()
-    state = MockV3ServerState(
+    state = MockServerState(
         drop_once_after_seq=1,
         reconnect_ack_seq=0,
         resume_reconnect_event=resume_gate,
     )
-    async with run_mock_v3_server(state) as base_url:
+    async with run_mock_v2_server(state) as base_url:
         kf = synthetic_vp9_keyframe(640, 360)
         delta = synthetic_vp9_delta()
 
         async with (
-            V3Client(api_key="test-key", base_url=base_url) as client,
+            OpenWatch(api_key="test-key", base_url=base_url) as client,
             await client.connect(
                 questions=[{"id": "door", "text": "is the door open?", "type": "yes_no"}],
                 filters={"door": {"debounce": 0.2}},
@@ -746,24 +746,24 @@ async def test_v3_reconnect_h4_no_duplicate_frames_queued_during_reconnect() -> 
 
 
 @pytest.mark.asyncio
-async def test_v3_close_code_4001_fail_fast_h5() -> None:
+async def test_v2_close_code_4001_fail_fast_h5() -> None:
     """H5: non-retryable close code (4001) fails immediately instead of waiting hold_seconds."""
-    state = MockV3ServerState(
+    state = MockServerState(
         drop_once_after_seq=0,
         close_code_on_reconnect=4001,
         hold_seconds=60.0,
     )
-    async with run_mock_v3_server(state) as base_url:
+    async with run_mock_v2_server(state) as base_url:
         kf = synthetic_vp9_keyframe(320, 240)
         start = time.monotonic()
         async with (
-            V3Client(api_key="bad-key", base_url=base_url) as client,
+            OpenWatch(api_key="bad-key", base_url=base_url) as client,
             await client.connect(
                 questions=[{"id": "door", "text": "is the door open?", "type": "yes_no"}],
             ) as stream,
         ):
             assert await stream.send_vp9(kf) == 0
-            with pytest.raises(V3Error) as exc_info:
+            with pytest.raises(OpenWatchError) as exc_info:
                 await stream.receive(wait_s=5.0)
             assert exc_info.value.code == "unauthorized"
         elapsed = time.monotonic() - start
@@ -772,23 +772,23 @@ async def test_v3_close_code_4001_fail_fast_h5() -> None:
 
 
 @pytest.mark.asyncio
-async def test_v3_active_close_code_4004_fail_fast_h5() -> None:
+async def test_v2_active_close_code_4004_fail_fast_h5() -> None:
     """H5: non-retryable close code (4004) on active WS fails immediately without reconnecting."""
-    state = MockV3ServerState(
+    state = MockServerState(
         close_code_on_seq={0: 4004},
         hold_seconds=60.0,
     )
-    async with run_mock_v3_server(state) as base_url:
+    async with run_mock_v2_server(state) as base_url:
         kf = synthetic_vp9_keyframe(320, 240)
         start = time.monotonic()
         async with (
-            V3Client(api_key="test-key", base_url=base_url) as client,
+            OpenWatch(api_key="test-key", base_url=base_url) as client,
             await client.connect(
                 questions=[{"id": "door", "text": "is the door open?", "type": "yes_no"}],
             ) as stream,
         ):
             assert await stream.send_vp9(kf) == 0
-            with pytest.raises(V3Error) as exc_info:
+            with pytest.raises(OpenWatchError) as exc_info:
                 await stream.receive(wait_s=5.0)
             assert exc_info.value.code == "not_found"
         elapsed = time.monotonic() - start
@@ -797,18 +797,18 @@ async def test_v3_active_close_code_4004_fail_fast_h5() -> None:
 
 
 @pytest.mark.asyncio
-async def test_v3_hold_seconds_deadline_persists_h5() -> None:
+async def test_v2_hold_seconds_deadline_persists_h5() -> None:
     """H5: repeated retryable 1011 drops expire cleanly once hold_seconds elapses."""
-    state = MockV3ServerState(always_drop_with=1011, hold_seconds=0.35)
-    async with run_mock_v3_server(state) as base_url:
+    state = MockServerState(always_drop_with=1011, hold_seconds=0.35)
+    async with run_mock_v2_server(state) as base_url:
         start = time.monotonic()
         async with (
-            V3Client(api_key="test-key", base_url=base_url) as client,
+            OpenWatch(api_key="test-key", base_url=base_url) as client,
             await client.connect(
                 questions=[{"id": "door", "text": "is the door open?", "type": "yes_no"}],
             ) as stream,
         ):
-            with pytest.raises(V3Error) as exc_info:
+            with pytest.raises(OpenWatchError) as exc_info:
                 await stream.receive(wait_s=5.0)
             assert exc_info.value.code == "transport"
         elapsed = time.monotonic() - start
@@ -817,7 +817,7 @@ async def test_v3_hold_seconds_deadline_persists_h5() -> None:
 
 
 @pytest.mark.asyncio
-async def test_v3_post_create_idempotency_and_safe_retries_n3_n12() -> None:
+async def test_v2_post_create_idempotency_and_safe_retries_n3_n12() -> None:
     """N3 & N12: POST /v1/streams sends Idempotency-Key, retries 429/503 only; DELETE no retry."""
     import uuid
 
@@ -861,7 +861,7 @@ async def test_v3_post_create_idempotency_and_safe_retries_n3_n12() -> None:
 
     try:
         q = [{"id": "door", "text": "is the door open?", "type": "yes_no"}]
-        async with V3Client(api_key="test-key", base_url=base_url, max_http_retries=3) as client:
+        async with OpenWatch(api_key="test-key", base_url=base_url, max_http_retries=3) as client:
             created = await client.create_stream(questions=q)
             assert created["id"].startswith("str_n3_")
             assert len(post_calls) == 3
@@ -876,14 +876,14 @@ async def test_v3_post_create_idempotency_and_safe_retries_n3_n12() -> None:
             for status in (500, 502, 504):
                 post_calls.clear()
                 post_statuses = [status, 201]
-                with pytest.raises(V3Error) as exc_info:
+                with pytest.raises(OpenWatchError) as exc_info:
                     await client.create_stream(questions=q)
                 assert exc_info.value.status == status
                 assert len(post_calls) == 1
 
             # N12: delete_stream_best_effort makes a single attempt (no retry loop on 500).
             delete_calls = 0
-            with pytest.raises(V3Error):
+            with pytest.raises(OpenWatchError):
                 await client.delete_stream_best_effort("str_n3_2")
             assert delete_calls == 1
     finally:
@@ -891,7 +891,7 @@ async def test_v3_post_create_idempotency_and_safe_retries_n3_n12() -> None:
 
 
 @pytest.mark.asyncio
-async def test_v3_idle_stream_stale_reconnect_deadline_n4_and_unknown_type_n7() -> None:
+async def test_v2_idle_stream_stale_reconnect_deadline_n4_and_unknown_type_n7() -> None:
     """N4 + N7: idle stream resets stale reconnect_deadline and ignores unknown server types."""
     ws_connections = 0
     drop_first_done = asyncio.Event()
@@ -940,7 +940,7 @@ async def test_v3_idle_stream_stale_reconnect_deadline_n4_and_unknown_type_n7() 
         # Third connection: answer frames normally.
         async for msg in ws:
             if msg.type == WSMsgType.BINARY:
-                seq, _ = decode_v3_frame(bytes(msg.data))
+                seq, _ = decode_frame(bytes(msg.data))
                 await ws.send_json(
                     {
                         "type": "result",
@@ -973,7 +973,7 @@ async def test_v3_idle_stream_stale_reconnect_deadline_n4_and_unknown_type_n7() 
 
     try:
         async with (
-            V3Client(api_key="test-key", base_url=base_url) as client,
+            OpenWatch(api_key="test-key", base_url=base_url) as client,
             await client.connect(
                 questions=[{"id": "door", "text": "is the door open?", "type": "yes_no"}],
             ) as stream,
@@ -996,7 +996,7 @@ async def test_v3_idle_stream_stale_reconnect_deadline_n4_and_unknown_type_n7() 
 
 
 @pytest.mark.asyncio
-async def test_v3_bad_probs_protocol_error_before_ack_and_concurrent_waiters_p2_n18() -> None:
+async def test_v2_bad_probs_protocol_error_before_ack_and_concurrent_waiters_p2_n18() -> None:
     """P2 & N18: bad probs fails with protocol_error before ack; concurrent waiters all wake."""
     base_url_holder: list[str] = []
     send_bad_probs = True
@@ -1022,7 +1022,7 @@ async def test_v3_bad_probs_protocol_error_before_ack_and_concurrent_waiters_p2_
         await ws.send_json({"type": "ack", "seq": 0})
         async for msg in ws:
             if msg.type == WSMsgType.BINARY:
-                seq, _ = decode_v3_frame(bytes(msg.data))
+                seq, _ = decode_frame(bytes(msg.data))
                 if send_bad_probs:
                     await ws.send_json(
                         {
@@ -1060,7 +1060,7 @@ async def test_v3_bad_probs_protocol_error_before_ack_and_concurrent_waiters_p2_
     base_url_holder.append(base_url)
 
     try:
-        async with V3Client(api_key="test-key", base_url=base_url) as client:
+        async with OpenWatch(api_key="test-key", base_url=base_url) as client:
             # Part 1: bad probs -> protocol_error, client_ack stays 0, all waiters wake.
             async with await client.connect(
                 questions=[{"id": "door", "text": "is the door open?", "type": "yes_no"}],
@@ -1074,7 +1074,7 @@ async def test_v3_bad_probs_protocol_error_before_ack_and_concurrent_waiters_p2_
                 res_list = await asyncio.gather(w1, w2, return_exceptions=True)
                 ev_list = await asyncio.gather(e1, e2)
                 for r in res_list:
-                    assert isinstance(r, V3Error)
+                    assert isinstance(r, OpenWatchError)
                     assert r.code == "protocol_error"
                 assert ev_list == [None, None]
                 assert stream.client_ack == 0
@@ -1099,10 +1099,10 @@ async def test_v3_bad_probs_protocol_error_before_ack_and_concurrent_waiters_p2_
 
 @pytest.mark.asyncio
 async def test_v2_timestamps_reject_ties_and_reversals_without_consuming_seq() -> None:
-    state = MockV3ServerState()
+    state = MockServerState()
     async with (
-        run_mock_v3_server(state) as base_url,
-        V3Client(api_key="test-key", base_url=base_url) as client,
+        run_mock_v2_server(state) as base_url,
+        OpenWatch(api_key="test-key", base_url=base_url) as client,
         await client.connect(
             questions=[{"id": "door", "text": "open?", "type": "yes_no"}]
         ) as stream,
@@ -1110,7 +1110,7 @@ async def test_v2_timestamps_reject_ties_and_reversals_without_consuming_seq() -
         frame = synthetic_vp9_keyframe(320, 240)
         assert await stream.send_vp9(frame, t_ms=51) == 0
         for invalid_ms in (51, 50):
-            with pytest.raises(V3Error, match="strictly increase"):
+            with pytest.raises(OpenWatchError, match="strictly increase"):
                 await stream.send_vp9(frame, t_ms=invalid_ms)
         assert await stream.send_vp9(frame, t_ms=4023) == 1
         assert await stream.send_vp9(frame, t_ms=1000000) == 2

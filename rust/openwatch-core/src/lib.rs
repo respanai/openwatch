@@ -11,8 +11,6 @@
 pub mod client;
 pub mod engine;
 pub mod error;
-#[cfg(any(test, feature = "test-utils"))]
-pub mod mock;
 pub mod protocol;
 pub mod replay_buffer;
 pub mod vp9;
@@ -30,7 +28,7 @@ pub use protocol::{
 };
 pub use replay_buffer::{BufferedFrame, ReplayBuffer};
 pub use vp9::{
-    decode_v3_frame, encode_v3_frame, encode_v3_frame_at, is_vp9_keyframe, parse_vp9_header,
+    decode_v2_frame, encode_v2_frame, encode_v2_frame_at, is_vp9_keyframe, parse_vp9_header,
     synthetic_vp9_delta, synthetic_vp9_keyframe, Vp9FrameInfo, FRAME_HEADER_BYTES,
 };
 pub use vp9_source::{Vp9Backend, Vp9Source, Vp9SourceOptions};

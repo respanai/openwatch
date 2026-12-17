@@ -1,18 +1,9 @@
 # OpenWatch
 
-**The real-time video streaming runtime for AI.**
+OpenWatch streams video to Span-03 and turns model answers into filtered events, current values and a timeline.
+Keep your capture loop and send raw VP9 frames or encoded images. The SDK handles WebSocket connections, acknowledgements and keyframe replay for VP9.
 
-Raw frame-by-frame vision outputs flicker, drop, and carry no application state. **OpenWatch** is
-the non-invasive perception runtime you plug straight into your existing video pipeline — turning
-continuous video frames into typed events, debounced state transitions, queryable timelines, and
-deterministic offline replays **without hijacking your main loop**.
-
-Keep full control of your capture loop (OpenCV `cv2`, Pillow, LiveKit/WebRTC, ROS, FFmpeg, or
-browser `<video>`/`<canvas>`), push frames into `client.live.connect()`, and let OpenWatch handle
-full-duplex WebSocket streaming, reconnects, backpressure, temporal filtering, follow-up `ask()`
-queries, and agent memory. Powered out of the box by **Span-03** (Respan's real-time video
-understanding model), with identical Python and TypeScript runtimes pinned by a shared conformance
-spec in [`spec/`](spec).
+Start with the [quickstart and migration guide](docs/quickstart.md). Python and TypeScript now use `OpenWatch.connect`.
 
 > **Alpha release** · [Download v0.1.0-alpha.7 for all six SDKs](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.7).
 > Version `0.1.0-alpha.7` requires a gateway that supports Span-03 protocol v2. Use `0.1.0-alpha.6` with older gateways.
@@ -26,7 +17,7 @@ spec in [`spec/`](spec).
 | **Java 17+** | Pure JDK 17+ (`java.net.http.HttpClient` + `WebSocket`, zero dependencies, zero JNI) | [Java SDK](docs/sdks/java.md) |
 | **C++17** | Pure native C++17 (CMake + `IXWebSocket` + `nlohmann/json` + OpenSSL) | [C++ SDK](docs/sdks/cpp.md) |
 | **Rust** | Pure native Rust (`tokio` + `tokio-tungstenite` + `reqwest`) | [Rust SDK](docs/sdks/rust.md) |
-| **Shared Spec** | 50 signal cases + Span-03 v3 protocol vectors + shared scenario mock server | [Spec](docs/reference/spec.md) |
+| **Shared Spec** | 50 signal cases + Span-03 v2 protocol vectors + shared scenario mock server | [Spec](docs/reference/spec.md) |
 
 To capture an RTSP camera or video file, see [Capture with Vp9Source](docs/guides/vp9-source.md). All six server SDKs support the optional native GStreamer worker
 with FFmpeg fallback. For browser frames, OpenCV and CLI examples, see

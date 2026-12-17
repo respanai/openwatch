@@ -205,14 +205,14 @@ func IsVP9Keyframe(data []byte) (bool, error) {
 	return info.IsKeyframe, nil
 }
 
-// EncodeV3Frame encodes a Span-03 protocol v2 binary WebSocket frame:
+// EncodeV2Frame encodes a Span-03 protocol v2 binary WebSocket frame:
 // 16-byte big-endian header followed by validated VP9 bytes.
-func EncodeV3Frame(seq uint64, vp9 []byte) ([]byte, error) {
-	return EncodeV3FrameAt(seq, vp9, 0)
+func EncodeV2Frame(seq uint64, vp9 []byte) ([]byte, error) {
+	return EncodeV2FrameAt(seq, vp9, 0)
 }
 
-// EncodeV3FrameAt writes the original elapsed milliseconds, including on replay.
-func EncodeV3FrameAt(seq uint64, vp9 []byte, tMS uint64) ([]byte, error) {
+// EncodeV2FrameAt writes the original elapsed milliseconds, including on replay.
+func EncodeV2FrameAt(seq uint64, vp9 []byte, tMS uint64) ([]byte, error) {
 	if _, err := ParseVP9Header(vp9); err != nil {
 		return nil, err
 	}
@@ -223,8 +223,8 @@ func EncodeV3FrameAt(seq uint64, vp9 []byte, tMS uint64) ([]byte, error) {
 	return out, nil
 }
 
-// DecodeV3Frame decodes a Span-03 protocol v2 binary WebSocket frame into (seq, vp9).
-func DecodeV3Frame(payload []byte) (uint64, []byte, error) {
+// DecodeV2Frame decodes a Span-03 protocol v2 binary WebSocket frame into (seq, vp9).
+func DecodeV2Frame(payload []byte) (uint64, []byte, error) {
 	if len(payload) <= FrameHeaderBytes {
 		return 0, nil, fmt.Errorf("%w: binary frame too short (%d bytes; expected > %d)", ErrInvalidVP9, len(payload), FrameHeaderBytes)
 	}

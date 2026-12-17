@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Runs all 50 shared signal conformance cases in {@code spec/signals/*.json} through the v3
+ * Runs all 50 shared signal conformance cases in {@code spec/signals/*.json} through the v2
  * {@link FilterEngine} (S3), exercising question-to-watch mapping, filter-option parsing,
  * answer decoding, and signal-kind validation in SDK code with zero test-harness shortcuts.
  */
@@ -40,7 +40,7 @@ class SignalSpecConformanceTest {
         assertFalse(files.isEmpty(), "no spec/signals/*.json files found");
 
         int total = 0;
-        int v3DecodedCount = 0;
+        int v2DecodedCount = 0;
         for (Path path : files) {
             String stem = path.getFileName().toString();
             Map<String, Object> root = Json.parseObject(Files.readString(path, StandardCharsets.UTF_8));
@@ -56,8 +56,8 @@ class SignalSpecConformanceTest {
                     continue;
                 }
                 CaseOutcome outcome = runSignalCaseThroughFilterEngine(c);
-                if (outcome.usedV3JsonDecode) {
-                    v3DecodedCount++;
+                if (outcome.usedV2JsonDecode) {
+                    v2DecodedCount++;
                 }
                 Map<String, Object> expected = Json.asMap(c.get("expected"));
                 assertTrue(
@@ -77,7 +77,7 @@ class SignalSpecConformanceTest {
             }
         }
         assertEquals(50, total, "expected exactly 50 signal spec cases");
-        assertTrue(v3DecodedCount >= 25, "expected majority of signal cases to exercise v3 FrameResult JSON decoding, got " + v3DecodedCount);
+        assertTrue(v2DecodedCount >= 25, "expected majority of signal cases to exercise v2 FrameResult JSON decoding, got " + v2DecodedCount);
     }
 
     @Test
@@ -96,7 +96,7 @@ class SignalSpecConformanceTest {
         assertTrue(engine.eventsJson().startsWith("["));
     }
 
-    private record CaseOutcome(Map<String, Object> result, boolean usedV3JsonDecode) {}
+    private record CaseOutcome(Map<String, Object> result, boolean usedV2JsonDecode) {}
 
     private static CaseOutcome runSignalCaseThroughFilterEngine(Map<String, Object> c) {
         String signalKind = Json.asString(c.get("signal"));
@@ -116,7 +116,7 @@ class SignalSpecConformanceTest {
         boolean gate = Boolean.TRUE.equals(Json.asBoolean(c.get("gate")));
 
         List<FilterEngine.StreamEvent> emitted = new ArrayList<>();
-        boolean usedV3Json = false;
+        boolean usedV2Json = false;
         long seq = 0;
         for (Object rawObj : observations) {
             Map<String, Object> merged = new LinkedHashMap<>(defaults);
@@ -127,10 +127,10 @@ class SignalSpecConformanceTest {
             String source = Json.asString(merged.get("source"));
             if (source == null) source = "span-03-v14";
 
-            String v3Json = tryBuildV3FrameResultJson(seq++, question, signalKind, merged, gate);
-            if (v3Json != null) {
-                usedV3Json = true;
-                Protocol.FrameResult decoded = Protocol.FrameResult.fromJson(v3Json);
+            String v2Json = tryBuildV2FrameResultJson(seq++, question, signalKind, merged, gate);
+            if (v2Json != null) {
+                usedV2Json = true;
+                Protocol.FrameResult decoded = Protocol.FrameResult.fromJson(v2Json);
                 emitted.addAll(engine.processFrame(decoded, source));
             } else {
                 FilterEngine.SpecObservation obs = parseSpecObs(merged, source);
@@ -138,7 +138,7 @@ class SignalSpecConformanceTest {
                 emitted.addAll(engine.processSpecObservation(question.id(), obs, applyThrottle));
             }
         }
-        if ("event".equals(signalKind) && gate && !usedV3Json) {
+        if ("event".equals(signalKind) && gate && !usedV2Json) {
             emitted.removeIf(ev -> ev.type() == FilterEngine.EventType.EVENT_FIRED
                     && !engine.admitEvent(question.id(), ev.t()));
         }
@@ -154,7 +154,7 @@ class SignalSpecConformanceTest {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("events", evMaps);
         out.put("final", engine.finalState(question.id()));
-        return new CaseOutcome(out, usedV3Json);
+        return new CaseOutcome(out, usedV2Json);
     }
 
     private static Protocol.Question questionFromWatch(Map<String, Object> watch) {
@@ -184,11 +184,11 @@ class SignalSpecConformanceTest {
     }
 
     /**
-     * Build a canonical Span-03 v3 FrameResult JSON string when the spec observation maps cleanly
-     * to v3 wire format; return {@code null} when the observation uses v2-only fields
+     * Build a canonical Span-03 v2 FrameResult JSON string when the spec observation maps cleanly
+     * to v2 wire format; return {@code null} when the observation uses v2-only fields
      * ({@code probs}, {@code onset}, {@code where} on moment, non-numeric count values, etc.).
      */
-    private static String tryBuildV3FrameResultJson(
+    private static String tryBuildV2FrameResultJson(
             long seq,
             Protocol.Question question,
             String signalKind,

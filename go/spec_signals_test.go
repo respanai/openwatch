@@ -133,7 +133,7 @@ func parseSpecObs(defaults, raw map[string]any) openwatch.SpecObservation {
 	return obs
 }
 
-// runSignalCase executes every spec/signals/*.json case through the v3 FilterEngine
+// runSignalCase executes every spec/signals/*.json case through the v2 FilterEngine
 // (QuestionFromWatch -> NewFilterEngineForSignal -> ProcessObservation -> AdmitEvent -> Finish -> FinalState),
 // with zero test-harness-only shortcuts (S3).
 func runSignalCase(tc signalSpecCase) (map[string]any, error) {
@@ -319,9 +319,9 @@ func TestSpecSignalsConformance(t *testing.T) {
 	}
 }
 
-// TestFilterEngineV3AnswerDecodingPath exercises the full v3 wire JSON decoding ->
+// TestFilterEngineV2AnswerDecodingPath exercises the full v2 wire JSON decoding ->
 // ParseServerMsg -> ValidateAnswerKind -> FilterEngine.ProcessFrame path for all 6 kinds (S3).
-func TestFilterEngineV3AnswerDecodingPath(t *testing.T) {
+func TestFilterEngineV2AnswerDecodingPath(t *testing.T) {
 	questions := []openwatch.Question{
 		{ID: "door", Text: "is the door open?", Kind: openwatch.KindYesNo()},
 		{ID: "light", Text: "traffic light?", Kind: openwatch.KindChoice("red", "green")},

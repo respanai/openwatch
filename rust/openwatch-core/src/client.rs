@@ -1,4 +1,4 @@
-//! Async Span-03 v3 HTTP + WebSocket client with keyframe-aligned VP9 replay buffer,
+//! Async Span-03 v2 HTTP + WebSocket client with keyframe-aligned VP9 replay buffer,
 //! bidirectional acks, reconnect/resume, bounded queues, and integrated [`FilterEngine`].
 
 use std::collections::{BTreeMap, VecDeque};
@@ -20,7 +20,18 @@ use crate::protocol::{
     MAX_OUTBOUND_QUEUE, MAX_RESULT_QUEUE, WS_CONNECT_TIMEOUT_S,
 };
 use crate::replay_buffer::ReplayBuffer;
-use crate::vp9::{encode_v3_frame_at, parse_vp9_header};
+use crate::vp9::{encode_v2_frame_at, parse_vp9_header};
+
+const PING_INTERVAL: Duration = Duration::from_secs(15);
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn handshake_error(error: tokio_tungstenite::tungstenite::Error) -> OpenWatchError {
+    if let tokio_tungstenite::tungstenite::Error::Http(response) = error {
+        let body = response.body().as_deref().unwrap_or_default();
+        return error_from_http(response.status().as_u16(), &String::from_utf8_lossy(body));
+    }
+    OpenWatchError::Transport(format!("WebSocket connect failed: {error}"))
+}
 
 const MAX_HTTP_ATTEMPTS: usize = 4;
 const CREATE_STREAM_RETRY_STATUSES: &[u16] = &[429, 503];
@@ -109,7 +120,7 @@ impl<T> BoundedQueue<T> {
     }
 }
 
-/// HTTP + WebSocket client for the Span-03 v3 API (`/v1/streams`).
+/// HTTP + WebSocket client for the Span-03 v2 API (`/v1/streams`).
 #[derive(Debug, Clone)]
 pub struct OpenWatchClient {
     api_key: String,
@@ -219,7 +230,7 @@ impl OpenWatchClient {
         let _ = tokio::time::timeout(timeout, req.send()).await;
     }
 
-    /// `POST /v1/streams` — create a v3 stream and obtain its WebSocket URL and token.
+    /// `POST /v1/streams` — create a v2 stream and obtain its WebSocket URL and token.
     pub async fn create_stream(&self, config: &StreamConfig) -> Result<CreateStreamResponse> {
         config.validate()?;
         let url = format!("{}/v1/streams", self.base_url);
@@ -264,7 +275,7 @@ impl OpenWatchClient {
         Ok(())
     }
 
-    /// Create a stream via `POST /v1/streams` and attach to its v3 WebSocket.
+    /// Create a stream via `POST /v1/streams` and attach to its v2 WebSocket.
     ///
     /// Waits for the server's initial `{"type":"ack","seq":...}` before returning. If attach
     /// fails, deletes the created stream and returns the error.
@@ -319,7 +330,7 @@ impl SharedState {
     }
 }
 
-/// An open Span-03 v3 live stream with background WS loop, bidirectional acks,
+/// An open Span-03 v2 live stream with background WS loop, bidirectional acks,
 /// keyframe-aligned VP9 replay buffer, and client-side filters/events/values/timeline.
 pub struct LiveStream {
     client: OpenWatchClient,
@@ -470,7 +481,7 @@ impl LiveStream {
         )
         .await
         .map_err(|_| OpenWatchError::Transport("WebSocket connect timed out".to_string()))?
-        .map_err(|e| OpenWatchError::Transport(format!("WebSocket connect failed: {e}")))?;
+        .map_err(handshake_error)?;
 
         let initial_ack = wait_for_initial_ack(&mut ws, connect_deadline).await?;
 
@@ -627,7 +638,7 @@ impl LiveStream {
         }
         let seq = st.replay.push_at(vp9_bytes.clone(), t_ms)?;
         st.record_time(seq, t_ms);
-        let encoded = encode_v3_frame_at(seq, &vp9_bytes, t_ms)?;
+        let encoded = encode_v2_frame_at(seq, &vp9_bytes, t_ms)?;
         st.last_paced = Some(Instant::now());
         permit.send(OutboundCmd::Frame {
             seq: Some(seq),
@@ -815,6 +826,8 @@ async fn run_ws_loop(
 ) {
     let mut ack_interval = tokio::time::interval(Duration::from_secs(ACK_INTERVAL_S));
     ack_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut next_ping = tokio::time::Instant::now() + PING_INTERVAL;
+    let mut read_deadline = tokio::time::Instant::now() + READ_TIMEOUT;
     let mut last_sent_ack: u64 = 0;
     let mut image_base: u64 = 0;
     let mut ending_tx: Option<oneshot::Sender<()>> = None;
@@ -915,8 +928,23 @@ async fn run_ws_loop(
                     }
                     res = tokio::time::timeout(connect_timeout, tokio_tungstenite::connect_async(&url)) => res,
                 };
-                let Ok(Ok((mut new_ws, _))) = connect_res else {
-                    continue;
+                let mut new_ws = match connect_res {
+                    Ok(Ok((socket, _))) => socket,
+                    Ok(Err(error)) => {
+                        let err = handshake_error(error);
+                        if let OpenWatchError::Api {
+                            status: Some(status),
+                            ..
+                        } = &err
+                        {
+                            if !HTTP_RETRY_STATUSES.contains(status) {
+                                fatal_err = Some(err);
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                    Err(_) => continue,
                 };
 
                 let mut ack_seq_opt: Option<u64> = None;
@@ -1004,16 +1032,23 @@ async fn run_ws_loop(
                     continue;
                 };
 
-                let (to_replay, max_seq): (Vec<Vec<u8>>, Option<u64>) = {
+                let (encoded_frames, max_seq) = {
                     let mut st = shared.lock().unwrap();
                     st.replay.apply_server_ack(seq);
                     let frames = st.replay.frames_from(seq);
                     let max_s = frames.last().map(|f| f.seq);
                     let enc = frames
                         .into_iter()
-                        .filter_map(|f| encode_v3_frame_at(f.seq, &f.vp9, f.t_ms).ok())
-                        .collect();
+                        .map(|f| encode_v2_frame_at(f.seq, &f.vp9, f.t_ms))
+                        .collect::<Result<Vec<_>>>();
                     (enc, max_s)
+                };
+                let to_replay = match encoded_frames {
+                    Ok(frames) => frames,
+                    Err(err) => {
+                        fatal_err = Some(err);
+                        break;
+                    }
                 };
                 let mut send_ok = true;
                 for encoded in to_replay {
@@ -1022,7 +1057,14 @@ async fn run_ws_loop(
                         send_ok = false;
                         break;
                     }
-                    if new_ws.send(Message::Binary(encoded.into())).await.is_err() {
+                    if !matches!(
+                        tokio::time::timeout(
+                            deadline.saturating_duration_since(Instant::now()),
+                            new_ws.send(Message::Binary(encoded.into()))
+                        )
+                        .await,
+                        Ok(Ok(()))
+                    ) {
                         send_ok = false;
                         break;
                     }
@@ -1033,6 +1075,8 @@ async fn run_ws_loop(
                 }
                 if send_ok {
                     ws = new_ws;
+                    next_ping = tokio::time::Instant::now() + PING_INTERVAL;
+                    read_deadline = tokio::time::Instant::now() + READ_TIMEOUT;
                     last_attached_at = Instant::now();
                     replayed_up_to = match (replayed_up_to, max_seq) {
                         (Some(a), Some(b)) => Some(a.max(b)),
@@ -1087,11 +1131,20 @@ async fn run_ws_loop(
             } => {
                 break;
             }
+            _ = tokio::time::sleep_until(read_deadline), if ending_tx.is_none() => {
+                reconnecting = true;
+            }
+            _ = tokio::time::sleep_until(next_ping), if ending_tx.is_none() => {
+                next_ping = tokio::time::Instant::now() + PING_INTERVAL;
+                if !matches!(tokio::time::timeout_at(read_deadline, ws.send(Message::Ping(Default::default()))).await, Ok(Ok(()))) {
+                    reconnecting = true;
+                }
+            }
             _ = ack_interval.tick(), if ending_tx.is_none() => {
                 let cur_ack = shared.lock().unwrap().replay.client_ack();
                 if cur_ack > last_sent_ack {
                     if let Ok(txt) = serde_json::to_string(&ClientMsg::Ack { seq: cur_ack }) {
-                        if ws.send(Message::Text(txt.into())).await.is_ok() {
+                        if matches!(tokio::time::timeout_at(read_deadline, ws.send(Message::Text(txt.into()))).await, Ok(Ok(()))) {
                             last_sent_ack = cur_ack;
                         } else {
                             reconnecting = true;
@@ -1109,7 +1162,7 @@ async fn run_ws_loop(
                             }
                         }
                         if seq.is_none() { image_base += 1; }
-                        if ws.send(Message::Binary(encoded.into())).await.is_err() {
+                        if !matches!(tokio::time::timeout_at(read_deadline, ws.send(Message::Binary(encoded.into()))).await, Ok(Ok(()))) {
                             reconnecting = true;
                         }
                     }
@@ -1119,7 +1172,7 @@ async fn run_ws_loop(
                             tokio::time::Instant::now() + Duration::from_secs(END_DRAIN_TIMEOUT_S)
                         );
                         if let Ok(txt) = serde_json::to_string(&ClientMsg::End) {
-                            if ws.send(Message::Text(txt.into())).await.is_err() {
+                            if !matches!(tokio::time::timeout_at(read_deadline, ws.send(Message::Text(txt.into()))).await, Ok(Ok(()))) {
                                 mark_failed(&shared, &results, OpenWatchError::Transport("failed to send end".into()));
                                 break;
                             }
@@ -1129,6 +1182,7 @@ async fn run_ws_loop(
                 }
             }
             incoming = ws.next() => {
+                read_deadline = tokio::time::Instant::now() + READ_TIMEOUT;
                 match incoming {
                     Some(Ok(Message::Text(txt))) => {
                         match serde_json::from_str::<ServerMsg>(&txt) {

@@ -10,9 +10,9 @@ import (
 )
 
 const (
-	// DefaultBaseURL is the default OpenWatch Span-03 v3 API gateway URL.
+	// DefaultBaseURL is the default OpenWatch Span-03 v2 API gateway URL.
 	DefaultBaseURL = "https://gateway.respan.ai"
-	// DefaultModel is the default model name for Span-03 v3 streams.
+	// DefaultModel is the default model name for Span-03 v2 streams.
 	DefaultModel = "span-03"
 	// DefaultFPS is the default stream frame rate.
 	DefaultFPS uint8 = 5
@@ -25,7 +25,7 @@ const (
 	// MaxChoiceOptions is the maximum number of options in a choice question.
 	MaxChoiceOptions = 32
 
-	// Canonical Span-03 v3 timeouts and queue limits (spec/protocol/state_machine.json).
+	// Canonical Span-03 v2 timeouts and queue limits (spec/protocol/state_machine.json).
 	DefaultHTTPRequestTimeout = 30 * time.Second
 	DefaultWSConnectTimeout   = 15 * time.Second
 	DefaultEndDrainTimeout    = 5 * time.Second
@@ -39,7 +39,7 @@ const (
 	MaxOutboundQueueSize = 1024
 )
 
-// StreamState represents the explicit Span-03 v3 client connection state machine
+// StreamState represents the explicit Span-03 v2 client connection state machine
 // defined in spec/protocol/state_machine.json.
 type StreamState string
 
@@ -101,7 +101,7 @@ func ValidStateTransition(from StreamState, event string) (StreamState, bool) {
 	return "", false
 }
 
-// KindType identifies the variant of a Span-03 v3 question Kind or answer Value.
+// KindType identifies the variant of a Span-03 v2 question Kind or answer Value.
 type KindType string
 
 const (
@@ -114,7 +114,7 @@ const (
 )
 
 // Kind describes the answer shape requested for a Question.
-// It marshals and unmarshals using Span-03 v3 externally-tagged JSON:
+// It marshals and unmarshals using Span-03 v2 externally-tagged JSON:
 //   - "yes_no"
 //   - "count"
 //   - {"choice": ["opt1", "opt2"]}
@@ -149,7 +149,7 @@ func KindBoxes(heatmap bool) Kind { return Kind{Type: KindTypeBoxes, Heatmap: he
 // KindMoment creates a moment question Kind.
 func KindMoment() Kind { return Kind{Type: KindTypeMoment} }
 
-// MarshalJSON encodes Kind in Span-03 v3 externally-tagged JSON format.
+// MarshalJSON encodes Kind in Span-03 v2 externally-tagged JSON format.
 func (k Kind) MarshalJSON() ([]byte, error) {
 	switch k.Type {
 	case KindTypeYesNo:
@@ -191,7 +191,7 @@ func (k Kind) MarshalJSON() ([]byte, error) {
 	}
 }
 
-// UnmarshalJSON decodes Kind from Span-03 v3 externally-tagged JSON format.
+// UnmarshalJSON decodes Kind from Span-03 v2 externally-tagged JSON format.
 func (k *Kind) UnmarshalJSON(data []byte) error {
 	var str string
 	if err := json.Unmarshal(data, &str); err == nil {
@@ -305,7 +305,7 @@ type StreamConfig struct {
 	Metadata    map[string]any   `json:"metadata,omitempty"`
 }
 
-// NewStreamConfig returns a StreamConfig populated with Span-03 v3 defaults
+// NewStreamConfig returns a StreamConfig populated with Span-03 v2 defaults
 // (model="span-03", fps=5, res=640).
 func NewStreamConfig(questions ...Question) StreamConfig {
 	return StreamConfig{
@@ -447,7 +447,7 @@ func (h *Heatmap) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Value is a tagged answer value matching Kind in Span-03 v3 JSON.
+// Value is a tagged answer value matching Kind in Span-03 v2 JSON.
 type Value struct {
 	Type   KindType
 	Bool   bool
@@ -475,7 +475,7 @@ func ValueBoxes(rects []Rect) Value { return Value{Type: KindTypeBoxes, Boxes: r
 // ValueMoment constructs a moment answer Value.
 func ValueMoment(fired bool) Value { return Value{Type: KindTypeMoment, Bool: fired} }
 
-// MarshalJSON encodes Value in Span-03 v3 externally-tagged JSON format.
+// MarshalJSON encodes Value in Span-03 v2 externally-tagged JSON format.
 func (v Value) MarshalJSON() ([]byte, error) {
 	switch v.Type {
 	case KindTypeYesNo:
@@ -515,7 +515,7 @@ func (v Value) MarshalJSON() ([]byte, error) {
 	}
 }
 
-// UnmarshalJSON decodes Value from Span-03 v3 externally-tagged JSON format.
+// UnmarshalJSON decodes Value from Span-03 v2 externally-tagged JSON format.
 func (v *Value) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -728,7 +728,7 @@ func parseStrictAnswer(raw json.RawMessage) (Answer, error) {
 	}, nil
 }
 
-// ParseServerMsg strictly decodes and validates a server-to-client Span-03 v3 JSON message.
+// ParseServerMsg strictly decodes and validates a server-to-client Span-03 v2 JSON message.
 // Any structural or type violation returns an error wrapping ErrProtocol (P2).
 func ParseServerMsg(data []byte) (*ServerMsg, error) {
 	trimmed := bytes.TrimSpace(data)

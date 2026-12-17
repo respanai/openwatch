@@ -12,7 +12,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Pure-Java 17 HTTP and WebSocket client for the OpenWatch Span-03 v3 API ({@code /v1/streams}).
+ * Pure-Java 17 HTTP and WebSocket client for the OpenWatch Span-03 v2 API ({@code /v1/streams}).
  *
  * <p>Uses only {@link java.net.http.HttpClient} and {@link java.net.http.WebSocket} with zero
  * external runtime dependencies and zero native libraries.
@@ -60,7 +60,7 @@ public final class OpenWatchClient implements AutoCloseable {
     }
 
     /**
-     * {@code POST /v1/streams} — create a v3 stream and obtain its WebSocket URL and token.
+     * {@code POST /v1/streams} — create a v2 stream and obtain its WebSocket URL and token.
      */
     public Protocol.CreateStreamResponse createStream(Protocol.StreamConfig config) {
         if (config == null) {
@@ -153,14 +153,14 @@ public final class OpenWatchClient implements AutoCloseable {
     }
 
     /**
-     * Create a stream via {@code POST /v1/streams} and attach to its v3 WebSocket.
+     * Create a stream via {@code POST /v1/streams} and attach to its v2 WebSocket.
      */
     public OpenWatchStream connect(Protocol.StreamConfig config) {
         return connect(config, Map.of());
     }
 
     /**
-     * Create a stream via {@code POST /v1/streams} and attach to its v3 WebSocket with client-side filters.
+     * Create a stream via {@code POST /v1/streams} and attach to its v2 WebSocket with client-side filters.
      */
     public OpenWatchStream connect(
             Protocol.StreamConfig config,

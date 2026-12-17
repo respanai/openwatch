@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from openwatch import (
+from openwatch.streaming import (
     GStreamerVp9Source,
-    V3Error,
+    OpenWatchError,
     Vp9Source,
     parse_vp9_header,
     synthetic_vp9_keyframe,
@@ -49,7 +49,7 @@ async def test_source_fallback_before_first_frame(tmp_path: Path) -> None:
     source = Vp9Source(path, gst_bin=str(broken))
     assert len([f async for f in source.frames()]) == 10
     assert source.backend == "ffmpeg"
-    with pytest.raises(V3Error, match="gstreamer"):
+    with pytest.raises(OpenWatchError, match="gstreamer"):
         await anext(Vp9Source(path, gst_bin=str(broken), backend="gstreamer").frames())
 
 
@@ -65,6 +65,6 @@ async def test_never_restart_after_first_frame(tmp_path: Path, tail: bytes) -> N
     source = Vp9Source(str(data), gst_bin=str(worker), ffmpeg_bin="must-not-launch")
     frames = source.frames()
     assert await anext(frames) == frame
-    with pytest.raises(V3Error, match="gstreamer"):
+    with pytest.raises(OpenWatchError, match="gstreamer"):
         await anext(frames)
     assert source.backend == "gstreamer"

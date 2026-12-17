@@ -18,7 +18,7 @@ type BufferedFrame struct {
 	VP9        []byte
 }
 
-// ReplayBuffer retains VP9 frames unacked by the Span-03 v3 controller so reconnects
+// ReplayBuffer retains VP9 frames unacked by the Span-03 v2 controller so reconnects
 // can replay from a decodable keyframe boundary without frame loss.
 type ReplayBuffer struct {
 	frames           []BufferedFrame

@@ -1,7 +1,7 @@
 # Local VP9 capture
 
 Use `Vp9Source` to read an RTSP camera or a local video file. It produces raw VP9
-frames for an existing v3 stream. It does not contact OpenWatch, read an API key,
+frames for an existing v2 stream. It does not contact OpenWatch, read an API key,
 or upload the video. Browsers use [WebCodecs](local-vp9.md) instead.
 
 ## Install OpenWatch Media
@@ -107,7 +107,7 @@ reconnect and replay logic is independent of camera recovery.
 
 ## Send frames to an existing stream
 
-The following examples assume an open v3 `stream` and a local file path or RTSP
+The following examples assume an open v2 `stream` and a local file path or RTSP
 URL named `input`. The application can receive results concurrently as usual.
 
 ### Python

@@ -1,24 +1,15 @@
-# Examples
+# Python streaming examples
 
-Live examples need `RESPAN_API_KEY`.
-Clips are passed as paths and are not stored in this repository.
+From the Python directory, install `pip install -e ".[examples]"` and set `RESPAN_API_KEY`. Use a gateway that supports protocol v2. The image examples also require gateway transcoding.
 
-| Example | Shows |
+| Run with `python` | Purpose |
 |---|---|
-| [`vp9_camera.py`](vp9_camera.py) | Encode OpenCV frames locally with FFmpeg and stream raw VP9 via `V3Client`. See [setup](../../docs/guides/local-vp9.md). |
-| [`cv2_pipeline.py`](cv2_pipeline.py) | Full end-to-end pipeline: OpenCV capture, dynamic `max_fps` pacing, `transform` hook, built-in `stream.ring` FrameSync, `watches`/`filters`/`events`/`stream.values`, `stream.ask()`, `timeline`, and offline `replay()` |
-| [`robot_success.py`](robot_success.py) | Pushing frames from a video file with `watches`, `filters`, `timeline`, and `record=` |
-| [`fall_alert.py`](fall_alert.py) | Follow-up `stream.ask()` verification, `RingBuffer` keyframe snapshots, live or exhaustive mode |
-| [`replay_tuning.py`](replay_tuning.py) | Re-tuning filter thresholds offline from a recording with zero extra inference |
-| [`traffic_live.py`](traffic_live.py) | Live HLS/RTSP camera (`LiveStream`) pushed into `client.live.connect(...)` with follow-up `stream.ask()` |
-| [`live_dashboard/`](live_dashboard/) | Local SSE dashboard showing answered frames alongside model answers (`pip install -e ".[examples]"`) |
+| `examples/vp9_camera.py` | Use OpenCV and local FFmpeg for VP9. |
+| `examples/cv2_pipeline.py 0` | Crop webcam frames before sending JPEGs. |
+| `examples/traffic_live.py --url CAMERA_URL` | Watch traffic and record answers. |
+| `examples/robot_success.py clip.mp4 --record run.jsonl` | Follow a robot task. |
+| `examples/replay_tuning.py run.jsonl --watch inside` | Compare thresholds offline. |
+| `examples/fall_alert.py clip.mp4` | Save candidate images for review. |
+| `-m examples.live_dashboard.server --url CAMERA_URL` | Serve an answered-frame dashboard on port 8765. |
 
-```bash
-RESPAN_API_KEY=... python examples/robot_success.py robot.mp4 --record runs/robot.jsonl
-python examples/replay_tuning.py runs/robot.jsonl --watch inside --debounce 0.2 0.6 1.5
-RESPAN_API_KEY=... python examples/fall_alert.py cctv.mp4 --live
-RESPAN_API_KEY=... python examples/traffic_live.py --minutes 3
-RESPAN_API_KEY=... python examples/live_dashboard/server.py   # then open http://localhost:8765
-```
-
-Output from runs (recordings, snapshots) goes to `runs/`, which git ignores.
+The [shared image loop](image_loop.py) matches results by sequence and holds up to 64 recent images. Older unmatched images are evicted. See [VP9 capture](../../docs/guides/local-vp9.md) for direct streaming.

@@ -1,6 +1,6 @@
 /** Existing video source for server-side HTTP analysis (no local seek/decode). */
 
-import type { VideoInput } from "../client/client.js";
+type VideoInput = string | Blob | Uint8Array | ArrayBuffer;
 import type { Frame, Source } from "./frame.js";
 
 export interface ExistingVideoOptions {

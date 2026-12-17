@@ -17,7 +17,7 @@ struct BufferedFrame {
     uint64_t t_ms = 0;
 };
 
-/// Client-side keyframe-aligned VP9 replay buffer for Span-03 v3 reconnect recovery.
+/// Client-side keyframe-aligned VP9 replay buffer for Span-03 v2 reconnect recovery.
 class ReplayBuffer {
 public:
     explicit ReplayBuffer(

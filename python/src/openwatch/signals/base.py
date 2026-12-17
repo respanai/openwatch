@@ -24,7 +24,7 @@ S = TypeVar("S", bound=SignalEvent)
 class EventSelector(Generic[S]):
     """Matches one kind of event from one signal, optionally filtered.
 
-    Selectors are what handlers subscribe to: ``@session.on(down.started)``.
+    Use ``selector.matches(event)`` while iterating stream events.
     """
 
     kind: type[S]
@@ -72,8 +72,8 @@ class Signal(ABC):
     ) -> Self:
         """Get a second opinion before handlers see this signal's onset events.
 
-        ``check`` is a follow-up question for Span-03 (answered from the
-        stream's memory) or any :class:`~openwatch.signals.verify.Verifier`.
+        ``check`` is a question for the supplied verifier context or any
+        :class:`~openwatch.signals.verify.Verifier`.
         With ``require=True`` events that fail verification are suppressed;
         otherwise they are delivered with ``event.verification`` attached.
         """

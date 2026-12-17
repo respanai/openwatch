@@ -20,7 +20,7 @@ constexpr const char* DEFAULT_MODEL = "span-03";
 constexpr size_t MIN_CHOICE_OPTIONS = 2;
 constexpr size_t MAX_CHOICE_OPTIONS = 32;
 
-// Canonical Span-03 v3 timeout & queue limit constants (spec/protocol/state_machine.json)
+// Canonical Span-03 v2 timeout & queue limit constants (spec/protocol/state_machine.json)
 constexpr int HTTP_REQUEST_TIMEOUT_S = 30;
 constexpr int WS_CONNECT_TIMEOUT_S = 15;
 constexpr int END_DRAIN_TIMEOUT_S = 5;
@@ -76,7 +76,7 @@ struct StreamStatus {
 
 class OpenWatchClient;
 
-/// An open Span-03 v3 live stream (RAII, move-only, thread-safe).
+/// An open Span-03 v2 live stream (RAII, move-only, thread-safe).
 ///
 /// Manages background WebSocket I/O, bidirectional acks, keyframe-aligned VP9 replay on
 /// transient disconnects (1001/1006/1011), zero-duplicate sequencing across reconnects,
@@ -151,7 +151,7 @@ private:
     std::shared_ptr<Impl> impl_;
 };
 
-/// HTTP + WebSocket client for the OpenWatch Span-03 v3 API (`/v1/streams`).
+/// HTTP + WebSocket client for the OpenWatch Span-03 v2 API (`/v1/streams`).
 class OpenWatchClient {
 public:
     /// A blank or omitted base URL uses OPENWATCH_BASE_URL, then the public gateway.
@@ -165,7 +165,7 @@ public:
     /// Validate a StreamConfig JSON object before creating a stream.
     static void validate_config(const nlohmann::json& config);
 
-    /// `POST /v1/streams` — create a v3 stream and obtain its WebSocket URL and token.
+    /// `POST /v1/streams` — create a v2 stream and obtain its WebSocket URL and token.
     CreateStreamResponse create_stream(const nlohmann::json& config) const;
     CreateStreamResponse create_stream(const std::string& config_json) const;
     CreateStreamResponse create_stream(const char* config_json) const {
@@ -178,7 +178,7 @@ public:
     /// `DELETE /v1/streams/{id}` — terminate and clean up a stream.
     void delete_stream(const std::string& stream_id) const;
 
-    /// Create a stream via `POST /v1/streams` and attach to its v3 WebSocket.
+    /// Create a stream via `POST /v1/streams` and attach to its v2 WebSocket.
     LiveStream connect(
         const nlohmann::json& config,
         const nlohmann::json& filters = nlohmann::json::object()

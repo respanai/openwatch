@@ -42,13 +42,10 @@ std::string format_number(double v) {
 } // namespace
 
 double round_half_to_even(double x) noexcept {
-    double floor_val = std::floor(x);
-    double diff = x - floor_val;
-    if (std::abs(diff - 0.5) < 1e-12) {
-        int64_t f = static_cast<int64_t>(floor_val);
-        return (f % 2 == 0) ? floor_val : (floor_val + 1.0);
-    }
-    return std::round(x);
+    // Only exact ties use parity. Avoid integer conversion and ambient rounding modes.
+    const double lower = std::floor(x);
+    if (x - lower != 0.5) return std::round(x);
+    return std::copysign(std::fmod(lower, 2.0) == 0.0 ? lower : lower + 1.0, x);
 }
 
 FilterOptions FilterOptions::from_json(const nlohmann::json& j) {
@@ -593,7 +590,7 @@ void LocationMachine::update_obs(const SpecObservation& obs) {
     }
 }
 
-void LocationMachine::update_v3(
+void LocationMachine::update_v2(
     const nlohmann::json& value,
     double conf,
     const std::optional<WhereLoc>& where_loc
@@ -869,7 +866,7 @@ std::vector<StreamEvent> FilterEngine::process_answer(
             }
             return {};
         } else if constexpr (std::is_same_v<T, LocationMachine>) {
-            machine.update_v3(val, conf, base_obs.where_loc);
+            machine.update_v2(val, conf, base_obs.where_loc);
             return {};
         }
     }, it->second);

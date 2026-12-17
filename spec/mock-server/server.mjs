@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Shared out-of-process Span-03 v3 scenario mock server for all six OpenWatch SDKs
+ * Shared out-of-process Span-03 v2 scenario mock server for all six OpenWatch SDKs
  * (Python, TypeScript, Go, Java, Rust, C++).
  *
  * Zero external dependencies — requires only Node.js 20+.
@@ -513,7 +513,7 @@ server.on("upgrade", (req, socket) => {
     return;
   }
 
-  // Per Span-03 v3: first message on every attach is server ack.
+  // Per Span-03 v2: first message on every attach is server ack.
   sendWsText(socket, conn, { type: "ack", seq: rec.serverAck });
 
   if (rec.scenario === "ack_then_drop_loop") {

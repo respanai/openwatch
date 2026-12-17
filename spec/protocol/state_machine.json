@@ -1,5 +1,5 @@
 {
-  "$comment": "Explicit Span-03 v3 client connection state machine specification. Prevents zombie streams (P1), malformed-message crashes (P2), infinite reconnect loops (P3), duplicate results (P4), and early connect return (P5).",
+  "$comment": "Explicit Span-03 v2 client connection state machine specification. Prevents zombie streams (P1), malformed-message crashes (P2), infinite reconnect loops (P3), duplicate results (P4), and early connect return (P5).",
   "states": ["connecting", "open", "reconnecting", "closing", "closed", "failed"],
   "timeouts_s": {
     "http_request": 30,
@@ -34,7 +34,7 @@
     "Once in 'closed' or 'failed', receive() and events() MUST terminate cleanly without hanging, and a state/error accessor MUST distinguish clean end from failure.",
     "A malformed server message MUST transition the stream to 'failed' with a protocol error (never crash the process, never silently drop while advancing client_ack, never look like a clean end); unknown server message types (e.g. future 'stats' or 'status' frames) MUST be ignored cleanly for forward compatibility.",
     "During 'reconnecting', a single persistent deadline (first_drop_time + hold_seconds) governs retries; it MUST NOT reset on immediate ack-then-drop flaps, and resets once forward progress is made or the connection stays healthy for at least hold_seconds.",
-    "Span-03 v3 delivers frame results strictly in order; results with seq < client_ack MUST be dropped before delivery and before filter evaluation (zero duplicate results or backward time after replay).",
+    "Span-03 v2 delivers frame results strictly in order; results with seq < client_ack MUST be dropped before delivery and before filter evaluation (zero duplicate results or backward time after replay).",
     "Server ack is exclusive (frames strictly below server_ack may be deleted); emptying a caught-up replay buffer MUST NOT stop buffering subsequent delta frames (only capacity eviction sets awaiting_keyframe).",
     "connect() MUST NOT return until ws_initial_ack is received; if the attach fails before initial ack, connect() MUST fail and DELETE the created stream.",
     "POST /v1/streams sends an Idempotency-Key and retries only explicit non-creation responses (HTTP 429 and 503); DELETE /v1/streams/{id} during close() is single-attempt best-effort with a short timeout (<= 5s).",

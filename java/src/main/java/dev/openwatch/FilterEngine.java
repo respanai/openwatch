@@ -17,7 +17,7 @@ import java.util.Set;
  * <p>Implements the shared OpenWatch conformance specification ({@code spec/signals/*.json})
  * across all 8 canonical filter parameters ({@code debounce}, {@code hysteresis},
  * {@code throttle}, {@code timeout}, {@code window}, {@code deadband}, {@code integer},
- * {@code min_conf}) and all Span-03 v3 question kinds.
+ * {@code min_conf}) and all Span-03 v2 question kinds.
  */
 public final class FilterEngine {
     public static final int MAX_TIMELINE_EVENTS = 10_000;
@@ -808,7 +808,7 @@ public final class FilterEngine {
             }
         }
 
-        void updateV3(Protocol.Answer ans, double conf) {
+        void updateV2(Protocol.Answer ans, double conf) {
             if (minConf != null && conf < minConf) {
                 return;
             }
@@ -981,7 +981,7 @@ public final class FilterEngine {
             return cm.updateObs(obs);
         }
         if (machine instanceof LocationMachine lm) {
-            lm.updateV3(ans, conf);
+            lm.updateV2(ans, conf);
             return List.of();
         }
         return List.of();

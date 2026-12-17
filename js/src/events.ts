@@ -1,30 +1,6 @@
-/**
- * Events emitted by a session, and the hub that delivers them.
- *
- * Every event carries `t` (video or capture time in seconds, when it refers to
- * a moment in the video) and `at` (wall-clock seconds when it was emitted).
- * Each class has a `type` string, so events also narrow as a discriminated
- * union. Consumers iterate (`for await (const e of session.subscribe(FrameAnswered))`)
- * or register listeners.
- */
-
 import type { FrameResult, Where } from "./client/types.js";
-import { Deferred, now } from "./internal/async.js";
+import { now } from "./internal/async.js";
 import type { Frame } from "./sources/frame.js";
-
-/** Lifecycle of the server-side stream behind a session. */
-export const LeaseState = {
-  IDLE: "idle",
-  /** 503 engine_starting: the GPU is cold-starting. */
-  WARMING: "warming",
-  /** 429 / 409 model_busy: every stream slot is taken. */
-  WAITING_FOR_SLOT: "waiting_for_slot",
-  LIVE: "live",
-  /** Replacing the stream (lost, idle-closed, weight change). */
-  REOPENING: "reopening",
-  CLOSED: "closed",
-} as const;
-export type LeaseState = (typeof LeaseState)[keyof typeof LeaseState];
 
 interface EventInit {
   t?: number | null;
@@ -39,32 +15,6 @@ export class SessionEvent {
   constructor(init: EventInit = {}) {
     this.t = init.t ?? null;
     this.at = init.at ?? now();
-  }
-}
-
-export class SessionStateChanged extends SessionEvent {
-  override readonly type = "session_state" as const;
-  readonly state: LeaseState;
-  readonly previous: LeaseState;
-  readonly reason: string;
-  readonly streamId: string | null;
-  readonly model: string | null;
-
-  constructor(
-    init: EventInit & {
-      state: LeaseState;
-      previous: LeaseState;
-      reason: string;
-      streamId?: string | null;
-      model?: string | null;
-    },
-  ) {
-    super(init);
-    this.state = init.state;
-    this.previous = init.previous;
-    this.reason = init.reason;
-    this.streamId = init.streamId ?? null;
-    this.model = init.model ?? null;
   }
 }
 
@@ -121,20 +71,7 @@ export class FrameAnswered extends SessionEvent {
   }
 }
 
-/** The session moved to a new model weight (the model's running memory restarted). */
-export class WeightChanged extends SessionEvent {
-  override readonly type = "weight_changed" as const;
-  readonly previous: string;
-  readonly current: string;
-
-  constructor(init: EventInit & { previous: string; current: string }) {
-    super(init);
-    this.previous = init.previous;
-    this.current = init.current;
-  }
-}
-
-/** A second opinion on a signal event, from a Span-03 `ask` or another model. */
+/** A second opinion on a signal event, from an application verifier. */
 export interface Verification {
   passed: boolean;
   /** Who verified: `"span-03-v14 ask"`, a vision LLM, ... */
@@ -265,79 +202,6 @@ export class CountChanged extends SignalEvent {
   }
 }
 
-/** A signal event was checked. If `required` and it failed, the event was suppressed. */
-export class VerificationCompleted extends SessionEvent {
-  override readonly type = "verification_completed" as const;
-  readonly event: SignalEvent;
-  readonly verification: Verification;
-  readonly required: boolean;
-
-  constructor(
-    init: EventInit & { event: SignalEvent; verification: Verification; required: boolean },
-  ) {
-    super(init);
-    this.event = init.event;
-    this.verification = init.verification;
-    this.required = init.required;
-  }
-}
-
-/** An application event published with `session.emit(name, data)`. */
-export class CustomEvent extends SessionEvent {
-  override readonly type = "custom" as const;
-  readonly name: string;
-  readonly data: Record<string, unknown>;
-
-  constructor(init: EventInit & { name: string; data?: Record<string, unknown> }) {
-    super(init);
-    this.name = init.name;
-    this.data = init.data ?? {};
-  }
-}
-
-/** A handler threw. The session keeps running. */
-export class HandlerFailed extends SessionEvent {
-  override readonly type = "handler_failed" as const;
-  readonly handler: string;
-  readonly error: unknown;
-  readonly trigger: SessionEvent;
-
-  constructor(init: EventInit & { handler: string; error: unknown; trigger: SessionEvent }) {
-    super(init);
-    this.handler = init.handler;
-    this.error = init.error;
-    this.trigger = init.trigger;
-  }
-}
-
-export type SessionEndReason = "source_ended" | "stopped" | "max_frames" | "error" | (string & {});
-
-export class SessionEnded extends SessionEvent {
-  override readonly type = "session_ended" as const;
-  readonly reason: SessionEndReason;
-  readonly error: unknown;
-
-  constructor(init: EventInit & { reason: SessionEndReason; error?: unknown }) {
-    super(init);
-    this.reason = init.reason;
-    this.error = init.error ?? null;
-  }
-}
-
-/** Every event a session publishes, as a discriminated union on `type`. */
-export type AnySessionEvent =
-  | SessionStateChanged
-  | FrameAnswered
-  | WeightChanged
-  | EventFired
-  | StateStarted
-  | StateEnded
-  | CountChanged
-  | VerificationCompleted
-  | CustomEvent
-  | HandlerFailed
-  | SessionEnded;
-
 /** A copy of `event` with `verification` attached. */
 export function withVerification<E extends SignalEvent>(event: E, verification: Verification): E {
   const copy = Object.create(Object.getPrototypeOf(event) as object) as E;
@@ -347,85 +211,3 @@ export function withVerification<E extends SignalEvent>(event: E, verification: 
 export type EventClass<E extends SessionEvent = SessionEvent> = abstract new (
   ...args: never[]
 ) => E;
-
-/** The events a list of event classes yields: their union, or every event for an empty list. */
-export type EventsOf<K extends readonly EventClass[]> = K extends readonly []
-  ? SessionEvent
-  : InstanceType<K[number]>;
-
-export type Listener = (event: SessionEvent) => void;
-
-interface Queue {
-  kinds: EventClass[];
-  items: SessionEvent[];
-  waiter: Deferred<void> | null;
-}
-
-/** Fans events out to listeners and async iterators. */
-export class EventHub {
-  private readonly listeners: Listener[] = [];
-  private readonly queues = new Set<Queue>();
-  private closed = false;
-
-  constructor(private readonly maxQueue = 1024) {}
-
-  /** `listener(event)` is called synchronously for every event. Errors are logged. */
-  addListener(listener: Listener): () => void {
-    this.listeners.push(listener);
-    return () => {
-      const i = this.listeners.indexOf(listener);
-      if (i >= 0) this.listeners.splice(i, 1);
-    };
-  }
-
-  publish(event: SessionEvent): void {
-    for (const listener of [...this.listeners]) {
-      try {
-        listener(event);
-      } catch (error) {
-        console.error("openwatch: event listener failed", error);
-      }
-    }
-    for (const queue of this.queues) {
-      if (queue.kinds.length && !queue.kinds.some((k) => event instanceof k)) continue;
-      if (queue.items.length >= this.maxQueue) {
-        queue.items.shift(); // a slow reader must not stall the session
-        console.warn("openwatch: event queue full; dropped the oldest event");
-      }
-      queue.items.push(event);
-      queue.waiter?.resolve();
-    }
-  }
-
-  /** Yield events of the given types (all events if none) until the hub closes. */
-  subscribe<K extends EventClass[]>(...kinds: K): AsyncIterableIterator<EventsOf<K>> {
-    type E = EventsOf<K>;
-    const queue: Queue = { kinds, items: [], waiter: null };
-    this.queues.add(queue);
-    const isClosed = () => this.closed;
-    const queues = this.queues;
-    async function* iterate(): AsyncGenerator<E> {
-      try {
-        for (;;) {
-          const next = queue.items.shift();
-          if (next !== undefined) {
-            yield next as E;
-            continue;
-          }
-          if (isClosed()) return;
-          queue.waiter = new Deferred();
-          await queue.waiter.promise;
-          queue.waiter = null;
-        }
-      } finally {
-        queues.delete(queue);
-      }
-    }
-    return iterate();
-  }
-
-  close(): void {
-    this.closed = true;
-    for (const queue of this.queues) queue.waiter?.resolve();
-  }
-}

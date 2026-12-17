@@ -1,9 +1,10 @@
+import { parseWhere } from "../../src/client/types.js";
 /**
  * Shared signal conformance cases (`spec/signals/*.json`).
  *
  * Auto-discovers all JSON files in `spec/signals/` and runs every case through:
  * 1. The v2 `signals` classes (`EventSignal`, `StateSignal`, `CountSignal`, `LocationSignal`), AND
- * 2. The v3 `FilterEngine` (question-to-watch mapping, option normalization, signal evaluation).
+ * 2. The v2 `FilterEngine` (question-to-watch mapping, option normalization, signal evaluation).
  */
 
 import { readFileSync, readdirSync } from "node:fs";
@@ -20,10 +21,9 @@ import {
   StateSignal,
   StateStarted,
   coerceWatch,
-  parseWhere,
   type Signal,
   type SignalEvent,
-  type V3Question,
+  type Question,
   type WatchLike,
 } from "../../src/index.js";
 import { observation } from "../../src/observations.js";
@@ -93,7 +93,7 @@ function plain(value: unknown): unknown {
   return value ?? null;
 }
 
-function watchToV3Question(watchLike: WatchLike): V3Question {
+function watchToQuestion(watchLike: WatchLike): Question {
   const w = coerceWatch(watchLike);
   if (w.type === "yes_no") return { id: w.name, text: w.text, type: "yes_no" };
   if (w.type === "number") return { id: w.name, text: w.text, type: "count" };
@@ -143,8 +143,8 @@ function runV2Case(c: Case): { events: Json[]; final: Json } {
   return { events: delivered.map(eventDict), final };
 }
 
-function runV3FilterEngineCase(c: Case): { events: Json[]; final: Json } {
-  const q = watchToV3Question(c.watch);
+function runFilterEngineCase(c: Case): { events: Json[]; final: Json } {
+  const q = watchToQuestion(c.watch);
   const engine = new FilterEngine([q], {
     [q.id]: {
       ...(c.options ?? {}),
@@ -233,14 +233,14 @@ for (const file of files) {
     }
   });
 
-  describe(`v3 FilterEngine (S3): ${file}`, () => {
+  describe(`v2 FilterEngine (S3): ${file}`, () => {
     for (const c of cases) {
       it(c.description, () => {
         if (c.raises) {
-          expect(() => runV3FilterEngineCase(c)).toThrow();
+          expect(() => runFilterEngineCase(c)).toThrow();
           return;
         }
-        const actual = runV3FilterEngineCase(c);
+        const actual = runFilterEngineCase(c);
         if (!same(actual.events, c.expected!.events)) {
           expect(actual.events).toEqual(c.expected!.events);
         }

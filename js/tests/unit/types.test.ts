@@ -13,7 +13,7 @@ import {
   stripGeneration,
   weightOf,
   type Where,
-} from "../../src/index.js";
+} from "../../src/client/types.js";
 
 const LIVE_MODELS = {
   latest: "v14",

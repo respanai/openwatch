@@ -92,7 +92,7 @@ public class OpenWatchException extends RuntimeException {
     }
 
     /**
-     * Build a typed exception from an HTTP error response (supports both v3 flat error bodies
+     * Build a typed exception from an HTTP error response (supports both v2 flat error bodies
      * {@code {"error":"no_room","message":"..."}} and legacy nested envelopes).
      */
     public static OpenWatchException fromHttp(int status, String body) {

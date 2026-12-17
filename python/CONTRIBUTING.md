@@ -23,16 +23,9 @@ pytest
 ## Tests
 
 - `tests/unit`: pure logic, with no I/O.
-- `tests/integration`: runs against the in-process fake Span-03 server (`tests/fakes`).
-- `tests/live`: calls the real preview. These tests are opt-in and excluded by default:
-
-  ```bash
-  cp .env.example .env.local
-  op run --env-file=.env.local -- pytest -m live
-  ```
-
-  The preview is shared (8 stream slots, and a span-03-v14 stream costs 4). Live tests open one
-  stream at a time and always close it.
+- `tests/integration` runs against local HTTP and WebSocket servers.
+- `tests/spec` reads the cases under `spec/signals`.
+- `tests/live` is opt-in. Set `RESPAN_API_KEY`, `OPENWATCH_BASE_URL` and `OPENWATCH_LIVE_IMAGE` to a test JPEG. Use a protocol v2 gateway with image support. This sends one image and may incur a charge. Run `pytest -m live`.
 
 ## Conventions
 

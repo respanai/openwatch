@@ -4,10 +4,10 @@ import asyncio
 import importlib
 import os
 
-from openwatch import V3Client, V3Stream, Vp9FrameEncoder
+from openwatch import OpenWatch, Stream, Vp9FrameEncoder
 
 
-async def print_results(stream: V3Stream) -> None:
+async def print_results(stream: Stream) -> None:
     while (result := await stream.receive()) is not None:
         print(result["seq"], result["answers"])
 
@@ -21,7 +21,7 @@ async def main() -> None:
         if not camera.isOpened():
             raise SystemExit("Could not open camera 0")
         async with (
-            V3Client() as client,
+            OpenWatch() as client,
             asyncio.TaskGroup() as tasks,
             await client.connect(
                 questions=[{"id": "door", "text": "Is the door open?", "type": "yes_no"}],

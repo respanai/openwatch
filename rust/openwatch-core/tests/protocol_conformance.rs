@@ -1,7 +1,7 @@
-//! Shared Span-03 v3 protocol conformance tests (`spec/protocol/*.json`).
+//! Shared Span-03 v2 protocol conformance tests (`spec/protocol/*.json`).
 //!
 //! Auto-discovers and verifies ALL `spec/protocol/*.json` files:
-//! * `vp9.json` (header parsing, v3 framing, invalid wire payloads)
+//! * `vp9.json` (header parsing, v2 framing, invalid wire payloads)
 //! * `replay_buffer.json` (keyframe-first, mid-GOP ack snapping, replay, caps)
 //! * `close_codes.json` (canonical WebSocket close code classification)
 //! * `http_errors.json` (canonical HTTP status/body error mapping and retryability)
@@ -13,7 +13,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use openwatch::{
-    classify_close_code, decode_v3_frame, encode_v3_frame_at, error_from_http, parse_vp9_header,
+    classify_close_code, decode_v2_frame, encode_v2_frame_at, error_from_http, parse_vp9_header,
     synthetic_vp9_delta, synthetic_vp9_keyframe, Question, ReplayBuffer, ServerMsg, StreamState,
     ACK_INTERVAL_S, DEFAULT_HOLD_SECONDS, END_DRAIN_TIMEOUT_S, HTTP_REQUEST_TIMEOUT_S,
     HTTP_RETRY_STATUSES, MAX_EVENT_QUEUE, MAX_OUTBOUND_QUEUE, MAX_RESULT_QUEUE,
@@ -93,14 +93,14 @@ fn verify_vp9(spec: &Value) {
         let vp9 = decode_hex(case["vp9_hex"].as_str().expect("vp9_hex"));
         let expected_wire = decode_hex(case["wire_hex"].as_str().expect("wire_hex"));
 
-        let encoded = encode_v3_frame_at(seq, &vp9, case["t_ms"].as_u64().unwrap())
+        let encoded = encode_v2_frame_at(seq, &vp9, case["t_ms"].as_u64().unwrap())
             .unwrap_or_else(|e| panic!("[vp9 framing: {desc}] encode failed: {e}"));
         assert_eq!(
             encoded, expected_wire,
             "[vp9 framing: {desc}] wire mismatch"
         );
 
-        let (decoded_seq, decoded_vp9) = decode_v3_frame(&expected_wire)
+        let (decoded_seq, decoded_vp9) = decode_v2_frame(&expected_wire)
             .unwrap_or_else(|e| panic!("[vp9 framing: {desc}] decode failed: {e}"));
         assert_eq!(
             decoded_seq, seq,
@@ -120,7 +120,7 @@ fn verify_vp9(spec: &Value) {
     for case in invalid_wire_cases {
         let desc = case["description"].as_str().unwrap_or("unnamed");
         let wire = decode_hex(case["wire_hex"].as_str().expect("wire_hex"));
-        let res = decode_v3_frame(&wire);
+        let res = decode_v2_frame(&wire);
         assert!(
             res.is_err(),
             "[vp9 invalid_wire: {desc}] expected error, got {res:?}"

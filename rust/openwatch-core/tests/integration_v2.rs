@@ -2,9 +2,11 @@ use std::collections::BTreeMap;
 use std::process::Command;
 use std::time::Duration;
 
-use openwatch::mock::{MockV3Options, MockV3Server};
+#[path = "support/mock.rs"]
+mod mock;
+use mock::{MockV2Options, MockV2Server};
 use openwatch::{
-    decode_v3_frame, encode_v3_frame, parse_vp9_header, synthetic_vp9_delta,
+    decode_v2_frame, encode_v2_frame, parse_vp9_header, synthetic_vp9_delta,
     synthetic_vp9_keyframe, Answer, DebounceSpec, FilterEngine, FilterOptions, FrameResult, Kind,
     OpenWatchClient, Question, ReplayBuffer, StreamConfig, StreamEvent, Value,
 };
@@ -113,12 +115,12 @@ fn parses_real_ffmpeg_libvpx_vp9_frames() {
 }
 
 #[test]
-fn v3_frame_encoding_and_replay_buffer_keyframe_alignment() {
+fn v2_frame_encoding_and_replay_buffer_keyframe_alignment() {
     let kf = synthetic_vp9_keyframe(640, 360, &[1, 2, 3]);
     let delta = synthetic_vp9_delta(&[4, 5]);
 
-    let encoded = encode_v3_frame(42, &kf).unwrap();
-    let (seq, payload) = decode_v3_frame(&encoded).unwrap();
+    let encoded = encode_v2_frame(42, &kf).unwrap();
+    let (seq, payload) = decode_v2_frame(&encoded).unwrap();
     assert_eq!(seq, 42);
     assert_eq!(payload, kf.as_slice());
 
@@ -278,8 +280,8 @@ fn filter_engine_all_eight_canonical_filters() {
 }
 
 #[tokio::test]
-async fn live_v3_stream_end_to_end_all_question_kinds() {
-    let server = MockV3Server::start(MockV3Options::default()).await.unwrap();
+async fn live_v2_stream_end_to_end_all_question_kinds() {
+    let server = MockV2Server::start(MockV2Options::default()).await.unwrap();
     let client = OpenWatchClient::new("test-key", Some(&server.base_url())).unwrap();
 
     let config = StreamConfig {
@@ -376,10 +378,10 @@ async fn live_v3_stream_end_to_end_all_question_kinds() {
 }
 
 #[tokio::test]
-async fn live_v3_stream_auto_reconnects_and_replays_from_keyframe() {
+async fn live_v2_stream_auto_reconnects_and_replays_from_keyframe() {
     // Force server to close with 1011 right after seq 2; client must reconnect
     // and replay from keyframe seq 0, then continue seamlessly to seq 3!
-    let server = MockV3Server::start(MockV3Options {
+    let server = MockV2Server::start(MockV2Options {
         drop_once_after_seq: Some(2),
         reconnect_ack_seq: 0,
         ..Default::default()
@@ -443,10 +445,10 @@ async fn live_v3_stream_auto_reconnects_and_replays_from_keyframe() {
 
 #[tokio::test]
 async fn h4_frames_sent_during_reconnect_are_not_duplicated() {
-    let server = MockV3Server::start(MockV3Options {
+    let server = MockV2Server::start(MockV2Options {
         drop_once_after_seq: Some(1),
         reconnect_ack_seq: 0,
-        close_on_reconnect_code: None,
+        ..Default::default()
     })
     .await
     .unwrap();
@@ -513,10 +515,11 @@ async fn h4_frames_sent_during_reconnect_are_not_duplicated() {
 
 #[tokio::test]
 async fn h5_permanent_close_4001_on_reconnect_fails_immediately() {
-    let server = MockV3Server::start(MockV3Options {
+    let server = MockV2Server::start(MockV2Options {
         drop_once_after_seq: Some(0),
         reconnect_ack_seq: 0,
         close_on_reconnect_code: Some(4001),
+        ..Default::default()
     })
     .await
     .unwrap();
@@ -743,7 +746,7 @@ async fn n4_n7_n12_idle_second_drop_unknown_server_msgs_and_single_delete() {
                     while let Some(Ok(msg)) = ws.next().await {
                         match msg {
                             Message::Binary(data) => {
-                                if let Ok((seq, _)) = decode_v3_frame(&data) {
+                                if let Ok((seq, _)) = decode_v2_frame(&data) {
                                     let res = serde_json::json!({
                                         "type": "result",
                                         "seq": seq,
@@ -848,4 +851,64 @@ async fn n4_n7_n12_idle_second_drop_unknown_server_msgs_and_single_delete() {
         "N12: close() DELETE must be single best-effort attempt with no retry loop"
     );
     srv_handle.abort();
+}
+
+async fn check_rejected_reconnect(status: u16, stall_on_ping: bool) {
+    let server = MockV2Server::start(MockV2Options {
+        drop_once_after_seq: (!stall_on_ping).then_some(0),
+        reject_reconnect: Some(status),
+        stall_on_ping,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let client = OpenWatchClient::new("test-key", Some(&server.base_url())).unwrap();
+    let config = StreamConfig {
+        model: "span-03".to_string(),
+        res: 640,
+        questions: vec![Question {
+            id: "door".into(),
+            text: "is the door open?".into(),
+            kind: Kind::YesNo,
+        }],
+        answers_per_s: Default::default(),
+        metadata: BTreeMap::new(),
+    };
+
+    let stream = client.connect(config, BTreeMap::new()).await.unwrap();
+
+    if stall_on_ping {
+        tokio::time::pause();
+        for _ in 0..33 {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+        }
+        tokio::time::resume();
+    } else {
+        stream
+            .send_vp9(synthetic_vp9_keyframe(640, 360, &[1]))
+            .unwrap();
+    }
+    let err = stream
+        .receive_result(Some(Duration::from_secs(4)))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, openwatch::OpenWatchError::Api{status:Some(code),..} if code==status),
+        "{err:?}"
+    );
+    stream.close().await.unwrap();
+    server.stop();
+}
+#[tokio::test]
+async fn reconnect_preserves_permanent_http_errors() {
+    for code in [401, 404] {
+        check_rejected_reconnect(code, false).await;
+    }
+}
+#[tokio::test]
+async fn heartbeat_detects_half_open_websocket() {
+    check_rejected_reconnect(401, true).await;
 }

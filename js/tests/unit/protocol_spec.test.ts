@@ -1,5 +1,5 @@
 /**
- * Shared Span-03 v3 protocol conformance tests (`spec/protocol/*.json`).
+ * Shared Span-03 v2 protocol conformance tests (`spec/protocol/*.json`).
  *
  * Auto-discovers and asserts 100% of every JSON file in `spec/protocol/`:
  * - `vp9.json`
@@ -14,23 +14,23 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  V3Error,
-  V3_HTTP_RETRY_STATUSES,
-  V3_LIMITS,
-  V3_STREAM_STATES,
-  V3_TIMEOUTS_S,
+  OpenWatchError,
+  HTTP_RETRY_STATUSES,
+  LIMITS,
+  STREAM_STATES,
+  TIMEOUTS_S,
   Vp9ReplayBuffer,
   classifyCloseCode,
   classifyHttpError,
-  decodeV3Frame,
-  encodeV3Frame,
+  decodeFrame,
+  encodeFrame,
   parseVp9Header,
   syntheticVp9Delta,
   syntheticVp9Keyframe,
-  validateV3Question,
+  validateQuestion,
   type CloseAction,
-  type V3HttpErrorType,
-} from "../../src/index.js";
+  type HttpErrorType,
+} from "../../src/streaming.js";
 
 const SPEC_DIR = join(import.meta.dirname, "../../../spec/protocol");
 
@@ -110,7 +110,7 @@ interface CloseCodeSpec {
 interface HttpErrorCase {
   status: number;
   body_code: string;
-  error_type: V3HttpErrorType;
+  error_type: HttpErrorType;
   retryable: boolean;
 }
 
@@ -162,7 +162,7 @@ for (const file of discoveredFiles) {
           it(c.description, () => {
             const bytes = fromHex(c.hex);
             if (!c.ok) {
-              expect(() => parseVp9Header(bytes)).toThrow(V3Error);
+              expect(() => parseVp9Header(bytes)).toThrow(OpenWatchError);
               return;
             }
             const info = parseVp9Header(bytes);
@@ -179,10 +179,10 @@ for (const file of discoveredFiles) {
         for (const c of vp9Spec.framing_cases) {
           it(c.description, () => {
             const vp9 = fromHex(c.vp9_hex);
-            const wire = encodeV3Frame(c.seq, vp9, c.t_ms);
+            const wire = encodeFrame(c.seq, vp9, c.t_ms);
             expect(toHex(wire)).toBe(c.wire_hex);
 
-            const decoded = decodeV3Frame(fromHex(c.wire_hex));
+            const decoded = decodeFrame(fromHex(c.wire_hex));
             expect(decoded.seq).toBe(c.seq);
             expect(toHex(decoded.vp9)).toBe(c.vp9_hex);
           });
@@ -192,7 +192,7 @@ for (const file of discoveredFiles) {
       describe("invalid_wire_cases", () => {
         for (const c of vp9Spec.invalid_wire_cases) {
           it(c.description, () => {
-            expect(() => decodeV3Frame(fromHex(c.wire_hex))).toThrow(V3Error);
+            expect(() => decodeFrame(fromHex(c.wire_hex))).toThrow(OpenWatchError);
           });
         }
       });
@@ -211,7 +211,7 @@ for (const file of discoveredFiles) {
             if (step.op === "push_keyframe" || step.op === "push_delta") {
               const payload = step.op === "push_keyframe" ? kf : delta;
               if (step.expect_error) {
-                expect(() => buf.push(payload)).toThrow(V3Error);
+                expect(() => buf.push(payload)).toThrow(OpenWatchError);
               } else {
                 expect(buf.push(payload)).toBe(step.expect_seq);
               }
@@ -279,7 +279,7 @@ for (const file of discoveredFiles) {
       describe("valid_cases", () => {
         for (const c of questionsSpec.valid_cases) {
           it(c.description, () => {
-            const validated = validateV3Question(c.question);
+            const validated = validateQuestion(c.question);
             expect(validated).toEqual(c.question);
           });
         }
@@ -288,7 +288,7 @@ for (const file of discoveredFiles) {
       describe("invalid_cases", () => {
         for (const c of questionsSpec.invalid_cases) {
           it(c.description, () => {
-            expect(() => validateV3Question(c.question)).toThrow(V3Error);
+            expect(() => validateQuestion(c.question)).toThrow(OpenWatchError);
           });
         }
       });
@@ -298,14 +298,14 @@ for (const file of discoveredFiles) {
     const smSpec = loadSpec<StateMachineSpec>(file);
     describe(`spec/protocol/${file}`, () => {
       it("matches canonical states, timeouts, limits, and HTTP retry statuses", () => {
-        expect([...V3_STREAM_STATES]).toEqual(smSpec.states);
-        expect(V3_TIMEOUTS_S).toEqual(smSpec.timeouts_s);
-        expect(V3_LIMITS).toEqual(smSpec.limits);
-        expect([...V3_HTTP_RETRY_STATUSES]).toEqual(smSpec.http_retry_statuses);
+        expect([...STREAM_STATES]).toEqual(smSpec.states);
+        expect(TIMEOUTS_S).toEqual(smSpec.timeouts_s);
+        expect(LIMITS).toEqual(smSpec.limits);
+        expect([...HTTP_RETRY_STATUSES]).toEqual(smSpec.http_retry_statuses);
       });
 
       it("every transition references valid canonical states", () => {
-        const stateSet = new Set<string>(V3_STREAM_STATES);
+        const stateSet = new Set<string>(STREAM_STATES);
         for (const t of smSpec.transitions) {
           expect(stateSet.has(t.from)).toBe(true);
           expect(stateSet.has(t.to)).toBe(true);

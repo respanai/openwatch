@@ -21,71 +21,19 @@ shared conformance spec:
 | `integer` | `number` | `True` | Round smoothed count levels to whole numbers (round-half-to-even). |
 | `min_conf` / `minConf` | all | `None` | Ignore observations with confidence below this threshold (`min_conf` is also accepted in TS). |
 
-## Configuring Filters on `client.live.connect()`
-
-Pass `filters` keyed by watch name alongside `watches`:
-
-**Python**
+## Configure filters by question ID
 
 ```python
-from openwatch import OpenWatch
-
-watches = {
-    "person_enters": {"type": "moment", "text": "a person enters the room"},
-    "door_open": {"type": "yes_no", "text": "the door is open"},
-    "queue_len": {"type": "number", "text": "people waiting in line"},
-}
-
-filters = {
-    "person_enters": {"throttle": 5.0, "min_conf": 0.75},
-    "door_open": {"debounce": (0.6, 1.0), "hysteresis": (0.7, 0.4), "timeout": 10.0},
-    "queue_len": {"window": 2.0, "deadband": 1.0, "integer": True},
-}
-
-async with (
-    OpenWatch() as client,
-    client.live.connect(watches=watches, filters=filters) as stream,
-):
-    await stream.send(frame)
+questions = [{"id": "door", "type": "yes_no", "text": "Is the door open?"}]
+filters = {"door": {"debounce": (0.6, 1.0), "hysteresis": (0.7, 0.4)}}
+stream = await client.connect(questions=questions, filters=filters)
 ```
-
-**TypeScript**
 
 ```ts
-import { OpenWatch } from "openwatch";
-
-const watches = {
-  person_enters: { type: "moment", text: "a person enters the room" },
-  door_open: { type: "yes_no", text: "the door is open" },
-  queue_len: { type: "number", text: "people waiting in line" },
-} as const;
-
-const filters = {
-  person_enters: { throttle: 5.0, minConf: 0.75 },
-  door_open: { debounce: [0.6, 1.0] as const, hysteresis: [0.7, 0.4] as const, timeout: 10.0 },
-  queue_len: { window: 2.0, deadband: 1.0, integer: true },
-};
-
-const client = new OpenWatch();
-const stream = await client.live.connect({ watches, filters });
-await stream.send(frame);
-await stream.close();
+const stream = await client.connect({
+  questions: [{ id: "door", type: "yes_no", text: "Is the door open?" }],
+  filters: { door: { debounce: [0.6, 1.0], hysteresis: [0.7, 0.4] } },
+});
 ```
 
-## Tuning Without Re-Running Inference
-
-In Python, record a live run once (`client.live.connect(..., record="run.jsonl")`) and iterate on
-filter settings offline with `replay()`:
-
-```python
-from openwatch import replay
-
-result = replay(
-    "run.jsonl",
-    options={
-        "door_open": {"debounce": (0.8, 1.5), "hysteresis": (0.75, 0.45)},
-        "queue_len": {"window": 3.0, "deadband": 1.0},
-    },
-)
-print(result.timeline.to_text())
-```
+With these settings the door must stay open for 0.6 seconds before the state starts and closed for 1 second before it ends. Run the [recording example](features.md) to compare thresholds offline.

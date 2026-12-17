@@ -6,7 +6,7 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * Keyframe-aligned VP9 replay buffer for Span-03 v3 reconnect and GPU failover recovery.
+ * Keyframe-aligned VP9 replay buffer for Span-03 v2 reconnect and GPU failover recovery.
  *
  * <p>Guarantees:
  * <ul>

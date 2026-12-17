@@ -1,4 +1,4 @@
-"""Shared Span-03 v3 protocol conformance tests (``spec/protocol/*.json``).
+"""Shared Span-03 v2 protocol conformance tests (``spec/protocol/*.json``).
 
 Auto-discovers and executes EVERY JSON vector file in ``spec/protocol/``:
 ``vp9.json``, ``replay_buffer.json``, ``close_codes.json``, ``http_errors.json``,
@@ -14,7 +14,7 @@ from typing import Any, get_args
 import pytest
 
 from openwatch.client.ws import _ws_closed_from_handshake_exc
-from openwatch.v3 import (
+from openwatch.streaming import (
     ACK_INTERVAL_S,
     DEFAULT_HOLD_SECONDS,
     END_DRAIN_TIMEOUT_S,
@@ -25,16 +25,16 @@ from openwatch.v3 import (
     MAX_RESULT_QUEUE,
     WS_CONNECT_TIMEOUT_S,
     FilterEngine,
+    OpenWatchError,
     ReplayBuffer,
     StreamState,
-    V3Error,
     _build_stream_config,
     _build_ws_attach_url,
     _validate_server_message,
     classify_close_code,
     classify_http_error,
-    decode_v3_frame,
-    encode_v3_frame,
+    decode_frame,
+    encode_frame,
     is_vp9_keyframe,
     parse_vp9_header,
     synthetic_vp9_delta,
@@ -82,9 +82,9 @@ def test_all_protocol_spec_files_are_discovered_and_handled() -> None:
 def test_vp9_parse_spec(case: dict[str, Any]) -> None:
     data = bytes.fromhex(case["hex"])
     if not case["ok"]:
-        with pytest.raises(V3Error):
+        with pytest.raises(OpenWatchError):
             parse_vp9_header(data)
-        with pytest.raises(V3Error):
+        with pytest.raises(OpenWatchError):
             is_vp9_keyframe(data)
         return
 
@@ -106,10 +106,10 @@ def test_vp9_framing_spec(case: dict[str, Any]) -> None:
     vp9 = bytes.fromhex(case["vp9_hex"])
     expected_wire = bytes.fromhex(case["wire_hex"])
 
-    wire = encode_v3_frame(seq, vp9, case["t_ms"])
+    wire = encode_frame(seq, vp9, case["t_ms"])
     assert wire == expected_wire
 
-    decoded_seq, decoded_vp9 = decode_v3_frame(wire)
+    decoded_seq, decoded_vp9 = decode_frame(wire)
     assert decoded_seq == seq
     assert decoded_vp9 == vp9
 
@@ -120,8 +120,8 @@ def test_vp9_framing_spec(case: dict[str, Any]) -> None:
 )
 def test_vp9_invalid_wire_spec(case: dict[str, Any]) -> None:
     wire = bytes.fromhex(case["wire_hex"])
-    with pytest.raises(V3Error):
-        decode_v3_frame(wire)
+    with pytest.raises(OpenWatchError):
+        decode_frame(wire)
 
 
 def test_synthetic_vp9_matches_spec_vectors() -> None:
@@ -146,14 +146,14 @@ def test_replay_buffer_spec(case: dict[str, Any]) -> None:
         op = step["op"]
         if op == "push_keyframe":
             if step.get("expect_error"):
-                with pytest.raises(V3Error):
+                with pytest.raises(OpenWatchError):
                     buf.push(kf)
             else:
                 seq = buf.push(kf)
                 assert seq == step["expect_seq"]
         elif op == "push_delta":
             if step.get("expect_error"):
-                with pytest.raises(V3Error):
+                with pytest.raises(OpenWatchError):
                     buf.push(delta)
             else:
                 seq = buf.push(delta)
@@ -248,9 +248,9 @@ def test_questions_valid_spec(case: dict[str, Any]) -> None:
     [pytest.param(c, id=c["description"]) for c in _QUESTIONS_SPEC["invalid_cases"]],
 )
 def test_questions_invalid_spec(case: dict[str, Any]) -> None:
-    """S2: Invalid questions from spec/protocol/questions.json are rejected with V3Error."""
+    """S2: Invalid questions from spec/protocol/questions.json are rejected with OpenWatchError."""
     q = case["question"]
-    with pytest.raises(V3Error) as exc_info:
+    with pytest.raises(OpenWatchError) as exc_info:
         _build_stream_config(
             None,
             questions=[q],
@@ -261,7 +261,7 @@ def test_questions_invalid_spec(case: dict[str, Any]) -> None:
             metadata=None,
         )
     assert exc_info.value.code == "invalid_config"
-    with pytest.raises(V3Error):
+    with pytest.raises(OpenWatchError):
         FilterEngine([q])
 
 
@@ -284,8 +284,8 @@ def test_state_machine_spec_constants_and_states() -> None:
     assert frozenset(_STATE_MACHINE_SPEC["http_retry_statuses"]) == HTTP_RETRY_STATUSES
 
 
-def test_handshake_503_and_429_are_retryable_in_v3_py1() -> None:
-    """PY1: HTTP 429 and 503 on WS upgrade map to retryable close dispositions in v3."""
+def test_handshake_503_and_429_are_retryable_in_v2_py1() -> None:
+    """PY1: HTTP 429 and 503 on WS upgrade map to retryable close dispositions in v2."""
 
     class _Resp:
         def __init__(self, status_code: int) -> None:
@@ -387,7 +387,7 @@ def test_ws_attach_url_replaces_existing_token_and_ack_py2() -> None:
 def test_validate_server_message_rejects_malformed_p2_py2(raw: str | bytes) -> None:
     """P2 + PY2: Strict validation rejects malformed JSON, missing seq, and bad answer types."""
     kinds = {"door": "yes_no", "people": "count"}
-    with pytest.raises(V3Error) as exc_info:
+    with pytest.raises(OpenWatchError) as exc_info:
         _validate_server_message(raw, kinds)
     assert exc_info.value.code == "protocol_error"
 
@@ -406,14 +406,14 @@ def test_validate_server_message_ignores_unknown_type_n7() -> None:
 def test_v2_frame_size_and_time_bounds() -> None:
     header = synthetic_vp9_keyframe(640, 360)
     vp9 = header + bytes((1 << 20) - len(header))
-    wire = encode_v3_frame(0, vp9, (1 << 64) - 1)
+    wire = encode_frame(0, vp9, (1 << 64) - 1)
     assert wire[:16] == bytes(8) + b"\xff" * 8
     assert wire[16:] == vp9
-    with pytest.raises(V3Error):
-        encode_v3_frame(0, vp9 + b"x", 0)
+    with pytest.raises(OpenWatchError):
+        encode_frame(0, vp9 + b"x", 0)
     for t_ms in [-1, 1 << 64]:
-        with pytest.raises(V3Error):
-            encode_v3_frame(0, header, t_ms)
+        with pytest.raises(OpenWatchError):
+            encode_frame(0, header, t_ms)
 
 
 def test_v2_stream_body() -> None:
@@ -431,7 +431,7 @@ def test_v2_stream_body() -> None:
     assert "fps" not in config
     assert config["answers_per_s"] == rates
     for invalid in [5, {"yes_no": -1}, {"boxes": 256}, {"other": 1}, {"count": True}]:
-        with pytest.raises(V3Error):
+        with pytest.raises(OpenWatchError):
             _build_stream_config(
                 {"answers_per_s": invalid},
                 questions=[question],

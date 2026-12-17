@@ -1,7 +1,8 @@
 /** openwatch: build real-time video applications and agents on Span-03. */
 
 export { VERSION } from "./version.js";
-export * from "./client/index.js";
+export type { AskResult, Where } from "./client/types.js";
+export { imageBytes, sniffImageType, type FrameData, type ImageType } from "./client/image.js";
 export {
   Category,
   Condition,
@@ -23,84 +24,31 @@ export {
   type WatchType,
   type WatchesInput,
 } from "./watches.js";
-export {
-  type AnySessionEvent,
-  CountChanged,
-  CustomEvent,
-  EventFired,
-  EventHub,
-  FrameAnswered,
-  HandlerFailed,
-  LeaseState,
-  SessionEnded,
-  SessionEvent,
-  SessionStateChanged,
-  SignalEvent,
-  StateEnded,
-  StateStarted,
-  VerificationCompleted,
-  WeightChanged,
-  withVerification,
-  type EventClass,
-  type EventsOf,
-  type Listener,
-  type SessionEndReason,
-  type SignalEventInit,
-  type StateEndReason,
-  type Verification,
-} from "./events.js";
 export { observation, observationsFrom, type Observation } from "./observations.js";
 export * from "./signals/index.js";
-export {
-  Handler,
-  HandlerRegistry,
-  type HandlerFn,
-  type HandlerMode,
-  type Target,
-} from "./handlers.js";
-export * from "./session/index.js";
 export * from "./sources/index.js";
 export { Timeline, type Segment } from "./timeline.js";
 export {
-  DEFAULT_MAX_BUFFER_BYTES,
-  DEFAULT_MAX_BUFFER_FRAMES,
-  DEFAULT_V3_BASE_URL,
-  DEFAULT_V3_MODEL,
+  CountChanged,
+  EventFired,
+  StateStarted,
+  StateEnded,
+  type SignalEvent,
+  type Verification,
+} from "./events.js";
+export {
   FilterEngine,
-  MAX_VP9_FRAME_BYTES,
-  V3Client,
-  V3Error,
-  V3Stream,
-  V3_FRAME_HEADER_BYTES,
-  V3_HTTP_RETRY_STATUSES,
-  V3_LIMITS,
-  V3_MAX_WS_BUFFERED_BYTES,
-  V3_STREAM_STATES,
-  V3_TIMEOUTS_S,
-  Vp9ReplayBuffer,
+  OpenWatch,
+  OpenWatchError,
+  Stream,
   WebCodecsVp9Encoder,
-  classifyCloseCode,
-  classifyHttpError,
-  decodeV3Frame,
-  encodeV3Frame,
-  parseVp9Header,
-  syntheticVp9Delta,
-  syntheticVp9Keyframe,
-  validateV3Config,
-  validateV3Question,
-  type BufferedVp9Frame,
-  type CloseAction,
-  type V3Answer,
-  type V3ClientOptions,
-  type V3CreateStreamResponse,
-  type V3FilterOptions,
-  type V3FrameResult,
-  type V3Heatmap,
-  type V3HttpErrorInfo,
-  type V3HttpErrorType,
-  type V3Question,
-  type V3QuestionKind,
-  type V3StreamConfig,
-  type V3StreamState,
-  type Vp9FrameInfo,
-} from "./v3.js";
+  type OpenWatchOptions,
+  type StreamConfig,
+  type FrameResult,
+  type Question,
+  type QuestionKind,
+  type FilterOptions,
+  type StreamState,
+  type Answer,
+  type CreateStreamResponse,
+} from "./streaming.js";

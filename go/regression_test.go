@@ -205,7 +205,7 @@ func TestN1IntegrationDeltasReplayedAfterCaughtUpAck(t *testing.T) {
 			if mt != websocket.BinaryMessage {
 				continue
 			}
-			seq, _, err := openwatch.DecodeV3Frame(data)
+			seq, _, err := openwatch.DecodeV2Frame(data)
 			if err != nil {
 				return
 			}
@@ -640,7 +640,7 @@ func TestN4IdleStreamSecondDropGetsFreshBudgetAndP3StillFails(t *testing.T) {
 						return
 					}
 					if mt == websocket.BinaryMessage {
-						seq, _, err := openwatch.DecodeV3Frame(data)
+						seq, _, err := openwatch.DecodeV2Frame(data)
 						if err != nil {
 							return
 						}
@@ -776,7 +776,7 @@ func TestN7ForwardCompatibleUnknownServerMsg(t *testing.T) {
 					return
 				}
 				if mt == websocket.BinaryMessage {
-					seq, _, err := openwatch.DecodeV3Frame(data)
+					seq, _, err := openwatch.DecodeV2Frame(data)
 					if err != nil {
 						return
 					}

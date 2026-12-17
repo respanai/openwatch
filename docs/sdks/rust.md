@@ -131,7 +131,7 @@ cargo test --workspace
 This runs:
 - `spec_conformance`: all 50 shared signal filter vectors (`spec/signals/*.json`) through `FilterEngine`
 - `protocol_conformance`: auto-discovers and verifies all 6 `spec/protocol/*.json` files (`vp9`, `replay_buffer`, `close_codes`, `http_errors`, `questions`, `state_machine`)
-- `integration_v3`: end-to-end tests including real `libvpx-vp9` parsing, reconnect/replay, concurrent sender ordering, and shared `spec/mock-server/server.mjs` scenario tests
+- `integration_v2`: end-to-end tests including real `libvpx-vp9` parsing, reconnect/replay, concurrent sender ordering, and shared `spec/mock-server/server.mjs` scenario tests
 
 ### Migrating image result handlers
 

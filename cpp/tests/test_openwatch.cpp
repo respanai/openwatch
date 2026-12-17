@@ -171,10 +171,10 @@ void run_protocol_vp9_spec(const fs::path& path) {
         auto vp9 = hex_to_bytes(c.at("vp9_hex").get<std::string>());
         auto expected_wire = hex_to_bytes(c.at("wire_hex").get<std::string>());
 
-        auto encoded = openwatch::encode_v3_frame(seq, vp9, c.at("t_ms").get<uint64_t>());
+        auto encoded = openwatch::encode_v2_frame(seq, vp9, c.at("t_ms").get<uint64_t>());
         OW_CHECK_MSG(encoded == expected_wire, desc);
 
-        auto [dec_seq, dec_vp9] = openwatch::decode_v3_frame(expected_wire);
+        auto [dec_seq, dec_vp9] = openwatch::decode_v2_frame(expected_wire);
         OW_CHECK_MSG(dec_seq == seq, desc);
         OW_CHECK_MSG(dec_vp9 == vp9, desc);
     }
@@ -186,11 +186,11 @@ void run_protocol_vp9_spec(const fs::path& path) {
         auto wire = hex_to_bytes(c.at("wire_hex").get<std::string>());
         bool threw = false;
         try {
-            (void)openwatch::decode_v3_frame(wire);
+            (void)openwatch::decode_v2_frame(wire);
         } catch (const openwatch::OpenWatchError&) {
             threw = true;
         }
-        OW_CHECK_MSG(threw, "expected decode_v3_frame to reject: " + desc);
+        OW_CHECK_MSG(threw, "expected decode_v2_frame to reject: " + desc);
     }
 
     auto kf = openwatch::synthetic_vp9_keyframe(1280, 720, {0xAA, 0xBB});
@@ -517,7 +517,7 @@ void test_all_protocol_specs_autodiscovered() {
 }
 
 // ============================================================================
-// 2. Shared Signal Conformance Tests (S2 auto-discover + S3 via v3 FilterEngine)
+// 2. Shared Signal Conformance Tests (S2 auto-discover + S3 via v2 FilterEngine)
 // ============================================================================
 
 json run_signal_case_via_filter_engine(const json& c) {
@@ -527,7 +527,7 @@ json run_signal_case_via_filter_engine(const json& c) {
     std::string watch_name = watch.value("name", "w");
     std::string watch_text = watch.value("text", "watch question");
 
-    // Map spec watch into v3 Question JSON.
+    // Map spec watch into v2 Question JSON.
     json q_type;
     if (watch_type == "choice") {
         q_type = json{{"choice", json::array({"a", "b"})}};
@@ -542,7 +542,7 @@ json run_signal_case_via_filter_engine(const json& c) {
         {{"id", watch_name}, {"text", watch_text}, {"type", q_type}}
     });
 
-    // Build v3 FilterEngine filter config (including signal compatibility check in SDK!).
+    // Build v2 FilterEngine filter config (including signal compatibility check in SDK!).
     json filter_opts = (c.contains("options") && c["options"].is_object())
         ? c["options"]
         : json::object();
@@ -552,7 +552,7 @@ json run_signal_case_via_filter_engine(const json& c) {
     }
     json filters = json{{watch_name, filter_opts}};
 
-    // Construct v3 FilterEngine (validates signal/watch compatibility and filter options!).
+    // Construct v2 FilterEngine (validates signal/watch compatibility and filter options!).
     openwatch::FilterEngine engine(questions, filters);
 
     json defaults = c.contains("defaults") ? c["defaults"] : json::object();
@@ -574,7 +574,7 @@ json run_signal_case_via_filter_engine(const json& c) {
             ? merged["source"].get<std::string>()
             : "span-03-v14";
 
-        // Encode observation as a v3 FrameResult answer.
+        // Encode observation as a v2 FrameResult answer.
         json ans_val = json::object();
         if (watch_type == "yes_no") {
             ans_val["yes_no"] = merged.contains("value") ? merged["value"] : json(nullptr);
@@ -635,7 +635,7 @@ json run_signal_case_via_filter_engine(const json& c) {
     };
 }
 
-void test_all_signal_specs_autodiscovered_via_v3_engine() {
+void test_all_signal_specs_autodiscovered_via_v2_engine() {
     auto files = discover_json_files(std::string(OPENWATCH_SPEC_DIR) + "/signals");
 
     size_t total = 0;
@@ -676,10 +676,10 @@ void test_all_signal_specs_autodiscovered_via_v3_engine() {
                 );
             }
         }
-        std::cout << "[PASS] spec/signals/" << fname << " via v3 FilterEngine (" << file_count << " cases)\n";
+        std::cout << "[PASS] spec/signals/" << fname << " via v2 FilterEngine (" << file_count << " cases)\n";
     }
     OW_CHECK(total == 50);
-    std::cout << "[PASS] Total signal conformance cases passed via v3 FilterEngine: " << total << "/50\n";
+    std::cout << "[PASS] Total signal conformance cases passed via v2 FilterEngine: " << total << "/50\n";
 }
 
 // ============================================================================
@@ -736,7 +736,7 @@ void test_filter_engine_and_bounded_events() {
     auto closed = engine.finish_json("stream_ended");
     OW_CHECK(closed.find("state_ended") != std::string::npos);
 
-    // P2: LocationMachine::update_v3 must not throw on non-numeric x/y/x0..y1
+    // P2: LocationMachine::update_v2 must not throw on non-numeric x/y/x0..y1
     openwatch::FilterEngine loc_eng(R"([
         {"id": "pts", "text": "pts?", "type": {"points": {"heatmap": false}}},
         {"id": "bxs", "text": "bxs?", "type": {"boxes": {"heatmap": false}}}
@@ -1108,10 +1108,10 @@ void test_shared_mock_server_scenarios() {
 }
 
 // ============================================================================
-// 5. Localhost Mock Span-03 v3 Server for P2 Raw JSON, Image, and CP2 Concurrency
+// 5. Localhost Mock Span-03 v2 Server for P2 Raw JSON, Image, and CP2 Concurrency
 // ============================================================================
 
-struct MockV3Options {
+struct MockV2Options {
     bool image_mode = false;
     uint64_t hold_seconds = 60;
     std::optional<std::string> raw_text_after_first_frame;
@@ -1138,9 +1138,9 @@ int pick_free_localhost_port() {
     return port;
 }
 
-class MockV3Server {
+class MockV2Server {
 public:
-    explicit MockV3Server(MockV3Options opts = {}) : opts_(std::move(opts)) {
+    explicit MockV2Server(MockV2Options opts = {}) : opts_(std::move(opts)) {
         ix::initNetSystem();
         for (int tries = 0; tries < 10; ++tries) {
             port_ = pick_free_localhost_port();
@@ -1170,10 +1170,10 @@ public:
             }
             server_.reset();
         }
-        OW_CHECK_MSG(false, "failed to bind MockV3Server to localhost port");
+        OW_CHECK_MSG(false, "failed to bind MockV2Server to localhost port");
     }
 
-    ~MockV3Server() { stop(); }
+    ~MockV2Server() { stop(); }
 
     std::string base_url() const { return "http://127.0.0.1:" + std::to_string(port_); }
 
@@ -1354,7 +1354,7 @@ private:
                 }.dump());
                 return;
             }
-            auto [seq, vp9] = openwatch::decode_v3_frame(
+            auto [seq, vp9] = openwatch::decode_v2_frame(
                 reinterpret_cast<const uint8_t*>(msg->str.data()),
                 msg->str.size()
             );
@@ -1382,7 +1382,7 @@ private:
         }
     }
 
-    MockV3Options opts_;
+    MockV2Options opts_;
     int port_ = 0;
     std::unique_ptr<ix::HttpServer> server_;
     mutable std::mutex mu_;
@@ -1408,9 +1408,9 @@ void test_p2_malformed_raw_server_json_never_terminates() {
     auto kf = openwatch::synthetic_vp9_keyframe(640, 360, {1});
 
     for (const auto& payload : payloads) {
-        MockV3Options opts;
+        MockV2Options opts;
         opts.raw_text_after_first_frame = payload;
-        MockV3Server server(opts);
+        MockV2Server server(opts);
         openwatch::OpenWatchClient client("test-key", server.base_url());
 
         auto stream = client.connect(config);
@@ -1433,9 +1433,9 @@ void test_p2_malformed_raw_server_json_never_terminates() {
 }
 
 void test_live_send_image_ingress() {
-    MockV3Options opts;
+    MockV2Options opts;
     opts.image_mode = true;
-    MockV3Server server(opts);
+    MockV2Server server(opts);
 
     openwatch::OpenWatchClient client("test-key", server.base_url());
     const std::string config = R"({
@@ -1466,7 +1466,7 @@ void test_live_send_image_ingress() {
 }
 
 void test_cp2_concurrent_close_and_receive_no_race() {
-    MockV3Server server;
+    MockV2Server server;
     openwatch::OpenWatchClient client("test-key", server.base_url());
     const std::string config = R"({
         "model": "span-03", "fps": 5, "res": 640,
@@ -1507,9 +1507,9 @@ void test_n3_n12_n15_http_retry_and_delete_semantics() {
 
     // N3: POST /v1/streams MUST NOT retry 500, 502, or 504, and MUST attach a hex Idempotency-Key.
     for (int non_retryable_status : {500, 502, 504}) {
-        MockV3Options opts;
+        MockV2Options opts;
         opts.post_status_sequence = {non_retryable_status};
-        MockV3Server server(opts);
+        MockV2Server server(opts);
         openwatch::OpenWatchClient client("test-key", server.base_url());
 
         bool threw = false;
@@ -1534,9 +1534,9 @@ void test_n3_n12_n15_http_retry_and_delete_semantics() {
 
     // N3: POST /v1/streams retries ONLY 429 and 503 with the same Idempotency-Key.
     {
-        MockV3Options opts;
+        MockV2Options opts;
         opts.post_status_sequence = {429, 503};
-        MockV3Server server(opts);
+        MockV2Server server(opts);
         openwatch::OpenWatchClient client("test-key", server.base_url());
 
         auto created = client.create_stream(config);
@@ -1550,9 +1550,9 @@ void test_n3_n12_n15_http_retry_and_delete_semantics() {
 
     // N12: DELETE on close() is a single best-effort request with no retry loop.
     {
-        MockV3Options opts;
+        MockV2Options opts;
         opts.delete_status = 503;
-        MockV3Server server(opts);
+        MockV2Server server(opts);
         openwatch::OpenWatchClient client("test-key", server.base_url());
 
         {
@@ -1568,9 +1568,9 @@ void test_n3_n12_n15_http_retry_and_delete_semantics() {
 
     // N15: Failed attach sends DELETE at most once (no double DELETE from connect() + ~Impl()).
     {
-        MockV3Options opts;
+        MockV2Options opts;
         opts.fail_attach_4001 = true;
-        MockV3Server server(opts);
+        MockV2Server server(opts);
         openwatch::OpenWatchClient client("test-key", server.base_url());
 
         bool threw = false;
@@ -1594,9 +1594,9 @@ void test_n3_n12_n15_http_retry_and_delete_semantics() {
 }
 
 void test_n4_idle_stream_survives_second_drop_after_hold_seconds() {
-    MockV3Options opts;
+    MockV2Options opts;
     opts.hold_seconds = 1;
-    MockV3Server server(opts);
+    MockV2Server server(opts);
     openwatch::OpenWatchClient client("test-key", server.base_url());
     const std::string config = R"({
         "model": "span-03", "fps": 5, "res": 640,
@@ -1646,10 +1646,10 @@ void test_n4_idle_stream_survives_second_drop_after_hold_seconds() {
 }
 
 void test_n7_unknown_server_message_ignored() {
-    MockV3Options opts;
+    MockV2Options opts;
     opts.extra_text_before_initial_ack = R"({"type":"stats","phase":"attach","fps":5.0})";
     opts.extra_text_before_result = R"({"type":"stats","fps":5.0,"dropped":0})";
-    MockV3Server server(opts);
+    MockV2Server server(opts);
 
     openwatch::OpenWatchClient client("test-key", server.base_url());
     const std::string config = R"({
@@ -1680,12 +1680,18 @@ void test_n7_unknown_server_message_ignored() {
 } // namespace
 
 int main() {
+    using openwatch::round_half_to_even;
+    OW_CHECK(round_half_to_even(2.5) == 2.0);
+    OW_CHECK(round_half_to_even(-3.5) == -4.0);
+    OW_CHECK(round_half_to_even(std::nextafter(2.5, 3.0)) == 3.0);
+    OW_CHECK(round_half_to_even(std::nextafter(3.5, 3.0)) == 3.0);
+    OW_CHECK(round_half_to_even(0x1p63) == 0x1p63);
     std::cout << "OpenWatch Pure C++17 SDK Test Suite (v" << openwatch::version() << ")\n";
     OW_CHECK(!openwatch::version().empty());
     test_base_url_precedence();
     test_vp9_source();
     test_all_protocol_specs_autodiscovered();
-    test_all_signal_specs_autodiscovered_via_v3_engine();
+    test_all_signal_specs_autodiscovered_via_v2_engine();
     test_filter_engine_and_bounded_events();
     test_shared_mock_server_scenarios();
     test_p2_malformed_raw_server_json_never_terminates();

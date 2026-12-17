@@ -63,7 +63,7 @@ func WithPongTimeout(d time.Duration) ClientOption {
 	}
 }
 
-// Client is an HTTP + WebSocket client for the OpenWatch Span-03 v3 API (/v1/streams).
+// Client is an HTTP + WebSocket client for the OpenWatch Span-03 v2 API (/v1/streams).
 type Client struct {
 	apiKey       string
 	baseURL      string
@@ -73,7 +73,7 @@ type Client struct {
 	pongTimeout  time.Duration
 }
 
-// NewClient constructs a new OpenWatch Span-03 v3 Client.
+// NewClient constructs a new OpenWatch Span-03 v2 Client.
 // A blank baseURL uses OPENWATCH_BASE_URL, then DefaultBaseURL.
 func NewClient(apiKey, baseURL string, opts ...ClientOption) (*Client, error) {
 	baseURL = strings.TrimSpace(baseURL)
@@ -198,7 +198,7 @@ func (c *Client) doHTTPWithRetry(ctx context.Context, buildReq func() (*http.Req
 	return c.doHTTP(ctx, httpMaxAttempts, IsHTTPRetryStatus, buildReq)
 }
 
-// CreateStream calls POST /v1/streams to create a Span-03 v3 stream.
+// CreateStream calls POST /v1/streams to create a Span-03 v2 stream.
 // Generates a per-call Idempotency-Key and retries ONLY explicit non-creation
 // responses (429 and 503), never 500/502/504 or transport errors (N3).
 func (c *Client) CreateStream(ctx context.Context, cfg StreamConfig) (*CreateStreamResponse, error) {
@@ -295,7 +295,7 @@ func (c *Client) deleteStreamOnce(ctx context.Context, streamID string) error {
 	return nil
 }
 
-// Connect creates a stream via POST /v1/streams and attaches to its Span-03 v3 WebSocket.
+// Connect creates a stream via POST /v1/streams and attaches to its Span-03 v2 WebSocket.
 // Connect waits for the server's initial ack (ws_initial_ack) before returning; if attach
 // fails before initial ack, it DELETEs the created stream and returns the error (P5).
 func (c *Client) Connect(ctx context.Context, cfg StreamConfig, filters map[string]FilterOptions) (*Stream, error) {
@@ -588,7 +588,7 @@ func (q *eventQueue) recv(ctx context.Context) (*StreamEvent, error) {
 	}
 }
 
-// Stream represents an active Span-03 v3 live stream with background WebSocket loop,
+// Stream represents an active Span-03 v2 live stream with background WebSocket loop,
 // periodic bidirectional acks, keyframe-aligned VP9 replay buffer, reconnect/resume,
 // and an integrated 8-Filter Engine.
 type Stream struct {
@@ -939,7 +939,7 @@ func (s *Stream) sendVP9(vp9 []byte, timestamp *uint64) (uint64, error) {
 		return 0, err
 	}
 	s.recordTime(seq, tMS)
-	encoded, err := EncodeV3FrameAt(seq, vp9, tMS)
+	encoded, err := EncodeV2FrameAt(seq, vp9, tMS)
 	if err != nil {
 		return 0, err
 	}
@@ -1418,9 +1418,11 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 						sendOK    = true
 					)
 					for _, f := range frames {
-						enc, encErr := EncodeV3FrameAt(f.Seq, f.VP9, f.TMS)
+						enc, encErr := EncodeV2FrameAt(f.Seq, f.VP9, f.TMS)
 						if encErr != nil {
-							continue
+							fatalErr = fmt.Errorf("cannot replay VP9 frame %d: %w", f.Seq, encErr)
+							sendOK = false
+							break
 						}
 						if err := writeWithDeadline(newConn, websocket.BinaryMessage, enc); err != nil {
 							sendOK = false

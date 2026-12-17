@@ -38,7 +38,7 @@ export interface VideoFrameLike {
   close(): void;
 }
 
-/** Anything accepted as one frame by `client.live.connect().send(...)` and `client.sendFrame(...)`. */
+/** Input types converted to encoded bytes by imageBytes(). */
 export type FrameData =
   | Blob
   | Uint8Array
@@ -59,7 +59,7 @@ const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 const RIFF_MAGIC = [0x52, 0x49, 0x46, 0x46] as const;
 const WEBP_MAGIC = [0x57, 0x45, 0x42, 0x50] as const;
 
-/** Content type of an encoded frame. `respan-v1` accepts JPEG, PNG and WebP. */
+/** Content type of an encoded frame. Image streams accept JPEG, PNG and WebP. */
 export function sniffImageType(bytes: Uint8Array): ImageType {
   if (startsWith(bytes, JPEG_MAGIC)) return "image/jpeg";
   if (startsWith(bytes, PNG_MAGIC)) return "image/png";

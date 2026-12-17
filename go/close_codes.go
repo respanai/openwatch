@@ -1,6 +1,6 @@
 package openwatch
 
-// CloseAction describes how the SDK must react to a Span-03 v3 WebSocket close code.
+// CloseAction describes how the SDK must react to a Span-03 v2 WebSocket close code.
 type CloseAction string
 
 const (
@@ -20,7 +20,7 @@ func (a CloseAction) Retryable() bool {
 }
 
 // ClassifyCloseCode classifies a WebSocket close code according to the canonical
-// Span-03 v3 close code policy (spec/protocol/close_codes.json).
+// Span-03 v2 close code policy (spec/protocol/close_codes.json).
 func ClassifyCloseCode(code int) CloseAction {
 	switch code {
 	case 1000:

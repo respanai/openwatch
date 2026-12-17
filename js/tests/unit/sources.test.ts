@@ -8,7 +8,7 @@ import {
   type Frame,
   type FrameEncoder,
 } from "../../src/index.js";
-import { JPEG, PNG, jpeg } from "../fakes/span03.js";
+import { JPEG, PNG, jpeg } from "../fakes/images.js";
 
 const frame = (t: number, data: Uint8Array = JPEG): Frame => ({
   data,

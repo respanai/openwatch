@@ -14,15 +14,11 @@ source: a change to an SDK updates its pages in the same pull request.
 - [Events and values](concepts/events.md) and [Filters](concepts/filters.md): turn flickering per-frame answers into
   stable state.
 
-## What OpenWatch does
+## Working with video
 
-| Part | What it solves |
-|---|---|
-| **Frame inputs** | Push OpenCV `cv2`/NumPy arrays, Pillow `PIL.Image`, PyAV/LiveKit `VideoFrame`, FFmpeg `LiveStream`/`Webcam`, browser `<video>`/`<canvas>`/`ImageBitmap`/`VideoFrame`, raw JPEG/PNG/WebP bytes or VP9 frames, with optional `max_fps` pacing, `transform` hooks and the `stream.ring` frame buffer. |
-| **Watches** | Ask plain-English questions (`yes_no`, `moment`, `choice`, `number`, `box`, `point`) with typed answers. |
-| **Events and filters** | Turn per-frame answers into stable events (`stream.events()`) and current values (`stream.values`) with eight filter parameters: `debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`, `integer` and `min_conf`. |
-| **Memory and `ask()`** | Ask the stream's running visual memory a follow-up question (`stream.ask(...)`) and export its history with `stream.timeline.to_text()`. |
-| **Offline replay (Python)** | Record raw answers once (`record="run.jsonl"`) and re-tune filters offline with `replay()`, with no extra inference. |
+- [Capture and encode frames](guides/sources-and-formats.md) or [stream a video file](guides/vp9-source.md).
+- [Verify detections and replay recordings](concepts/features.md).
+- [Connect a browser through your application server](guides/browser-proxy.md).
 
 ## SDKs
 

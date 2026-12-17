@@ -26,7 +26,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Thread-safe Span-03 v3 live WebSocket stream with explicit connection state machine,
+ * Thread-safe Span-03 v2 live WebSocket stream with explicit connection state machine,
  * background event loop, bidirectional acks, keyframe-aligned VP9 replay buffer,
  * zero-duplicate reconnect replay, persistent {@code hold_seconds} deadline,
  * strict server message validation, bounded queues, and integrated {@link FilterEngine}.
@@ -42,7 +42,7 @@ public final class OpenWatchStream implements AutoCloseable {
     private static final long ACK_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(ACK_INTERVAL_SECONDS);
 
     /**
-     * Canonical Span-03 v3 client connection state machine states ({@code spec/protocol/state_machine.json}).
+     * Canonical Span-03 v2 client connection state machine states ({@code spec/protocol/state_machine.json}).
      */
     public enum State {
         CONNECTING("connecting"),
@@ -136,7 +136,7 @@ public final class OpenWatchStream implements AutoCloseable {
     private Long lastPacedNanos;
     private volatile State state = State.OPEN;
     private volatile OpenWatchException lastError;
-    private boolean closeInitiated;
+    private volatile boolean closeInitiated;
     private volatile boolean workerExited;
 
     private final Object closeMonitor = new Object();
@@ -329,7 +329,7 @@ public final class OpenWatchStream implements AutoCloseable {
             }
             long seq = replay.push(vp9Bytes, tMs);
             recordTime(seq, tMs);
-            byte[] encoded = Vp9.encodeV3Frame(seq, vp9Bytes, tMs);
+            byte[] encoded = Vp9.encodeV2Frame(seq, vp9Bytes, tMs);
             lastPacedNanos = System.nanoTime();
             outboundQueued++;
             loopQueue.offer(new SendFrame(seq, encoded));
@@ -772,7 +772,7 @@ public final class OpenWatchStream implements AutoCloseable {
                                     replay.applyServerAck(ackSeq);
                                     List<ReplayBuffer.BufferedFrame> frames = replay.framesFrom(ackSeq);
                                     for (ReplayBuffer.BufferedFrame f : frames) {
-                                        toReplay.add(Vp9.encodeV3Frame(f.seq(), f.vp9(), f.tMs()));
+                                        toReplay.add(Vp9.encodeV2Frame(f.seq(), f.vp9(), f.tMs()));
                                         maxSeq = f.seq();
                                     }
                                 }

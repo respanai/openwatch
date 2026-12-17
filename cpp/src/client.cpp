@@ -158,7 +158,7 @@ bool is_finite_number(const nlohmann::json& v) {
     return std::isfinite(d);
 }
 
-/// Strict validation of a Span-03 v3 FrameResult `answers` array (P2).
+/// Strict validation of a Span-03 v2 FrameResult `answers` array (P2).
 bool validate_result_answers(const nlohmann::json& answers, std::string& err_out) {
     if (!answers.is_array()) {
         err_out = "result.answers must be an array";
@@ -969,11 +969,16 @@ struct LiveStream::Impl {
                                     to_replay.reserve(frames.size());
                                     for (const auto& f : frames) {
                                         try {
-                                            to_replay.push_back(encode_v3_frame(f.seq, f.vp9, f.t_ms));
-                                        } catch (...) {
+                                            to_replay.push_back(encode_v2_frame(f.seq, f.vp9, f.t_ms));
+                                        } catch (const std::exception& error) {
+                                            fatal_err = OpenWatchError(
+                                                ErrorCode::Protocol, "cannot replay VP9 frame " +
+                                                std::to_string(f.seq) + ": " + error.what());
+                                            break;
                                         }
                                     }
                                 }
+                                if (fatal_err) break;
                                 bool send_ok = true;
                                 for (const auto& enc : to_replay) {
                                     std::string bin(
@@ -1655,7 +1660,7 @@ std::optional<uint64_t> LiveStream::send_vp9(const std::vector<uint8_t>& vp9_byt
         }
         seq = impl->replay.push(vp9_bytes, t_ms);
         impl->record_time(seq, t_ms);
-        std::vector<uint8_t> encoded = encode_v3_frame(seq, vp9_bytes, t_ms);
+        std::vector<uint8_t> encoded = encode_v2_frame(seq, vp9_bytes, t_ms);
         impl->last_paced = std::chrono::steady_clock::now();
         impl->outbound.push_back(Impl::OutboundFrame{seq, std::move(encoded)});
     }

@@ -1,6 +1,6 @@
-//! Keyframe-aligned VP9 replay buffer for Span-03 v3 reconnect & GPU failover recovery.
+//! Keyframe-aligned VP9 replay buffer for Span-03 v2 reconnect & GPU failover recovery.
 //!
-//! Per Span-03 v3 design:
+//! Per Span-03 v2 design:
 //! * The first frame in a stream MUST be a VP9 keyframe.
 //! * Clients retain sent frames until the server sends `{"type":"ack","seq"}`.
 //! * On reconnect, the server sends its current `ack` as the first message; the client
@@ -26,7 +26,7 @@ pub struct BufferedFrame {
     pub vp9: Vec<u8>,
 }
 
-/// Client-side VP9 frame buffer retaining frames unacked by the Span-03 v3 controller.
+/// Client-side VP9 frame buffer retaining frames unacked by the Span-03 v2 controller.
 #[derive(Debug)]
 pub struct ReplayBuffer {
     frames: VecDeque<BufferedFrame>,

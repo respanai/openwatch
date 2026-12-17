@@ -1,5 +1,5 @@
 {
-  "$comment": "Canonical Span-03 v3 HTTP status and error code mapping shared across all six OpenWatch SDKs.",
+  "$comment": "Canonical Span-03 v2 HTTP status and error code mapping shared across all six OpenWatch SDKs.",
   "cases": [
     { "status": 400, "body_code": "invalid_request", "error_type": "invalid_request", "retryable": false },
     { "status": 401, "body_code": "unauthorized", "error_type": "auth", "retryable": false },

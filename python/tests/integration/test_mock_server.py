@@ -19,12 +19,13 @@ import httpx
 import pytest
 
 from openwatch.client.ws import WebSocketClosed, WebSocketConnection, default_ws_connect
-from openwatch.events import StateEnded
-from openwatch.v3 import (
+from openwatch.events import SignalEvent, StateEnded, Verification
+from openwatch.signals.verify import VerifierContext
+from openwatch.streaming import (
     MAX_EVENT_QUEUE,
     MAX_RESULT_QUEUE,
-    V3Client,
-    V3Error,
+    OpenWatch,
+    OpenWatchError,
     synthetic_vp9_delta,
     synthetic_vp9_keyframe,
 )
@@ -95,7 +96,7 @@ async def test_mock_scenario_normal(mock_server_url: str, monkeypatch: pytest.Mo
     delta = synthetic_vp9_delta()
 
     monkeypatch.setenv("OPENWATCH_BASE_URL", mock_server_url)
-    async with V3Client(api_key="test-key") as client:
+    async with OpenWatch(api_key="test-key") as client:
         stream = await client.connect(
             questions=_default_questions(),
             fps=5,
@@ -136,7 +137,7 @@ async def test_mock_scenario_drop_1011_once(mock_server_url: str) -> None:
     delta = synthetic_vp9_delta()
 
     async with (
-        V3Client(api_key="test-key", base_url=mock_server_url) as client,
+        OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
         await client.connect(
             questions=_default_questions(),
             fps=5,
@@ -174,7 +175,7 @@ async def test_mock_scenario_replay_duplicate_result_p4(mock_server_url: str) ->
     delta = synthetic_vp9_delta()
 
     async with (
-        V3Client(api_key="test-key", base_url=mock_server_url) as client,
+        OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
         await client.connect(
             questions=[{"id": "door", "text": "is the door open?", "type": "yes_no"}],
             filters={"door": {"debounce": 0.2}},
@@ -211,26 +212,26 @@ async def test_mock_scenario_ack_then_drop_loop_p3(mock_server_url: str) -> None
     await _reset(mock_server_url)
     start = time.monotonic()
 
-    async with V3Client(api_key="test-key", base_url=mock_server_url) as client:
+    async with OpenWatch(api_key="test-key", base_url=mock_server_url) as client:
         stream = await client.connect(
             questions=_default_questions(),
             fps=5,
             metadata={"scenario": "ack_then_drop_loop", "hold_seconds": 0.4},
         )
         try:
-            with pytest.raises(V3Error) as exc_info:
+            with pytest.raises(OpenWatchError) as exc_info:
                 await stream.receive(wait_s=5.0)
             assert exc_info.value.code == "transport"
             assert stream.state == "failed"
             assert stream.error is exc_info.value
 
             # P14: error is preserved on subsequent receive() calls.
-            with pytest.raises(V3Error) as exc_info2:
+            with pytest.raises(OpenWatchError) as exc_info2:
                 await stream.receive(wait_s=1.0)
             assert exc_info2.value is stream.error
 
             # P1: sending fails immediately once failed.
-            with pytest.raises(V3Error):
+            with pytest.raises(OpenWatchError):
                 await stream.send_vp9(synthetic_vp9_keyframe(320, 240))
         finally:
             await stream.close()
@@ -252,10 +253,10 @@ async def test_mock_scenario_fatal_on_connect_4001_p5(mock_server_url: str) -> N
         seen_ids.append(url.split("/v1/streams/")[1].split("/ws")[0])
         return await default_ws_connect(url, headers, subprotocols)
 
-    async with V3Client(
+    async with OpenWatch(
         api_key="test-key", base_url=mock_server_url, ws_connect=tracking_ws_connect
     ) as client:
-        with pytest.raises(V3Error) as exc_info:
+        with pytest.raises(OpenWatchError) as exc_info:
             await client.connect(
                 questions=_default_questions(),
                 fps=5,
@@ -276,7 +277,7 @@ async def test_mock_scenario_clean_close_1000_p1(mock_server_url: str) -> None:
     delta = synthetic_vp9_delta()
 
     async with (
-        V3Client(api_key="test-key", base_url=mock_server_url) as client,
+        OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
         await client.connect(
             questions=_default_questions(),
             fps=5,
@@ -299,11 +300,11 @@ async def test_mock_scenario_clean_close_1000_p1(mock_server_url: str) -> None:
         assert stream.error is None
 
         # P1: subsequent send_vp9 / send_image MUST fail immediately.
-        with pytest.raises(V3Error) as exc_info:
+        with pytest.raises(OpenWatchError) as exc_info:
             await stream.send_vp9(delta)
         assert exc_info.value.code == "closed"
 
-        with pytest.raises(V3Error) as exc_info2:
+        with pytest.raises(OpenWatchError) as exc_info2:
             await stream.send_image(b"\xff\xd8\xff\xd9")
         assert exc_info2.value.code == "closed"
 
@@ -315,7 +316,7 @@ async def test_mock_scenario_bad_answer_p2(mock_server_url: str) -> None:
     kf = synthetic_vp9_keyframe(640, 480)
 
     async with (
-        V3Client(api_key="test-key", base_url=mock_server_url) as client,
+        OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
         await client.connect(
             questions=_default_questions(),
             fps=5,
@@ -323,13 +324,13 @@ async def test_mock_scenario_bad_answer_p2(mock_server_url: str) -> None:
         ) as stream,
     ):
         assert await stream.send_vp9(kf) == 0
-        with pytest.raises(V3Error) as exc_info:
+        with pytest.raises(OpenWatchError) as exc_info:
             await stream.receive(wait_s=3.0)
         assert exc_info.value.code == "protocol_error"
         assert stream.state == "failed"
         assert stream.error is exc_info.value
         # P1: sending fails immediately once failed.
-        with pytest.raises(V3Error):
+        with pytest.raises(OpenWatchError):
             await stream.send_vp9(synthetic_vp9_delta())
 
 
@@ -340,7 +341,7 @@ async def test_mock_scenario_malformed_message_p2(mock_server_url: str) -> None:
     kf = synthetic_vp9_keyframe(640, 480)
 
     async with (
-        V3Client(api_key="test-key", base_url=mock_server_url) as client,
+        OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
         await client.connect(
             questions=[{"id": "q", "text": "is it there?", "type": "yes_no"}],
             fps=5,
@@ -348,7 +349,7 @@ async def test_mock_scenario_malformed_message_p2(mock_server_url: str) -> None:
         ) as stream,
     ):
         assert await stream.send_vp9(kf) == 0
-        with pytest.raises(V3Error) as exc_info:
+        with pytest.raises(OpenWatchError) as exc_info:
             await stream.receive(wait_s=3.0)
         assert exc_info.value.code == "protocol_error"
         assert stream.state == "failed"
@@ -362,7 +363,7 @@ async def test_mock_scenario_cold_start_429_p9(mock_server_url: str) -> None:
     kf = synthetic_vp9_keyframe(640, 480)
 
     async with (
-        V3Client(api_key="test-key", base_url=mock_server_url) as client,
+        OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
         await client.connect(
             questions=_default_questions(),
             fps=5,
@@ -384,7 +385,7 @@ async def test_mock_scenario_permanent_4001_on_reconnect_p16(mock_server_url: st
     start = time.monotonic()
 
     async with (
-        V3Client(api_key="test-key", base_url=mock_server_url) as client,
+        OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
         await client.connect(
             questions=_default_questions(),
             fps=5,
@@ -392,13 +393,13 @@ async def test_mock_scenario_permanent_4001_on_reconnect_p16(mock_server_url: st
         ) as stream,
     ):
         assert await stream.send_vp9(kf) == 0
-        with pytest.raises(V3Error) as exc_info:
+        with pytest.raises(OpenWatchError) as exc_info:
             await stream.receive(wait_s=5.0)
         assert exc_info.value.code == "unauthorized"
         assert stream.state == "failed"
         assert stream.error is exc_info.value
 
-        with pytest.raises(V3Error):
+        with pytest.raises(OpenWatchError):
             await stream.send_vp9(synthetic_vp9_delta())
 
     elapsed = time.monotonic() - start
@@ -413,7 +414,7 @@ async def test_send_vp9_never_drops_encoded_frames_with_max_fps_p6(mock_server_u
     delta = synthetic_vp9_delta()
 
     async with (
-        V3Client(api_key="test-key", base_url=mock_server_url) as client,
+        OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
         await client.connect(
             questions=_default_questions(),
             fps=5,
@@ -458,7 +459,7 @@ async def test_reattach_503_and_429_are_retried_py1(mock_server_url: str) -> Non
         return await default_ws_connect(url, headers, subprotocols)
 
     async with (
-        V3Client(
+        OpenWatch(
             api_key="test-key",
             base_url=mock_server_url,
             ws_connect=flaky_ws_connect,
@@ -486,7 +487,7 @@ async def test_reattach_503_and_429_are_retried_py1(mock_server_url: str) -> Non
 async def test_close_after_client_aclose_still_deletes_stream_py2(mock_server_url: str) -> None:
     """PY2: Calling stream.close() after client.aclose() still sends DELETE /v1/streams/{id}."""
     await _reset(mock_server_url)
-    client = V3Client(api_key="test-key", base_url=mock_server_url)
+    client = OpenWatch(api_key="test-key", base_url=mock_server_url)
     stream = await client.connect(
         questions=_default_questions(),
         fps=5,
@@ -516,13 +517,13 @@ async def test_ws_connect_timeout_enforced_p12(mock_server_url: str) -> None:
         raise AssertionError("unreachable")
 
     start = time.monotonic()
-    async with V3Client(
+    async with OpenWatch(
         api_key="test-key",
         base_url=mock_server_url,
         ws_connect=hanging_ws_connect,
         ws_connect_timeout_s=0.25,
     ) as client:
-        with pytest.raises(V3Error) as exc_info:
+        with pytest.raises(OpenWatchError) as exc_info:
             await client.connect(
                 questions=_default_questions(),
                 fps=5,
@@ -544,7 +545,7 @@ async def test_bounded_queues_preserve_terminal_state_ended_p8(mock_server_url: 
     kf = synthetic_vp9_keyframe(640, 480)
     delta = synthetic_vp9_delta()
 
-    async with V3Client(api_key="test-key", base_url=mock_server_url) as client:
+    async with OpenWatch(api_key="test-key", base_url=mock_server_url) as client:
         stream = await client.connect(
             questions=[{"id": "door", "text": "is the door open?", "type": "yes_no"}],
             filters={"door": {"debounce": 0.0}},
@@ -585,3 +586,30 @@ async def test_bounded_queues_preserve_terminal_state_ended_p8(mock_server_url: 
             isinstance(ev, StateEnded) and ev.name == "door" and ev.reason == "stream_ended"
             for ev in drained
         )
+
+
+async def test_required_verification_before_delivery(mock_server_url: str) -> None:
+    seen: list[str] = []
+
+    async def reject(event: SignalEvent, context: VerifierContext) -> Verification:
+        await asyncio.sleep(0.01)
+        seen.append(event.name)
+        return Verification(passed=False, source="review")
+
+    async with (
+        OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
+        await client.connect(
+            questions=[{"id": "door", "type": "yes_no", "text": "Open?"}],
+            filters={"door": {"debounce": 0}},
+        ) as stream,
+    ):
+        stream.signal("door").verify(reject, require=True)
+        await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
+        await stream.send_vp9(synthetic_vp9_delta())
+        for seq in range(2):
+            result = await stream.receive(wait_s=2)
+            assert result is not None
+            assert result["seq"] == seq
+        assert seen == ["door"]
+    assert await stream.receive_event(wait_s=0.1) is None
+    assert not stream.timeline.events()

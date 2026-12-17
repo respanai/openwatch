@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.1.0-alpha.7]
 
+- Breaking change. Use `OpenWatch.connect` for streaming. The old session client, upload and follow-up question APIs have been removed. Replace `V3Client` with `OpenWatch`.
+- Required verification now suppresses rejected events and their corresponding state endings.
+- Read `RESPAN_API_KEY` in Node and keep final state endings available to slow consumers.
 - Protocol v2 requires a compatible gateway. Each new VP9 frame carries a strictly increasing timestamp in milliseconds. Replays retain the original time.
 - Track image results by input index across reconnects, expose drop counts and report abnormal closes while draining.
 

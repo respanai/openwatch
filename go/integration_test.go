@@ -17,7 +17,7 @@ import (
 	openwatch "github.com/respanai/openwatch/go"
 )
 
-type mockV3Options struct {
+type mockV2Options struct {
 	dropOnceAfterSeq     *uint64
 	reconnectAckSeq      uint64
 	closeOnReconnectCode int
@@ -34,17 +34,17 @@ type mockStreamState struct {
 	deleted        bool
 }
 
-type mockV3Server struct {
+type mockV2Server struct {
 	srv     *httptest.Server
-	opts    mockV3Options
+	opts    mockV2Options
 	mu      sync.Mutex
 	streams map[string]*mockStreamState
 	dropped atomic.Bool
 	counter atomic.Uint64
 }
 
-func startMockV3Server(opts mockV3Options) *mockV3Server {
-	m := &mockV3Server{
+func startMockV2Server(opts mockV2Options) *mockV2Server {
+	m := &mockV2Server{
 		opts:    opts,
 		streams: make(map[string]*mockStreamState),
 	}
@@ -150,11 +150,11 @@ func startMockV3Server(opts mockV3Options) *mockV3Server {
 	return m
 }
 
-func (m *mockV3Server) close() {
+func (m *mockV2Server) close() {
 	m.srv.Close()
 }
 
-func (m *mockV3Server) receivedSeqs(streamID string) []uint64 {
+func (m *mockV2Server) receivedSeqs(streamID string) []uint64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st := m.streams[streamID]
@@ -166,14 +166,14 @@ func (m *mockV3Server) receivedSeqs(streamID string) []uint64 {
 	return out
 }
 
-func (m *mockV3Server) isDeleted(streamID string) bool {
+func (m *mockV2Server) isDeleted(streamID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st := m.streams[streamID]
 	return st != nil && st.deleted
 }
 
-func (m *mockV3Server) receivedImageCount(streamID string) int {
+func (m *mockV2Server) receivedImageCount(streamID string) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st := m.streams[streamID]
@@ -183,7 +183,7 @@ func (m *mockV3Server) receivedImageCount(streamID string) int {
 	return len(st.receivedImages)
 }
 
-func (m *mockV3Server) synthAnswers(cfg openwatch.StreamConfig, seq uint64) []openwatch.Answer {
+func (m *mockV2Server) synthAnswers(cfg openwatch.StreamConfig, seq uint64) []openwatch.Answer {
 	answers := make([]openwatch.Answer, 0, len(cfg.Questions))
 	for _, q := range cfg.Questions {
 		switch q.Kind.Type {
@@ -242,7 +242,7 @@ func (m *mockV3Server) synthAnswers(cfg openwatch.StreamConfig, seq uint64) []op
 	return answers
 }
 
-func (m *mockV3Server) handleWS(conn *websocket.Conn, streamID, token string, clientAck uint64) {
+func (m *mockV2Server) handleWS(conn *websocket.Conn, streamID, token string, clientAck uint64) {
 	defer conn.Close()
 
 	m.mu.Lock()
@@ -308,7 +308,7 @@ func (m *mockV3Server) handleWS(conn *websocket.Conn, streamID, token string, cl
 			st.lastSeqIn = &sCopy
 			m.mu.Unlock()
 		} else {
-			parsedSeq, _, err := openwatch.DecodeV3Frame(data)
+			parsedSeq, _, err := openwatch.DecodeV2Frame(data)
 			if err != nil {
 				_ = conn.WriteControl(websocket.CloseMessage,
 					websocket.FormatCloseMessage(4400, err.Error()),
@@ -355,7 +355,7 @@ func (m *mockV3Server) handleWS(conn *websocket.Conn, streamID, token string, cl
 }
 
 func TestIntegrationFullStreamLifecycle(t *testing.T) {
-	srv := startMockV3Server(mockV3Options{})
+	srv := startMockV2Server(mockV2Options{})
 	defer srv.close()
 
 	client, err := openwatch.NewClient("test-key", srv.srv.URL)
@@ -475,7 +475,7 @@ func TestIntegrationFullStreamLifecycle(t *testing.T) {
 }
 
 func TestIntegrationSendImageRawJPEGPath(t *testing.T) {
-	srv := startMockV3Server(mockV3Options{imageMode: true})
+	srv := startMockV2Server(mockV2Options{imageMode: true})
 	defer srv.close()
 
 	client, err := openwatch.NewClient("test-key", srv.srv.URL)
@@ -542,7 +542,7 @@ func TestIntegrationSendImageRawJPEGPath(t *testing.T) {
 
 func TestIntegrationH4ReconnectReplayZeroDuplicates(t *testing.T) {
 	dropAt := uint64(1)
-	srv := startMockV3Server(mockV3Options{
+	srv := startMockV2Server(mockV2Options{
 		dropOnceAfterSeq: &dropAt,
 		reconnectAckSeq:  0,
 	})
@@ -625,7 +625,7 @@ func TestIntegrationH4ReconnectReplayZeroDuplicates(t *testing.T) {
 
 func TestIntegrationH5PermanentClose4001FailsFast(t *testing.T) {
 	dropAt := uint64(0)
-	srv := startMockV3Server(mockV3Options{
+	srv := startMockV2Server(mockV2Options{
 		dropOnceAfterSeq:     &dropAt,
 		reconnectAckSeq:      0,
 		closeOnReconnectCode: 4001,

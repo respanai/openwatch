@@ -11,7 +11,7 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Span-03 v3 HTTP and WebSocket wire protocol models.
+ * Span-03 v2 HTTP and WebSocket wire protocol models.
  */
 public final class Protocol {
     public static final String DEFAULT_BASE_URL = "https://gateway.respan.ai";
@@ -25,7 +25,7 @@ public final class Protocol {
     private Protocol() {}
 
     /**
-     * Supported Span-03 v3 question and answer kinds.
+     * Supported Span-03 v2 question and answer kinds.
      */
     public enum Kind {
         YES_NO,

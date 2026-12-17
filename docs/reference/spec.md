@@ -25,7 +25,7 @@ single shared specification directory in CI.
 
 ## VP9 streaming protocol v2
 
-Create the stream with `POST /v1/streams`. Supply a model name or a pinned build, the longer edge in pixels (`res`), and your questions. Set the sampling rate locally on your source. The SDK class name `V3Client` stays the same.
+Create the stream with `POST /v1/streams`. Supply a model name or a pinned build, the longer edge in pixels (`res`), and your questions. Set the sampling rate locally on your source.
 
 Each binary message contains two unsigned 64-bit big-endian integers followed by one raw VP9 frame of at most 1 MiB. Start `seq` at zero with a keyframe. Increase it by one for each new frame. Set `t_ms` to the elapsed milliseconds since the stream began. New frames must have strictly increasing timestamps. Gaps are allowed. An equal or earlier timestamp on a new frame closes the socket with code `4400`. Replay must preserve the original sequence, timestamp and payload.
 

@@ -1,5 +1,5 @@
 {
-  "$comment": "Shared Span-03 v3 ReplayBuffer conformance cases: keyframe-first invariant, mid-GOP ack snapping, replay snapping, monotonic client_ack, and GOP-aligned capacity eviction.",
+  "$comment": "Shared Span-03 v2 ReplayBuffer conformance cases: keyframe-first invariant, mid-GOP ack snapping, replay snapping, monotonic client_ack, and GOP-aligned capacity eviction.",
   "cases": [
     {
       "description": "rejects delta as seq=0 (first frame must be a keyframe)",

@@ -657,7 +657,7 @@ impl LocationMachine {
         }
     }
 
-    fn update_v3(&mut self, value: &Value, conf: f64) {
+    fn update_v2(&mut self, value: &Value, conf: f64) {
         if let Some(min_c) = self.min_conf {
             if conf < min_c {
                 return;
@@ -910,7 +910,7 @@ impl FilterEngine {
                 ..Default::default()
             }),
             (Machine::Location(lm), val) => {
-                lm.update_v3(val, conf);
+                lm.update_v2(val, conf);
                 Vec::new()
             }
             _ => Vec::new(),

@@ -821,7 +821,7 @@ func (lm *LocationMachine) UpdateObs(obs SpecObservation) {
 	}
 }
 
-func (lm *LocationMachine) updateV3(value Value, conf float64) {
+func (lm *LocationMachine) updateV2(value Value, conf float64) {
 	if lm.minConf != nil && conf < *lm.minConf {
 		return
 	}
@@ -861,7 +861,7 @@ func (lm *LocationMachine) currentValue() any {
 }
 
 // QuestionFromWatch maps a canonical watch specification (type, id, text, options)
-// into a Span-03 v3 Question.
+// into a Span-03 v2 Question.
 func QuestionFromWatch(watchType, id, text string, options []string) (Question, error) {
 	if strings.TrimSpace(id) == "" {
 		id = "w"
@@ -1063,7 +1063,7 @@ func (fe *FilterEngine) ProcessAnswer(t float64, ans Answer) []StreamEvent {
 			Conf:   floatPtr(conf),
 		})
 	case slot.loc != nil:
-		slot.loc.updateV3(ans.Value, conf)
+		slot.loc.updateV2(ans.Value, conf)
 		return nil
 	default:
 		return nil
