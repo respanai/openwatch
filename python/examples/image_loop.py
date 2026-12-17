@@ -93,7 +93,14 @@ async def run_images(
         ):
             tasks.create_task(results(stream))
             tasks.create_task(events(stream))
+            # Image streams use the send clock. Preserve the source cadence for fast file decoders.
+            start: float | None = None
             async for frame in frames:
+                if start is None:
+                    start = time.monotonic() - frame.t
+                delay = start + frame.t - time.monotonic()
+                if delay > 0:
+                    await asyncio.sleep(delay)
                 sent = time.time()
                 seq = await stream.send_image(frame.data)
                 if seq is not None:

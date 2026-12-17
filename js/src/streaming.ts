@@ -1407,7 +1407,7 @@ export class Stream {
   }
 
   /**
-   * Push a raw JPEG/PNG/WebP image frame to an ingress edge transcoder (e.g. `span-ingress`).
+   * Push a raw JPEG/PNG/WebP image frame to an image-capable gateway.
    *
    * Skips local VP9 header validation so the edge container transcodes frames to VP9.
    * Frames sent during a reconnect are queued (bounded by `LIMITS.max_outbound_queue`)
@@ -2576,7 +2576,7 @@ export class WebCodecsVp9Encoder {
     };
     if (!g.VideoEncoder) {
       throw new OpenWatchError(
-        "WebCodecs VideoEncoder is not available in this runtime; use stream.sendImage() with span-ingress or encode VP9 with GStreamer/FFmpeg",
+        "WebCodecs VideoEncoder is not available in this runtime; use stream.sendImage() with image transcoding or encode VP9 with GStreamer/FFmpeg",
         "unsupported_runtime",
       );
     }
