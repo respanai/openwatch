@@ -7,7 +7,9 @@ import * as runtime from "react/jsx-runtime";
 import type { ReactNode } from "react";
 import remarkGfm from "remark-gfm";
 import { visit } from "unist-util-visit";
+import { drawDiagram } from "interspan/diagram";
 import { docsComponents } from "interspan/docs";
+import { highlight } from "interspan/highlight";
 import { DOCS, linkFrom } from "./docs";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -39,7 +41,7 @@ export async function renderPage(file: string): Promise<{ content: ReactNode; so
     format: "md",
     remarkPlugins: [remarkGfm, remarkDropTitle, remarkAnchors],
   } as Parameters<typeof evaluate>[1]);
-  const components = docsComponents({ href: linkFrom(file) });
+  const components = docsComponents({ href: linkFrom(file), highlight, diagram: drawDiagram });
   const Page = Content as unknown as (props: { components: typeof components }) => ReactNode;
   return { content: Page({ components }), source };
 }
