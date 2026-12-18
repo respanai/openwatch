@@ -98,7 +98,6 @@ const (
 	ErrorCodeAlreadyAttached ErrorCode = "already_attached"
 	ErrorCodeBadFrame        ErrorCode = "bad_frame"
 	ErrorCodeBadRequest      ErrorCode = "bad_request"
-	ErrorCodeInvalidInput    ErrorCode = "invalid_input"
 	ErrorCodeTransport       ErrorCode = "transport"
 	ErrorCodeServer          ErrorCode = "server"
 )
@@ -148,44 +147,15 @@ func ErrorCodeFromAPICode(code string, status int) ErrorCode {
 	}
 }
 
-// ErrorCodeFromWSClose maps a Span-03 v2 WebSocket close code to an ErrorCode.
+// ErrorCodeFromWSClose maps a WebSocket close to the SDK's detailed error code.
 func ErrorCodeFromWSClose(code int) ErrorCode {
-	switch code {
-	case 4001:
-		return ErrorCodeUnauthorized
-	case 4004:
-		return ErrorCodeNotFound
-	case 4009:
-		return ErrorCodeAlreadyAttached
-	case 4400:
-		return ErrorCodeBadFrame
-	case 4402:
-		return ErrorCodeOutOfCredits
-	case 1001, 1005, 1006, 1011, 1012, 1013:
-		return ErrorCodeTransport
-	default:
-		return ErrorCode(fmt.Sprintf("ws_%d", code))
-	}
+	return closePolicy(code).code
 }
 
-// ErrorTypeFromWSClose maps a Span-03 v2 WebSocket close code to its canonical (ErrorType, retryable).
+// ErrorTypeFromWSClose returns the category and retry policy for a WebSocket close.
 func ErrorTypeFromWSClose(code int) (ErrorType, bool) {
-	switch classifyCloseCode(code) {
-	case closeActionReconnect:
-		return ErrorTypeTransport, true
-	case closeActionFatalAuth:
-		return ErrorTypeAuth, false
-	case closeActionFatalNotFound:
-		return ErrorTypeNotFound, false
-	case closeActionFatalConflict:
-		return ErrorTypeConflict, false
-	case closeActionFatalProtocol:
-		return ErrorTypeProtocol, false
-	case closeActionFatalCredits:
-		return ErrorTypeOutOfCredits, false
-	default:
-		return ErrorTypeUnknown, false
-	}
+	policy := closePolicy(code)
+	return policy.kind, policy.action.Retryable()
 }
 
 // APIError represents an error returned by the OpenWatch HTTP API or WebSocket close code.

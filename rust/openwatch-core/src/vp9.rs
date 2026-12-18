@@ -50,13 +50,6 @@ impl<'a> BitReader<'a> {
     fn read_bit(&mut self) -> Option<u8> {
         self.read_bits(1).map(|v| v as u8)
     }
-
-    fn byte_align(&mut self) {
-        let rem = self.bit_pos % 8;
-        if rem != 0 {
-            self.bit_pos += 8 - rem;
-        }
-    }
 }
 
 /// Inspect a raw VP9 frame (no WebM/IVF container) and extract keyframe/profile/size metadata.
@@ -150,7 +143,6 @@ pub fn parse_vp9_header(bytes: &[u8]) -> Result<Vp9FrameInfo> {
     // frame_size(): 16-bit (width - 1), 16-bit (height - 1).
     let width = Some((r.read_bits(16).ok_vp9("truncated frame width")? + 1) as u16);
     let height = Some((r.read_bits(16).ok_vp9("truncated frame height")? + 1) as u16);
-    r.byte_align();
 
     Ok(Vp9FrameInfo {
         profile,

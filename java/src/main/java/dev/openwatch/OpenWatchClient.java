@@ -67,17 +67,13 @@ public final class OpenWatchClient implements AutoCloseable {
             throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "config must not be null");
         }
         config.validate();
-        String url = baseUrl + "/v1/streams";
         String bodyJson = config.toJson();
 
         String idempotencyKey = UUID.randomUUID().toString();
-        HttpRequest.Builder req = HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .timeout(HTTP_REQUEST_TIMEOUT)
+        HttpRequest.Builder req = request("/v1/streams", HTTP_REQUEST_TIMEOUT)
                 .header("Content-Type", "application/json")
                 .header("Idempotency-Key", idempotencyKey)
                 .POST(HttpRequest.BodyPublishers.ofString(bodyJson, StandardCharsets.UTF_8));
-        applyAuth(req);
 
         HttpResponse<String> resp = sendWithRetry(req.build(), true);
         if (resp.statusCode() >= 400) {
@@ -93,12 +89,8 @@ public final class OpenWatchClient implements AutoCloseable {
         if (streamId == null || streamId.isBlank()) {
             throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "streamId must not be empty");
         }
-        String url = baseUrl + "/v1/streams/" + encodePathSegment(streamId);
-        HttpRequest.Builder req = HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .timeout(HTTP_REQUEST_TIMEOUT)
+        HttpRequest.Builder req = request("/v1/streams/" + encodePathSegment(streamId), HTTP_REQUEST_TIMEOUT)
                 .GET();
-        applyAuth(req);
 
         HttpResponse<String> resp = sendWithRetry(req.build(), false);
         if (resp.statusCode() >= 400) {
@@ -114,12 +106,8 @@ public final class OpenWatchClient implements AutoCloseable {
         if (streamId == null || streamId.isBlank()) {
             return;
         }
-        String url = baseUrl + "/v1/streams/" + encodePathSegment(streamId);
-        HttpRequest.Builder req = HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .timeout(HTTP_REQUEST_TIMEOUT)
+        HttpRequest.Builder req = request("/v1/streams/" + encodePathSegment(streamId), HTTP_REQUEST_TIMEOUT)
                 .DELETE();
-        applyAuth(req);
 
         HttpResponse<String> resp = sendWithRetry(req.build(), false);
         int status = resp.statusCode();
@@ -136,12 +124,8 @@ public final class OpenWatchClient implements AutoCloseable {
         if (streamId == null || streamId.isBlank()) {
             return;
         }
-        String url = baseUrl + "/v1/streams/" + encodePathSegment(streamId);
-        HttpRequest.Builder req = HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .timeout(CLOSE_DELETE_TIMEOUT)
+        HttpRequest.Builder req = request("/v1/streams/" + encodePathSegment(streamId), CLOSE_DELETE_TIMEOUT)
                 .DELETE();
-        applyAuth(req);
 
         try {
             http.send(req.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
@@ -205,10 +189,12 @@ public final class OpenWatchClient implements AutoCloseable {
         // java.net.http.HttpClient does not require explicit closing on JDK 17.
     }
 
-    private void applyAuth(HttpRequest.Builder req) {
+    private HttpRequest.Builder request(String path, Duration timeout) {
+        HttpRequest.Builder req = HttpRequest.newBuilder(URI.create(baseUrl + path)).timeout(timeout);
         if (!apiKey.isEmpty()) {
             req.header("Authorization", "Bearer " + apiKey);
         }
+        return req;
     }
 
     private static boolean isCreateRetryableStatus(int status) {

@@ -22,92 +22,41 @@ export function attachWsUrl(
   return url.toString();
 }
 
-export function extractFatalHandshakeError(event: Event): OpenWatchError | null {
-  const ev = event as unknown as {
-    message?: unknown;
-    reason?: unknown;
-    status?: unknown;
-    statusCode?: unknown;
-    error?: unknown;
-  };
-  const errObj =
-    ev.error && typeof ev.error === "object"
-      ? (ev.error as {
-          message?: unknown;
-          status?: unknown;
-          statusCode?: unknown;
-          cause?: unknown;
-        })
-      : null;
-  const causeObj =
-    errObj?.cause && typeof errObj.cause === "object"
-      ? (errObj.cause as { message?: unknown; status?: unknown; statusCode?: unknown })
-      : null;
+// Some WebSocket adapters expose HTTP status on upgrade failure.
+// Standard browser events carry no status. Let their close code decide.
+const fatalUpgradeCodes = new Map([
+  [401, "fatal_auth"],
+  [403, "fatal_auth"],
+  [402, "fatal_credits"],
+  [404, "fatal_not_found"],
+  [409, "fatal_conflict"],
+]);
 
-  const numericCandidates = [
-    ev.status,
-    ev.statusCode,
-    errObj?.status,
-    errObj?.statusCode,
-    causeObj?.status,
-    causeObj?.statusCode,
-  ];
-  let status: number | null = null;
-  for (const cand of numericCandidates) {
-    if (typeof cand === "number" && Number.isInteger(cand)) {
-      status = cand;
-      break;
+function extractFatalHandshakeError(event: Event): OpenWatchError | null {
+  const messages: string[] = [];
+  let status: number | undefined;
+  const error: unknown = "error" in event ? event.error : null;
+  const cause = error && typeof error === "object" && "cause" in error ? error.cause : null;
+  for (const item of [event, error, cause]) {
+    if (!item || typeof item !== "object") continue;
+    const { status: value, statusCode, message, reason } = item as Record<string, unknown>;
+    for (const n of [value, statusCode]) {
+      if (typeof n === "number" && Number.isInteger(n)) status ??= n;
+    }
+    for (const text of [message, reason]) {
+      if (typeof text === "string" && text.trim()) messages.push(text);
     }
   }
-
-  const textParts = [ev.message, ev.reason, errObj?.message, causeObj?.message].filter(
-    (s): s is string => typeof s === "string" && s.trim().length > 0,
+  const message = messages.join("; ");
+  status ??= Number(
+    /(?:^|HTTP(?:\/[\d.]+)?|status(?:\s+code)?|unexpected\s+server\s+response)\s*:?\s*(\d{3})\b/i.exec(
+      message,
+    )?.[1],
   );
-  const combined = textParts.join("; ");
-
-  if (status === null && combined.length > 0) {
-    const match =
-      /(?:HTTP(?:\/[\d.]+)?|status(?:\s+code)?|unexpected\s+server\s+response)\s*:?\s*(401|402|403|404|409)\b/i.exec(
-        combined,
-      ) ?? /^\s*(401|402|403|404|409)\b/.exec(combined);
-    if (match?.[1]) {
-      status = Number.parseInt(match[1], 10);
-    }
-  }
-
-  if (status === 401 || status === 403) {
-    return new OpenWatchError(
-      combined || `WebSocket handshake HTTP ${status}`,
-      "fatal_auth",
-      status,
-      false,
-    );
-  }
-  if (status === 404) {
-    return new OpenWatchError(
-      combined || "WebSocket handshake HTTP 404",
-      "fatal_not_found",
-      404,
-      false,
-    );
-  }
-  if (status === 402) {
-    return new OpenWatchError(
-      combined || "WebSocket handshake HTTP 402",
-      "fatal_credits",
-      402,
-      false,
-    );
-  }
-  if (status === 409) {
-    return new OpenWatchError(
-      combined || "WebSocket handshake HTTP 409",
-      "fatal_conflict",
-      409,
-      false,
-    );
-  }
-  return null;
+  const code = fatalUpgradeCodes.get(status);
+  return code
+    ? new OpenWatchError(message || "WebSocket handshake HTTP " + status, code, status)
+    : null;
 }
 
 export function backoffMs(attempt: number): number {

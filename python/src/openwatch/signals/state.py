@@ -161,7 +161,7 @@ class StateSignal(Signal):
             return on_delay
         # Untracked ("no"): leaving a "yes" state takes the off delay; establishing the
         # initial "no" emits nothing, so it is accepted immediately.
-        return off_delay if self.active else 0.0
+        return off_delay if self._tracked(self._current) else 0.0
 
     def _end(self, t: float, reason: str, source: str) -> list[SignalEvent]:
         if not self.active or self._state_id is None:

@@ -13,13 +13,13 @@
  *   - "normal" (default): Validates VP9 keyframe-first & monotonic seqs, answers every frame, advances server ack, handles end cleanly.
  *   - "send_image": Accepts raw JPEG/PNG binary payloads (simulating span-ingress) and answers every frame.
  *   - "drop_1011_once": Drops the first WebSocket with close code 1011 after 2 frames, honours ?ack= on reattach, then answers all remaining frames.
- *   - "replay_duplicate_result": Drops first WS with 1011 after 2 frames, then intentionally re-sends result seq=0 on reattach to test client P4 deduplication.
- *   - "ack_then_drop_loop": Sends initial ack on every attach, then closes 1011 immediately to test P3 hold-deadline termination.
- *   - "fatal_on_connect_4001": Accepts WS upgrade, then immediately closes 4001 without sending initial ack (tests P5).
+ *   - "replay_duplicate_result": Drops first WS with 1011 after 2 frames, then intentionally re-sends result seq=0 on reattach to test client deduplication.
+ *   - "ack_then_drop_loop": Sends initial ack on every attach, then closes 1011 immediately to test hold-deadline termination.
+ *   - "fatal_on_connect_4001": Accepts WS upgrade, then immediately closes 4001 without sending initial ack.
  *   - "permanent_4001_on_reconnect": Drops first WS with 1011 after 1 frame, then closes reconnect with 4001 (bad token).
  *   - "clean_close_1000": Sends `ended` + close 1000 after 2 frames (verifies clients transition to closed and reject subsequent sends).
- *   - "bad_answer": Sends malformed answer values (stringified count, non-boolean yes_no, string confidence) to test strict P2/JV1 validation.
- *   - "malformed_message": Sends a malformed server JSON frame (`{"type":"result","seq":0,"answers":[{"question":"q","value":null}]}`) to test P2.
+ *   - "bad_answer": Sends malformed answer values (stringified count, non-boolean yes_no, string confidence) to test strict answer validation.
+ *   - "malformed_message": Sends a malformed server JSON frame (`{"type":"result","seq":0,"answers":[{"question":"q","value":null}]}`) to test message validation.
  *   - "cold_start_429": Returns HTTP 429 on first POST /v1/streams for a given cold_start_key, succeeds on second.
  *   - "one_time_token": Drops first WS with 1011 after 1 frame to force reconnect, then rejects reused token on second attach with 4001.
  *

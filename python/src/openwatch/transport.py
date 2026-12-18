@@ -56,7 +56,7 @@ async def connect_and_await_ack(
 ) -> tuple[WebSocketConnection, int]:
     """Return an acknowledged socket, closing it on any failed or cancelled attach."""
     async with asyncio.timeout(min(timeout_s, deadline - time.monotonic())):
-        ws = await connector(url, {}, [])
+        ws = await connector(url)
     try:
         async with asyncio.timeout(min(timeout_s, deadline - time.monotonic())):
             while True:

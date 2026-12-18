@@ -213,10 +213,6 @@ class ReplayBuffer:
         self._awaiting_keyframe = False
 
     @property
-    def next_seq(self) -> int:
-        return self._next_seq
-
-    @property
     def server_ack(self) -> int:
         return self._server_ack
 

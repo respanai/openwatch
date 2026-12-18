@@ -127,3 +127,23 @@ it("rejects onset verification on count signals", () => {
     filters.getSignal("people")!.verify({ id: "check", type: "yes_no", text: "Open?" }),
   ).toThrow("state or moment");
 });
+
+it("keeps off debounce after a required verification rejects an onset", async () => {
+  const filters = new FilterEngine([{ id: "door", type: "yes_no", text: "Open?" }]);
+  const calls: number[] = [];
+  filters.getSignal("door")!.verify(
+    async (event) => {
+      calls.push(event.t);
+      return { passed: false, source: "check" };
+    },
+    { require: true },
+  );
+  for (let tick = 0; tick < 130; tick++) {
+    const active = tick < 100 ? tick % 10 !== 9 : tick >= 115;
+    const frame = { ...result("yes_no", active, tick), t: tick / 10 };
+    expect(await filters.processVerified(frame, context)).toEqual([]);
+    if (tick < 100) expect(filters.values["door"]).toBeNull();
+  }
+  expect(calls).toEqual([0, 11.5]);
+  expect(filters.timeline.events()).toEqual([]);
+});

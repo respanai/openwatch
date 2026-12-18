@@ -222,7 +222,7 @@ public final class FilterEngine {
      */
     static final class Observation {
         public double t;
-        public String source = "span-03";
+        public String source = Protocol.DEFAULT_MODEL;
         public Object value;
         public Double conf;
         public Map<String, Double> probs = Collections.emptyMap();
@@ -232,7 +232,7 @@ public final class FilterEngine {
 
         public Observation(double t, String source) {
             this.t = t;
-            this.source = source != null ? source : "span-03";
+            this.source = source != null ? source : Protocol.DEFAULT_MODEL;
         }
     }
 
@@ -939,14 +939,14 @@ public final class FilterEngine {
      * Process one {@link Protocol.FrameResult} and return any newly emitted semantic events.
      */
     public List<StreamEvent> processFrame(Protocol.FrameResult frame) {
-        return processFrame(frame, "span-03");
+        return processFrame(frame, Protocol.DEFAULT_MODEL);
     }
 
     /**
      * Process one {@link Protocol.FrameResult} with an explicit source tag and return newly emitted events.
      */
     public List<StreamEvent> processFrame(Protocol.FrameResult frame, String source) {
-        String src = source != null ? source : "span-03";
+        String src = source != null ? source : Protocol.DEFAULT_MODEL;
         List<StreamEvent> emitted = new ArrayList<>();
         for (Protocol.Answer ans : frame.answers()) {
             emitted.addAll(evaluateAnswer(frame.t(), ans, src));
@@ -959,7 +959,7 @@ public final class FilterEngine {
      * Process a single {@link Protocol.Answer} at video timestamp {@code t}.
      */
     public List<StreamEvent> processAnswer(double t, Protocol.Answer ans) {
-        return processAnswer(t, ans, "span-03");
+        return processAnswer(t, ans, Protocol.DEFAULT_MODEL);
     }
 
     /**
@@ -976,7 +976,7 @@ public final class FilterEngine {
         if (machine == null) {
             return List.of();
         }
-        String src = source != null ? source : "span-03";
+        String src = source != null ? source : Protocol.DEFAULT_MODEL;
         return machine.answer(t, ans, src);
     }
 

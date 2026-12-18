@@ -13,8 +13,8 @@ pub enum ErrorCode {
     OutOfCredits,
     AlreadyAttached,
     BadFrame,
+    Protocol,
     BadRequest,
-    InvalidInput,
     Transport,
     Server,
     Other(String),
@@ -29,7 +29,8 @@ impl ErrorCode {
             "unknown_model" => Self::UnknownModel,
             "out_of_credits" => Self::OutOfCredits,
             "already_attached" | "conflict" => Self::AlreadyAttached,
-            "bad_frame" | "seq_gap" | "protocol_error" => Self::BadFrame,
+            "bad_frame" | "seq_gap" => Self::BadFrame,
+            "protocol_error" => Self::Protocol,
             "bad_request" | "invalid_request" | "validation_error" => Self::BadRequest,
             "internal_error"
             | "bad_gateway"
@@ -51,14 +52,16 @@ impl ErrorCode {
     }
 
     pub fn from_ws_close(code: u16) -> Self {
-        match code {
-            4001 => Self::Unauthorized,
-            4004 => Self::NotFound,
-            4009 => Self::AlreadyAttached,
-            4400 => Self::BadFrame,
-            4402 => Self::OutOfCredits,
-            1001 | 1005 | 1006 | 1011 | 1012 | 1013 => Self::Transport,
-            _ => Self::Other(format!("ws_{code}")),
+        use crate::protocol::{classify_close_code, CloseAction};
+        match classify_close_code(code) {
+            CloseAction::FatalAuth => Self::Unauthorized,
+            CloseAction::FatalNotFound => Self::NotFound,
+            CloseAction::FatalConflict => Self::AlreadyAttached,
+            CloseAction::FatalCredits => Self::OutOfCredits,
+            CloseAction::FatalProtocol if code == 4400 => Self::BadFrame,
+            CloseAction::FatalProtocol => Self::Protocol,
+            CloseAction::Reconnect => Self::Transport,
+            CloseAction::CleanEnd => Self::Other(format!("ws_{code}")),
         }
     }
 
@@ -69,10 +72,10 @@ impl ErrorCode {
             Self::OutOfCredits => "out_of_credits",
             Self::NotFound => "not_found",
             Self::AlreadyAttached => "conflict",
-            Self::BadRequest | Self::InvalidInput | Self::UnknownModel => "invalid_request",
+            Self::BadRequest | Self::UnknownModel => "invalid_request",
             Self::NoRoom => "rate_limited",
             Self::Server => "server_error",
-            Self::BadFrame => "protocol_error",
+            Self::BadFrame | Self::Protocol => "protocol_error",
             Self::Transport => "transport",
             Self::Other(_) => "unknown",
         }

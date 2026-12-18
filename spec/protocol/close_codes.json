@@ -11,8 +11,10 @@
     { "code": 4001, "action": "fatal_auth", "retryable": false },
     { "code": 4004, "action": "fatal_not_found", "retryable": false },
     { "code": 4009, "action": "fatal_conflict", "retryable": false },
+    { "code": 4029, "action": "fatal_protocol", "retryable": false },
     { "code": 4400, "action": "fatal_protocol", "retryable": false },
     { "code": 4402, "action": "fatal_credits", "retryable": false },
+    { "code": 4503, "action": "fatal_protocol", "retryable": false },
     { "code": 4999, "action": "fatal_protocol", "retryable": false }
   ]
 }

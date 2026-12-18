@@ -50,9 +50,6 @@ func newDefaultReplayBuffer() *replayBuffer {
 	return newReplayBuffer(defaultMaxBufferBytes, defaultMaxBufferFrames)
 }
 
-// NextSeq returns the next sequence number to be assigned.
-func (b *replayBuffer) NextSeq() uint64 { return b.nextSeq }
-
 // ServerAck returns the latest server-to-client ack sequence number.
 func (b *replayBuffer) ServerAck() uint64 { return b.serverAck }
 

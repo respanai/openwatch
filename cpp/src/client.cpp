@@ -114,6 +114,60 @@ struct LiveStream::Impl {
     bool worker_done = false;
     std::condition_variable done_cv;
 
+    // Hold shared_mu and loop_mu across sequence assignment and enqueue.
+    void require_sendable() const {
+        if (stream_state == StreamState::Failed && last_err) {
+            throw OpenWatchError(ErrorCode::Closed, "stream failed: " + last_err->message(),
+                last_err->http_status(), last_err->ws_close_code(), last_err->raw_code(), false);
+        }
+        if (closed || worker_done || stream_state == StreamState::Closing ||
+            stream_state == StreamState::Closed || stream_state == StreamState::Failed) {
+            throw OpenWatchError(ErrorCode::Closed, "stream closed");
+        }
+    }
+
+    bool pace_ready() const {
+        if (!max_fps || !last_paced) return true;
+        const auto elapsed = std::chrono::duration<double>(Clock::now() - *last_paced).count();
+        return elapsed >= (1.0 / *max_fps) - 1e-6;
+    }
+
+    void require_capacity() const {
+        if (outbound.size() >= MAX_OUTBOUND_QUEUE) {
+            throw OpenWatchError(ErrorCode::Transport, "outbound frame queue full (max 1024)");
+        }
+    }
+
+    uint64_t enqueue(uint64_t seq, uint64_t t_ms, OutboundFrame frame) {
+        record_time(seq, t_ms);
+        last_paced = Clock::now();
+        outbound.push_back(std::move(frame));
+        loop_cv.notify_all();
+        return seq;
+    }
+
+    uint64_t submit_vp9(const std::vector<uint8_t>& bytes, std::optional<uint64_t> timestamp) {
+        std::scoped_lock lk(shared_mu, loop_mu);
+        require_sendable();
+        require_capacity();
+        const bool first = timestamps.empty();
+        const auto t_ms = timestamp.value_or(first ? elapsed_ms() : std::max(elapsed_ms(), last_ms + 1));
+        if (!first && t_ms <= last_ms) {
+            throw OpenWatchError(ErrorCode::InvalidConfig, "t_ms must strictly increase");
+        }
+        const auto seq = replay.push(bytes, t_ms);
+        return enqueue(seq, t_ms, {seq, detail::pack_frame(seq, bytes.data(), bytes.size(), t_ms)});
+    }
+
+    std::optional<uint64_t> submit_image(const uint8_t* data, size_t len) {
+        std::scoped_lock lk(shared_mu, loop_mu);
+        require_sendable();
+        if (!pace_ready()) return std::nullopt;
+        require_capacity();
+        auto bytes = std::vector<uint8_t>(data, data + len);
+        return enqueue(next_image_seq++, elapsed_ms(), {std::nullopt, std::move(bytes)});
+    }
+
     // Protected by result_mu: incoming FrameResults or fatal errors + closed flag
     std::mutex result_mu;
     std::condition_variable result_cv;
@@ -746,176 +800,67 @@ LiveStream::LiveStream(LiveStream&& other) noexcept = default;
 LiveStream& LiveStream::operator=(LiveStream&& other) noexcept = default;
 LiveStream::~LiveStream() = default;
 
+LiveStream::Impl& LiveStream::require_impl() const {
+    if (!impl_) throw OpenWatchError(ErrorCode::Closed, "stream is closed");
+    return *impl_;
+}
+
 std::string LiveStream::stream_id() const {
-    auto* impl = impl_.get();
-    if (!impl) {
-        throw OpenWatchError(ErrorCode::Closed, "stream is closed");
-    }
-    return impl->created.id;
+    return require_impl().created.id;
 }
 
 void LiveStream::set_max_fps(std::optional<double> max_fps) {
-    auto* impl = impl_.get();
-    if (!impl) {
-        throw OpenWatchError(ErrorCode::Closed, "stream is closed");
-    }
+    auto& impl = require_impl();
     if (max_fps.has_value() && (!std::isfinite(*max_fps) || *max_fps <= 0.0)) {
         throw OpenWatchError(
             ErrorCode::InvalidConfig,
             "max_fps must be finite and > 0"
         );
     }
-    std::lock_guard<std::mutex> lk(impl->shared_mu);
-    impl->max_fps = max_fps;
+    std::lock_guard<std::mutex> lk(impl.shared_mu);
+    impl.max_fps = max_fps;
 }
 
 bool LiveStream::should_send() const {
-    auto* impl = impl_.get();
-    if (!impl) {
-        return false;
-    }
-    std::lock_guard<std::mutex> lk(impl->shared_mu);
-    if (!impl->max_fps.has_value() || !impl->last_paced.has_value()) {
-        return true;
-    }
-    double elapsed = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - *impl->last_paced
-    ).count();
-    return elapsed >= (1.0 / *impl->max_fps) - 1e-6;
+    if (!impl_) return false;
+    std::lock_guard<std::mutex> lk(impl_->shared_mu);
+    return impl_->pace_ready();
 }
 
 uint64_t LiveStream::send_vp9(const uint8_t* data, size_t len, std::optional<uint64_t> timestamp) {
-    if (!impl_) {
-        throw OpenWatchError(ErrorCode::Closed, "stream is closed");
-    }
+    auto& impl = require_impl();
     if (!data || len == 0) {
         throw OpenWatchError(ErrorCode::InvalidVp9, "VP9 payload must not be empty");
     }
-    std::vector<uint8_t> vp9(data, data + len);
-    return send_vp9(vp9, timestamp);
+    return impl.submit_vp9(std::vector<uint8_t>(data, data + len), timestamp);
 }
 
-uint64_t LiveStream::send_vp9(const std::vector<uint8_t>& vp9_bytes, std::optional<uint64_t> timestamp) {
-    auto* impl = impl_.get();
-    if (!impl) {
-        throw OpenWatchError(ErrorCode::Closed, "stream is closed");
-    }
-    uint64_t seq = 0;
-    {
-        // Assign seq AND enqueue outbound frame atomically under the same lock pair!
-        std::scoped_lock lk(impl->shared_mu, impl->loop_mu);
-        // Reject immediately once closing/closed/failed/worker_done.
-        if (impl->closed || impl->worker_done
-            || impl->stream_state == StreamState::Closing
-            || impl->stream_state == StreamState::Closed
-            || impl->stream_state == StreamState::Failed) {
-            if (impl->stream_state == StreamState::Failed && impl->last_err.has_value()) {
-                throw OpenWatchError(
-                    ErrorCode::Closed,
-                    "stream failed: " + impl->last_err->message(),
-                    impl->last_err->http_status(),
-                    impl->last_err->ws_close_code(),
-                    impl->last_err->raw_code(),
-                    false
-                );
-            }
-            throw OpenWatchError(ErrorCode::Closed, "stream closed");
-        }
-        // Bounded outbound queue (1024).
-        if (impl->outbound.size() >= MAX_OUTBOUND_QUEUE) {
-            throw OpenWatchError(ErrorCode::Transport, "outbound frame queue full (max 1024)");
-        }
-        // NEVER silently drop already-encoded VP9 frames due to max_fps!
-        const bool first = impl->timestamps.empty();
-        const auto t_ms = timestamp.value_or(first ? impl->elapsed_ms()
-                                                  : std::max(impl->elapsed_ms(), impl->last_ms + 1));
-        if (!first && t_ms <= impl->last_ms) {
-            throw OpenWatchError(ErrorCode::InvalidConfig, "t_ms must strictly increase");
-        }
-        seq = impl->replay.push(vp9_bytes, t_ms);
-        impl->record_time(seq, t_ms);
-        std::vector<uint8_t> encoded = detail::pack_frame(seq, vp9_bytes.data(), vp9_bytes.size(), t_ms);
-        impl->last_paced = std::chrono::steady_clock::now();
-        impl->outbound.push_back(Impl::OutboundFrame{seq, std::move(encoded)});
-    }
-    impl->loop_cv.notify_all();
-    return seq;
+uint64_t LiveStream::send_vp9(const std::vector<uint8_t>& bytes, std::optional<uint64_t> timestamp) {
+    return require_impl().submit_vp9(bytes, timestamp);
 }
 
 std::optional<uint64_t> LiveStream::send_image(const uint8_t* data, size_t len) {
-    if (!impl_) {
-        throw OpenWatchError(ErrorCode::Closed, "stream is closed");
-    }
+    auto& impl = require_impl();
     if (!data || len == 0) {
         throw OpenWatchError(ErrorCode::InvalidConfig, "image payload must not be empty");
     }
-    std::vector<uint8_t> image_bytes(data, data + len);
-    return send_image(image_bytes);
+    return impl.submit_image(data, len);
 }
 
-std::optional<uint64_t> LiveStream::send_image(const std::vector<uint8_t>& image_bytes) {
-    auto* impl = impl_.get();
-    if (!impl) {
-        throw OpenWatchError(ErrorCode::Closed, "stream is closed");
-    }
-    if (image_bytes.empty()) {
-        throw OpenWatchError(ErrorCode::InvalidConfig, "image payload must not be empty");
-    }
-    uint64_t seq = 0;
-    {
-        // Assign seq AND enqueue outbound frame atomically under the same lock pair!
-        std::scoped_lock lk(impl->shared_mu, impl->loop_mu);
-        // Reject immediately once closing/closed/failed/worker_done.
-        if (impl->closed || impl->worker_done
-            || impl->stream_state == StreamState::Closing
-            || impl->stream_state == StreamState::Closed
-            || impl->stream_state == StreamState::Failed) {
-            if (impl->stream_state == StreamState::Failed && impl->last_err.has_value()) {
-                throw OpenWatchError(
-                    ErrorCode::Closed,
-                    "stream failed: " + impl->last_err->message(),
-                    impl->last_err->http_status(),
-                    impl->last_err->ws_close_code(),
-                    impl->last_err->raw_code(),
-                    false
-                );
-            }
-            throw OpenWatchError(ErrorCode::Closed, "stream closed");
-        }
-        if (impl->max_fps.has_value() && impl->last_paced.has_value()) {
-            double elapsed = std::chrono::duration<double>(
-                std::chrono::steady_clock::now() - *impl->last_paced
-            ).count();
-            if (elapsed < (1.0 / *impl->max_fps) - 1e-6) {
-                return std::nullopt;
-            }
-        }
-        // Bounded outbound queue (1024).
-        if (impl->outbound.size() >= MAX_OUTBOUND_QUEUE) {
-            throw OpenWatchError(ErrorCode::Transport, "outbound frame queue full (max 1024)");
-        }
-        seq = impl->next_image_seq;
-        ++impl->next_image_seq;
-        impl->record_time(seq, impl->elapsed_ms());
-        impl->last_paced = std::chrono::steady_clock::now();
-        impl->outbound.push_back(Impl::OutboundFrame{std::nullopt, image_bytes});
-    }
-    impl->loop_cv.notify_all();
-    return seq;
+std::optional<uint64_t> LiveStream::send_image(const std::vector<uint8_t>& bytes) {
+    return send_image(bytes.data(), bytes.size());
 }
 
 std::optional<FrameResult> LiveStream::receive_result(int64_t timeout_ms) {
-    auto* impl = impl_.get();
-    if (!impl) return std::nullopt;
-    auto raw = impl->pop_result(timeout_ms);
+    if (!impl_) return std::nullopt;
+    auto raw = impl_->pop_result(timeout_ms);
     if (!raw) return std::nullopt;
     return std::move(raw->result);
 }
 
 std::optional<std::string> LiveStream::receive_result_json(int64_t timeout_ms) {
-    auto* impl = impl_.get();
-    if (!impl) return std::nullopt;
-    auto res = impl->pop_result(timeout_ms);
+    if (!impl_) return std::nullopt;
+    auto res = impl_->pop_result(timeout_ms);
     if (!res.has_value()) {
         return std::nullopt;
     }
@@ -923,24 +868,21 @@ std::optional<std::string> LiveStream::receive_result_json(int64_t timeout_ms) {
 }
 
 std::optional<StreamEvent> LiveStream::receive_event(int64_t timeout_ms) {
-    auto* impl = impl_.get();
-    if (!impl) {
-        return std::nullopt;
-    }
-    std::unique_lock<std::mutex> lk(impl->event_mu);
+    if (!impl_) return std::nullopt;
+    std::unique_lock<std::mutex> lk(impl_->event_mu);
     auto is_ready = [&]() {
-        return !impl->event_queue.empty() || impl->event_closed;
+        return !impl_->event_queue.empty() || impl_->event_closed;
     };
     if (timeout_ms < 0) {
-        impl->event_cv.wait(lk, is_ready);
+        impl_->event_cv.wait(lk, is_ready);
     } else {
-        impl->event_cv.wait_for(lk, std::chrono::milliseconds(timeout_ms), is_ready);
+        impl_->event_cv.wait_for(lk, std::chrono::milliseconds(timeout_ms), is_ready);
     }
-    if (impl->event_queue.empty()) {
+    if (impl_->event_queue.empty()) {
         return std::nullopt;
     }
-    auto ev = std::move(impl->event_queue.front());
-    impl->event_queue.pop_front();
+    auto ev = std::move(impl_->event_queue.front());
+    impl_->event_queue.pop_front();
     return ev;
 }
 
@@ -953,86 +895,62 @@ std::optional<std::string> LiveStream::receive_event_json(int64_t timeout_ms) {
 }
 
 Values LiveStream::values() const {
-    auto* impl = impl_.get();
-    if (!impl) {
-        return {};
-    }
-    std::lock_guard<std::mutex> lk(impl->engine_mu);
-    return detail::typed_values(impl->engine.values());
+    if (!impl_) return {};
+    std::lock_guard<std::mutex> lk(impl_->engine_mu);
+    return detail::typed_values(impl_->engine.values());
 }
 
 std::string LiveStream::values_json() const {
-    auto* impl = impl_.get();
-    if (!impl) return "{}";
-    std::lock_guard<std::mutex> lock(impl->engine_mu);
-    return impl->engine.values_json();
+    if (!impl_) return "{}";
+    std::lock_guard<std::mutex> lock(impl_->engine_mu);
+    return impl_->engine.values_json();
 }
 
 std::string LiveStream::events_json() const {
-    auto* impl = impl_.get();
-    if (!impl) {
-        return "[]";
-    }
-    std::lock_guard<std::mutex> lk(impl->engine_mu);
-    return impl->engine.events_json();
+    if (!impl_) return "[]";
+    std::lock_guard<std::mutex> lk(impl_->engine_mu);
+    return impl_->engine.events_json();
 }
 
 std::string LiveStream::timeline_text() const {
-    auto* impl = impl_.get();
-    if (!impl) {
-        return {};
-    }
-    std::lock_guard<std::mutex> lk(impl->engine_mu);
-    return impl->engine.timeline_text();
+    if (!impl_) return {};
+    std::lock_guard<std::mutex> lk(impl_->engine_mu);
+    return impl_->engine.timeline_text();
 }
 
 uint64_t LiveStream::server_ack() const {
-    auto* impl = impl_.get();
-    if (!impl) {
-        return 0;
-    }
-    std::lock_guard<std::mutex> lk(impl->shared_mu);
-    return impl->replay.server_ack();
+    if (!impl_) return 0;
+    std::lock_guard<std::mutex> lk(impl_->shared_mu);
+    return impl_->replay.server_ack();
 }
 
 std::map<std::string, uint64_t> LiveStream::dropped_frames() const {
-    auto* impl = impl_.get();
-    if (!impl) return {};
-    std::lock_guard<std::mutex> lk(impl->shared_mu);
-    return impl->dropped_frames;
+    if (!impl_) return {};
+    std::lock_guard<std::mutex> lk(impl_->shared_mu);
+    return impl_->dropped_frames;
 }
 
 uint64_t LiveStream::client_ack() const {
-    auto* impl = impl_.get();
-    if (!impl) {
-        return 0;
-    }
-    std::lock_guard<std::mutex> lk(impl->shared_mu);
-    return impl->replay.client_ack();
+    if (!impl_) return 0;
+    std::lock_guard<std::mutex> lk(impl_->shared_mu);
+    return impl_->replay.client_ack();
 }
 
 StreamState LiveStream::state() const {
-    auto* impl = impl_.get();
-    if (!impl) {
-        return StreamState::Closed;
-    }
-    std::lock_guard<std::mutex> lk(impl->shared_mu);
-    return impl->stream_state;
+    if (!impl_) return StreamState::Closed;
+    std::lock_guard<std::mutex> lk(impl_->shared_mu);
+    return impl_->stream_state;
 }
 
 std::optional<OpenWatchError> LiveStream::last_error() const {
-    auto* impl = impl_.get();
-    if (!impl) {
-        return std::nullopt;
-    }
-    std::lock_guard<std::mutex> lk(impl->shared_mu);
-    return impl->last_err;
+    if (!impl_) return std::nullopt;
+    std::lock_guard<std::mutex> lk(impl_->shared_mu);
+    return impl_->last_err;
 }
 
 void LiveStream::close() {
-    auto* impl = impl_.get();
-    if (impl) {
-        impl->close_stream();
+    if (impl_) {
+        impl_->close_stream();
     }
 }
 

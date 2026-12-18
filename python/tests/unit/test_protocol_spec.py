@@ -14,7 +14,7 @@ from typing import Any, get_args
 import pytest
 
 from fakes.vp9 import decode_frame, synthetic_vp9_delta, synthetic_vp9_keyframe
-from openwatch._websocket import _ws_closed_from_handshake_exc
+from openwatch._websocket import handshake_error
 from openwatch.errors import OpenWatchError
 from openwatch.filters import FilterEngine
 from openwatch.protocol import (
@@ -286,29 +286,21 @@ def test_state_machine_spec_constants_and_states() -> None:
     assert frozenset(_STATE_MACHINE_SPEC["http_retry_statuses"]) == HTTP_RETRY_STATUSES
 
 
-def test_handshake_503_and_429_are_retryable_in_v2_py1() -> None:
-    """HTTP 429 and 503 on WS upgrade map to retryable close dispositions in v2."""
+@pytest.mark.parametrize("status", [401, 403, 409, 429, 500, 502, 503, 504])
+def test_http_upgrade_errors_preserve_status_and_retry_policy(status: int) -> None:
+    error = handshake_error(status, {"Retry-After": "1"})
+    assert error.status == status
+    assert error.retry_after == 1
+    assert error.retryable == (status == 429 or status >= 500)
+    if status in (401, 403):
+        assert error.code == "unauthorized"
+    if status == 409:
+        assert error.code == "already_attached"
 
-    class _Resp:
-        def __init__(self, status_code: int) -> None:
-            self.status_code = status_code
-            self.headers = {"Retry-After": "1"}
 
-    class _Exc(Exception):
-        def __init__(self, status_code: int) -> None:
-            self.response = _Resp(status_code)
-
-    forbidden = _ws_closed_from_handshake_exc(_Exc(403))
-    assert forbidden is not None
-    assert forbidden.http_status == 403
-    assert classify_close_code(forbidden.code).error_code == "unauthorized"
-    for status in (429, 503, 502, 504, 500):
-        closed = _ws_closed_from_handshake_exc(_Exc(status))
-        assert closed is not None
-        assert closed.http_status == status
-        disp = classify_close_code(closed.code)
-        assert disp.action == "reconnect"
-        assert disp.retryable is True
+@pytest.mark.parametrize("code", [4029, 4503])
+def test_unknown_close_codes_are_not_http_statuses(code: int) -> None:
+    assert classify_close_code(code).action == "fatal_protocol"
 
 
 def test_ws_attach_url_replaces_existing_token_and_ack_py2() -> None:

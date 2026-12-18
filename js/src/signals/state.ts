@@ -169,7 +169,7 @@ export class StateSignal extends Signal {
     if (this.tracked(value)) return onDelay;
     // Untracked ("no"): leaving a "yes" state takes the off delay; establishing the
     // initial "no" emits nothing, so it is accepted immediately.
-    return this.active ? offDelay : 0;
+    return this.tracked(this.current) ? offDelay : 0;
   }
 
   private end(t: number, reason: string, source: string): SignalEvent[] {

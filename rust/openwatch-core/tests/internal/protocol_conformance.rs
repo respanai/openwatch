@@ -236,6 +236,11 @@ fn verify_close_codes(spec: &Value) {
         let expected_retryable = case["retryable"].as_bool().expect("retryable");
 
         let action = classify_close_code(code);
+        let error = crate::ErrorCode::from_ws_close(code);
+        if expected_action == "fatal_protocol" {
+            assert_eq!(error.error_type(), "protocol_error");
+        }
+        assert_eq!(error.is_retryable(), expected_retryable);
         assert_eq!(
             action.as_str(),
             expected_action,

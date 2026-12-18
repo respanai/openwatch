@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Protocol
+
+from .errors import OpenWatchError
+from .protocol import classify_http_error, parse_retry_after
 
 
 class WebSocketClosed(Exception):
@@ -13,13 +16,10 @@ class WebSocketClosed(Exception):
         self,
         code: int = 1000,
         reason: str = "",
-        *,
-        http_status: int | None = None,
     ) -> None:
         super().__init__(reason or f"WebSocket closed ({code})")
         self.code = code
         self.reason = reason
-        self.http_status = http_status
 
 
 class WebSocketConnection(Protocol):
@@ -34,9 +34,7 @@ class WebSocketConnection(Protocol):
     async def close(self, code: int = 1000, reason: str = "") -> None: ...
 
 
-WebSocketConnector = Callable[
-    [str, Mapping[str, str], Sequence[str]], Awaitable[WebSocketConnection]
-]
+WebSocketConnector = Callable[[str], Awaitable[WebSocketConnection]]
 
 
 def _ws_closed_from_exc(exc: Exception) -> WebSocketClosed:
@@ -52,42 +50,14 @@ def _ws_closed_from_exc(exc: Exception) -> WebSocketClosed:
     return WebSocketClosed(1006, str(exc))
 
 
-def _ws_closed_from_handshake_exc(exc: Exception) -> WebSocketClosed | None:
-    """Translate HTTP upgrade rejections (``InvalidStatus`` / ``WSServerHandshakeError``)."""
-    status: int | None = None
-    headers: Any = None
-    response = getattr(exc, "response", None)
-    resp_status = getattr(response, "status_code", None) if response is not None else None
-    exc_status = getattr(exc, "status", None)
-    if isinstance(resp_status, int):
-        status = resp_status
-        headers = getattr(response, "headers", None)
-    elif isinstance(exc_status, int):
-        status = exc_status
-        headers = getattr(exc, "headers", None)
-    if status is None:
-        return None
-    retry_after = ""
-    if headers is not None:
-        raw_ra = headers.get("retry-after") or headers.get("Retry-After")
-        if raw_ra:
-            retry_after = f" retry_after={raw_ra}"
-    reason = f"HTTP {status}{retry_after}"
-    if status in (401, 403):
-        return WebSocketClosed(4001, reason, http_status=status)
-    if status == 402:
-        return WebSocketClosed(4402, reason, http_status=status)
-    if status == 404:
-        return WebSocketClosed(4004, reason, http_status=status)
-    if status == 409:
-        return WebSocketClosed(4009, reason, http_status=status)
-    if status == 429:
-        return WebSocketClosed(4029, reason, http_status=status)
-    if status == 503:
-        return WebSocketClosed(4503, reason, http_status=status)
-    if status >= 500:
-        return WebSocketClosed(1011, reason, http_status=status)
-    return WebSocketClosed(1008, reason, http_status=status)
+def handshake_error(status: int, headers: Mapping[str, str]) -> OpenWatchError:
+    """HTTP upgrade failures have no WebSocket close code."""
+    error = classify_http_error(status, retry_after=parse_retry_after(headers))
+    if status == 403:
+        error.code = "unauthorized"
+    elif status == 409:
+        error.code = "already_attached"
+    return error
 
 
 class _WebsocketsAdapter:
@@ -121,26 +91,13 @@ class _WebsocketsAdapter:
         await self._ws.close(code=code, reason=reason)
 
 
-async def default_ws_connect(
-    url: str, headers: Mapping[str, str], subprotocols: Sequence[str]
-) -> WebSocketConnection:
+async def default_ws_connect(url: str) -> WebSocketConnection:
     from websockets.asyncio.client import connect
-    from websockets.typing import Subprotocol
+    from websockets.exceptions import InvalidStatus
 
     try:
-        conn: Any = await connect(
-            url,
-            additional_headers=dict(headers),
-            subprotocols=[Subprotocol(x) for x in subprotocols] or None,
-            compression=None,
-            ping_interval=15.0,
-        )
-    except Exception as exc:
-        closed = _ws_closed_from_handshake_exc(exc)
-        if closed is not None:
-            raise closed from exc
-        raise
-    if subprotocols and getattr(conn, "subprotocol", None) not in subprotocols:
-        await conn.close(1002, "missing_subprotocol")
-        raise WebSocketClosed(1002, f"server did not select subprotocol {subprotocols[0]!r}")
+        conn = await connect(url, compression=None, ping_interval=15.0)
+    except InvalidStatus as exc:
+        response = exc.response
+        raise handshake_error(response.status_code, response.headers) from exc
     return _WebsocketsAdapter(conn)

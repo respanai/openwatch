@@ -15,7 +15,6 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 final class WebSocketTransport {
     private WebSocketTransport() {}
@@ -76,34 +75,15 @@ final class WebSocketTransport {
     }
 
     static WebSocket awaitWebSocketFuture(CompletableFuture<WebSocket> future, long timeoutMs) {
-        AtomicBoolean timedOut = new AtomicBoolean(false);
-        AtomicBoolean closedOnAbort = new AtomicBoolean(false);
-        future.whenComplete((ws, err) -> {
-            if (ws != null && timedOut.get() && closedOnAbort.compareAndSet(false, true)) {
-                closeQuietly(ws);
-            }
-        });
         try {
             return future.get(timeoutMs, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            timedOut.set(true);
-            WebSocket late = (!future.isCompletedExceptionally() && !future.isCancelled())
-                    ? future.getNow(null)
-                    : null;
-            if (late != null && closedOnAbort.compareAndSet(false, true)) {
-                closeQuietly(late);
-            }
-            Thread.currentThread().interrupt();
-            throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "WebSocket connect interrupted", e);
-        } catch (TimeoutException e) {
-            timedOut.set(true);
-            WebSocket late = (!future.isCompletedExceptionally() && !future.isCancelled())
-                    ? future.getNow(null)
-                    : null;
-            if (late != null && closedOnAbort.compareAndSet(false, true)) {
-                closeQuietly(late);
-            }
-            throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "WebSocket connect timed out", e);
+        } catch (InterruptedException | TimeoutException e) {
+            // thenAccept also covers a successful completion racing the timeout.
+            future.thenAccept(WebSocketTransport::closeQuietly);
+            boolean interrupted = e instanceof InterruptedException;
+            if (interrupted) Thread.currentThread().interrupt();
+            throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
+                    interrupted ? "WebSocket connect interrupted" : "WebSocket connect timed out", e);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
             if (cause instanceof WebSocketHandshakeException whe && whe.getResponse() != null) {

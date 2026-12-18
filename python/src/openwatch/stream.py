@@ -481,6 +481,8 @@ class Stream:
                 except OpenWatchError as exc:
                     if exc.code == "closed":
                         return None
+                    if exc.retryable:
+                        continue
                     raise
                 except WebSocketClosed as closed:
                     disp = classify_close_code(closed.code)
@@ -488,9 +490,7 @@ class Stream:
                         return None
                     if not disp.retryable:
                         err_msg = closed.reason or f"WebSocket closed with code {closed.code}"
-                        raise OpenWatchError(
-                            err_msg, code=disp.error_code, status=closed.http_status
-                        ) from closed
+                        raise OpenWatchError(err_msg, code=disp.error_code) from closed
                     continue
                 except Exception:
                     continue
@@ -562,9 +562,7 @@ class Stream:
                 if disp.retryable:
                     return True
                 detail = closed.reason or f"WebSocket closed with code {closed.code}"
-                raise OpenWatchError(
-                    detail, code=disp.error_code, status=closed.http_status
-                ) from closed
+                raise OpenWatchError(detail, code=disp.error_code) from closed
             except Exception:
                 return True
             kind, payload = validate_server_message(raw, stream._engine.question_kinds)

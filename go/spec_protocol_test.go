@@ -521,7 +521,14 @@ func TestProtocolWireJSONRoundTrip(t *testing.T) {
 	if string(hmBytes) != `{"w":2,"h":2,"cells":"AQIDBA=="}` {
 		t.Fatalf("heatmap json = %s", string(hmBytes))
 	}
+	empty, err := json.Marshal(openwatch.Heatmap{})
+	if err != nil || string(empty) != `{"w":0,"h":0,"cells":""}` {
+		t.Fatalf("empty heatmap = %s, %v", empty, err)
+	}
 	var decodedHM openwatch.Heatmap
+	if err := json.Unmarshal([]byte(`{"w":1,"h":1,"cells":[1]}`), &decodedHM); err == nil {
+		t.Fatal("expected a base64 string for cells")
+	}
 	if err := json.Unmarshal(hmBytes, &decodedHM); err != nil {
 		t.Fatalf("unmarshal heatmap: %v", err)
 	}

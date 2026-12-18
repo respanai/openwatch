@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <set>
 #include <sstream>
+#include <type_traits>
 
 namespace openwatch {
 
@@ -83,59 +84,26 @@ FilterOptions FilterOptions::from_json(const nlohmann::json& j) {
         out.hysteresis = std::make_pair(v[0].get<double>(), v[1].get<double>());
     }
 
-    if (j.contains("throttle") && !j["throttle"].is_null()) {
-        if (!j["throttle"].is_number()) {
-            throw_invalid_config("throttle must be a number");
-        }
-        out.throttle = j["throttle"].get<double>();
-    }
-    if (j.contains("timeout") && !j["timeout"].is_null()) {
-        if (!j["timeout"].is_number()) {
-            throw_invalid_config("timeout must be a number");
-        }
-        out.timeout = j["timeout"].get<double>();
-    }
-    if (j.contains("window") && !j["window"].is_null()) {
-        if (!j["window"].is_number()) {
-            throw_invalid_config("window must be a number");
-        }
-        out.window = j["window"].get<double>();
-    }
-    if (j.contains("deadband") && !j["deadband"].is_null()) {
-        if (!j["deadband"].is_number()) {
-            throw_invalid_config("deadband must be a number");
-        }
-        out.deadband = j["deadband"].get<double>();
-    }
-    if (j.contains("integer") && !j["integer"].is_null()) {
-        if (!j["integer"].is_boolean()) {
-            throw_invalid_config("integer must be a boolean");
-        }
-        out.integer = j["integer"].get<bool>();
-    }
-    if (j.contains("min_conf") && !j["min_conf"].is_null()) {
-        if (!j["min_conf"].is_number()) {
-            throw_invalid_config("min_conf must be a number");
-        }
-        out.min_conf = j["min_conf"].get<double>();
-    } else if (j.contains("minConf") && !j["minConf"].is_null()) {
-        if (!j["minConf"].is_number()) {
-            throw_invalid_config("minConf must be a number");
-        }
-        out.min_conf = j["minConf"].get<double>();
-    }
-    if (j.contains("signal") && !j["signal"].is_null()) {
-        if (!j["signal"].is_string()) {
-            throw_invalid_config("signal must be a string");
-        }
-        out.signal = j["signal"].get<std::string>();
-    }
-    if (j.contains("gate") && !j["gate"].is_null()) {
-        if (!j["gate"].is_boolean()) {
-            throw_invalid_config("gate must be a boolean");
-        }
-        out.gate = j["gate"].get<bool>();
-    }
+    const auto read = [&](const char* key, auto& target, auto accepts, const char* expected) {
+        const auto it = j.find(key);
+        if (it == j.end() || it->is_null()) return;
+        if (!accepts(*it)) throw_invalid_config(std::string(key) + " must be a " + expected);
+        using T = typename std::decay_t<decltype(target)>::value_type;
+        target = it->get<T>();
+    };
+    const auto number = [](const auto& value) { return value.is_number(); };
+    const auto boolean = [](const auto& value) { return value.is_boolean(); };
+    read("throttle", out.throttle, number, "number");
+    read("timeout", out.timeout, number, "number");
+    read("window", out.window, number, "number");
+    read("deadband", out.deadband, number, "number");
+    read("min_conf", out.min_conf, number, "number");
+    if (!out.min_conf) read("minConf", out.min_conf, number, "number");
+    read("integer", out.integer, boolean, "boolean");
+    read("signal", out.signal, [](const auto& value) { return value.is_string(); }, "string");
+    std::optional<bool> gate;
+    read("gate", gate, boolean, "boolean");
+    if (gate) out.gate = *gate;
 
     return out;
 }

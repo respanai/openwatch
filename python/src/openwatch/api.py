@@ -318,7 +318,6 @@ class OpenWatch:
             raise OpenWatchError(
                 msg,
                 code=disp.error_code,
-                status=closed.http_status,
                 retryable=disp.retryable,
             ) from closed
         except OpenWatchError:

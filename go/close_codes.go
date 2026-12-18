@@ -1,5 +1,7 @@
 package openwatch
 
+import "fmt"
+
 // closeAction describes how the SDK must react to a Span-03 v2 WebSocket close code.
 type closeAction string
 
@@ -18,25 +20,31 @@ func (a closeAction) Retryable() bool {
 	return a == closeActionReconnect
 }
 
-// classifyCloseCode classifies a WebSocket close code according to the canonical
-// Span-03 v2 close code policy (spec/protocol/close_codes.json).
-func classifyCloseCode(code int) closeAction {
+type closeDisposition struct {
+	action closeAction
+	kind   ErrorType
+	code   ErrorCode
+}
+
+func closePolicy(code int) closeDisposition {
 	switch code {
 	case 1000:
-		return closeActionCleanEnd
+		return closeDisposition{closeActionCleanEnd, ErrorTypeUnknown, "ws_1000"}
 	case 1001, 1005, 1006, 1011, 1012, 1013:
-		return closeActionReconnect
+		return closeDisposition{closeActionReconnect, ErrorTypeTransport, ErrorCodeTransport}
 	case 4001:
-		return closeActionFatalAuth
+		return closeDisposition{closeActionFatalAuth, ErrorTypeAuth, ErrorCodeUnauthorized}
 	case 4004:
-		return closeActionFatalNotFound
+		return closeDisposition{closeActionFatalNotFound, ErrorTypeNotFound, ErrorCodeNotFound}
 	case 4009:
-		return closeActionFatalConflict
+		return closeDisposition{closeActionFatalConflict, ErrorTypeConflict, ErrorCodeAlreadyAttached}
 	case 4400:
-		return closeActionFatalProtocol
+		return closeDisposition{closeActionFatalProtocol, ErrorTypeProtocol, ErrorCodeBadFrame}
 	case 4402:
-		return closeActionFatalCredits
+		return closeDisposition{closeActionFatalCredits, ErrorTypeOutOfCredits, ErrorCodeOutOfCredits}
 	default:
-		return closeActionFatalProtocol
+		return closeDisposition{closeActionFatalProtocol, ErrorTypeProtocol, ErrorCode(fmt.Sprintf("ws_%d", code))}
 	}
 }
+
+func classifyCloseCode(code int) closeAction { return closePolicy(code).action }

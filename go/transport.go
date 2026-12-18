@@ -284,12 +284,12 @@ func closeErrorToAPIError(ce *websocket.CloseError) *APIError {
 	if msg == "" {
 		msg = fmt.Sprintf("WebSocket closed with code %d", ce.Code)
 	}
-	errType, retryable := ErrorTypeFromWSClose(ce.Code)
+	policy := closePolicy(ce.Code)
 	return &APIError{
 		WSCode:    ce.Code,
-		Code:      ErrorCodeFromWSClose(ce.Code),
-		Type:      errType,
+		Code:      policy.code,
+		Type:      policy.kind,
 		Message:   msg,
-		retryable: retryable,
+		retryable: policy.action.Retryable(),
 	}
 }

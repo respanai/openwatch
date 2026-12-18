@@ -271,6 +271,25 @@ struct SharedState {
 }
 
 impl SharedState {
+    fn should_send(&self) -> bool {
+        match (self.max_fps, self.last_paced) {
+            (Some(fps), Some(last)) => last.elapsed().as_secs_f64() >= 1.0 / fps - 1e-6,
+            _ => true,
+        }
+    }
+
+    fn enqueue(
+        &mut self,
+        permit: mpsc::Permit<'_, OutboundCmd>,
+        seq: u64,
+        t_ms: u64,
+        frame: OutboundCmd,
+    ) {
+        self.record_time(seq, t_ms);
+        self.last_paced = Some(Instant::now());
+        permit.send(frame);
+    }
+
     fn require_sendable(&self) -> Result<()> {
         match self.state {
             StreamState::Failed => {
@@ -405,14 +424,7 @@ impl LiveStream {
     }
 
     pub fn should_send(&self) -> bool {
-        let st = self.session.shared.lock().unwrap();
-        let Some(max_fps) = st.max_fps else {
-            return true;
-        };
-        let Some(last) = st.last_paced else {
-            return true;
-        };
-        last.elapsed().as_secs_f64() >= (1.0 / max_fps) - 1e-6
+        self.session.shared.lock().unwrap().should_send()
     }
 
     /// Push one raw VP9 frame (frame 0 must be a keyframe).
@@ -458,13 +470,16 @@ impl LiveStream {
             ));
         }
         let seq = st.replay.push_at(vp9_bytes.clone(), t_ms)?;
-        st.record_time(seq, t_ms);
         let encoded = pack_vp9(seq, &vp9_bytes, t_ms);
-        st.last_paced = Some(Instant::now());
-        permit.send(OutboundCmd::Frame {
-            seq: Some(seq),
-            encoded,
-        });
+        st.enqueue(
+            permit,
+            seq,
+            t_ms,
+            OutboundCmd::Frame {
+                seq: Some(seq),
+                encoded,
+            },
+        );
         Ok(seq)
     }
 
@@ -480,23 +495,22 @@ impl LiveStream {
         }
         let mut st = self.session.shared.lock().unwrap();
         st.require_sendable()?;
-        if let Some(max_fps) = st.max_fps {
-            if let Some(last) = st.last_paced {
-                if last.elapsed().as_secs_f64() < (1.0 / max_fps) - 1e-6 {
-                    return Ok(None);
-                }
-            }
+        if !st.should_send() {
+            return Ok(None);
         }
         let permit = self.reserve()?;
         let seq = st.next_image_seq;
         st.next_image_seq += 1;
         let t_ms = st.elapsed_ms();
-        st.record_time(seq, t_ms);
-        st.last_paced = Some(Instant::now());
-        permit.send(OutboundCmd::Frame {
-            seq: None,
-            encoded: image_bytes,
-        });
+        st.enqueue(
+            permit,
+            seq,
+            t_ms,
+            OutboundCmd::Frame {
+                seq: None,
+                encoded: image_bytes,
+            },
+        );
         Ok(Some(seq))
     }
 

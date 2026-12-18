@@ -37,10 +37,8 @@ export class Stream {
   private nextImageSeq = 0;
   private _state: StreamState = "open";
   private _error: OpenWatchError | null = null;
-  private signalsFinished = false;
   private readonly retry: ReconnectController;
   private drainResolve: (() => void) | null = null;
-  private deleted = false;
   private closePromise: Promise<void> | null = null;
   private readonly endDrainTimeoutMs: number;
 
@@ -280,27 +278,19 @@ export class Stream {
           this.transitionFailed(new OpenWatchError("failed to send end", "transport_error"));
         }
       }
-      try {
-        if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
-          this.ws.close(1000);
-        }
-      } catch {
-        // Ignore close errors.
-      }
-      this.transitionClosed();
-    } else {
-      try {
-        if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
-          this.ws.close(1000);
-        }
-      } catch {
-        // Ignore close errors.
-      }
     }
+    this.closeSocket();
+    this.transitionClosed();
+    await this.client.deleteStreamBestEffort(this.streamId).catch(() => {});
+  }
 
-    if (!this.deleted) {
-      this.deleted = true;
-      await this.client.deleteStreamBestEffort(this.streamId).catch(() => {});
+  private closeSocket(): void {
+    try {
+      if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
+        this.ws.close(1000);
+      }
+    } catch {
+      // The socket may have closed during shutdown.
     }
   }
 
@@ -311,21 +301,15 @@ export class Stream {
     }
   }
 
-  private finishSignalsOnce(reason: string): void {
-    if (this.signalsFinished) return;
-    this.signalsFinished = true;
-    for (const ev of this.filterEngine.finish(reason)) {
-      this.pushEvent(ev);
-    }
-  }
-
   private transitionClosed(): void {
     if (this._state === "closed" || this._state === "failed") {
       return;
     }
     this._state = "closed";
     this.clearAckTimer();
-    this.finishSignalsOnce("stream_ended");
+    for (const event of this.filterEngine.finish("stream_ended")) {
+      this.notifications.push(event, true);
+    }
     this.results.close();
     this.notifications.close();
     if (this.drainResolve !== null) {
@@ -341,13 +325,7 @@ export class Stream {
     this._error = err;
     this.retry.cancel();
     this.clearAckTimer();
-    try {
-      if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
-        this.ws.close(1000);
-      }
-    } catch {
-      // Ignore close errors.
-    }
+    this.closeSocket();
     this.results.close(err);
     this.notifications.close(err);
     if (this.drainResolve !== null) {
@@ -362,7 +340,7 @@ export class Stream {
   }
 
   private pushEvent(ev: SignalEvent): void {
-    if (!this.notifications.push(ev, this.signalsFinished)) {
+    if (!this.notifications.push(ev)) {
       this.transitionFailed(new OpenWatchError("undelivered state endings", "queue_full"));
     }
   }

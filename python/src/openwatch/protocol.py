@@ -45,52 +45,22 @@ class CloseDisposition:
     error_code: str
 
 
+_CLOSE_CODES: dict[int, tuple[CloseAction, str]] = {
+    1000: ("clean_end", "closed"),
+    4001: ("fatal_auth", "unauthorized"),
+    4004: ("fatal_not_found", "not_found"),
+    4009: ("fatal_conflict", "already_attached"),
+    4400: ("fatal_protocol", "bad_frame"),
+    4402: ("fatal_credits", "out_of_credits"),
+}
+for _code in (1001, 1005, 1006, 1011, 1012, 1013):
+    _CLOSE_CODES[_code] = ("reconnect", "transport")
+
+
 def classify_close_code(code: int) -> CloseDisposition:
-    """Classify a WebSocket close code using ``spec/protocol/close_codes.json``."""
-    if code == 1000:
-        return CloseDisposition(code=code, action="clean_end", retryable=False, error_code="closed")
-    if code in (1001, 1005, 1006, 1011, 1012, 1013):
-        return CloseDisposition(
-            code=code, action="reconnect", retryable=True, error_code="transport"
-        )
-    if code == 4029:
-        return CloseDisposition(
-            code=code, action="reconnect", retryable=True, error_code="rate_limited"
-        )
-    if code == 4503:
-        return CloseDisposition(
-            code=code, action="reconnect", retryable=True, error_code="server_error"
-        )
-    if code == 4001:
-        return CloseDisposition(
-            code=code, action="fatal_auth", retryable=False, error_code="unauthorized"
-        )
-    if code == 4004:
-        return CloseDisposition(
-            code=code, action="fatal_not_found", retryable=False, error_code="not_found"
-        )
-    if code == 4009:
-        return CloseDisposition(
-            code=code, action="fatal_conflict", retryable=False, error_code="already_attached"
-        )
-    if code == 4400:
-        return CloseDisposition(
-            code=code, action="fatal_protocol", retryable=False, error_code="bad_frame"
-        )
-    if code == 4402:
-        return CloseDisposition(
-            code=code, action="fatal_credits", retryable=False, error_code="out_of_credits"
-        )
-    return CloseDisposition(
-        code=code, action="fatal_protocol", retryable=False, error_code="protocol_error"
-    )
-
-
-def validated_kind(question: Mapping[str, Any]) -> str:
-    try:
-        return question_kind(question)
-    except ValueError as exc:
-        raise OpenWatchError(str(exc), code="invalid_config") from exc
+    """Classify a WebSocket close code using the shared protocol policy."""
+    action, error_code = _CLOSE_CODES.get(code, ("fatal_protocol", "protocol_error"))
+    return CloseDisposition(code, action, action == "reconnect", error_code)
 
 
 def _http_error_type(status: int) -> tuple[str, bool]:
@@ -220,25 +190,15 @@ def build_stream_config(
     answers_per_s: Mapping[str, int] | None,
     metadata: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
-    if config is not None:
-        payload: dict[str, Any] = dict(config)
-        payload.setdefault("model", model)
-        payload.pop("fps", None)
-        payload.setdefault("res", res)
-        payload.setdefault("answers_per_s", answers_per_s)
-        if questions is not None:
-            payload["questions"] = [dict(q) for q in questions]
-        if metadata is not None:
-            payload["metadata"] = dict(metadata)
-    else:
-        payload = {
-            "model": model,
-            "res": res,
-            "questions": [dict(q) for q in (questions or [])],
-            "answers_per_s": answers_per_s,
-        }
-        if metadata:
-            payload["metadata"] = dict(metadata)
+    payload = dict(config or {})
+    payload.setdefault("model", model)
+    payload.pop("fps", None)
+    payload.setdefault("res", res)
+    payload.setdefault("answers_per_s", answers_per_s)
+    if questions is not None:
+        payload["questions"] = questions
+    if metadata is not None:
+        payload["metadata"] = dict(metadata)
 
     model_str = str(payload.get("model", "")).strip()
     if not model_str:
@@ -277,18 +237,16 @@ def build_stream_config(
         if not isinstance(raw_q, Mapping):
             raise OpenWatchError("each question must be a mapping", code="invalid_config")
         q = dict(cast("Mapping[str, Any]", raw_q))
-        qid = str(q.get("id", "")).strip()
-        if not qid:
-            raise OpenWatchError("question id must not be empty", code="invalid_config")
+        try:
+            question_kind(q)
+        except ValueError as exc:
+            raise OpenWatchError(str(exc), code="invalid_config") from exc
+        qid = q["id"].strip()
         if qid in seen:
             raise OpenWatchError(f"duplicate question id {qid!r}", code="invalid_config")
         seen.add(qid)
-        text = str(q.get("text", "")).strip()
-        if not text:
-            raise OpenWatchError(f"question {qid!r} text must not be empty", code="invalid_config")
-        validated_kind(q)
         q["id"] = qid
-        q["text"] = text
+        q["text"] = q["text"].strip()
         validated_questions.append(q)
     payload["questions"] = validated_questions
     return payload

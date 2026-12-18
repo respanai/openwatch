@@ -1,15 +1,5 @@
 import * as sdk from "../../src/index.js";
 import { it, expect } from "vitest";
-import { boxPixels, pointPixels, type Where } from "../../src/coordinates.js";
-
-it("converts locations to pixels", () => {
-  const where: Where = { point: [0.5, 0.25], box: [0.1, 0.2, 0.3, 0.4] };
-  expect(boxPixels(where, 640, 360)).toEqual([64, 72, 192, 144]);
-  expect(pointPixels(where, 640, 360)).toEqual([320, 90]);
-  expect(boxPixels({ point: null, box: null }, 640, 360)).toBeNull();
-  expect(boxPixels(null, 640, 360)).toBeNull();
-});
-
 it("exposes only the v2 question API", () => {
   for (const key of [
     "Watch",
@@ -21,4 +11,16 @@ it("exposes only the v2 question API", () => {
   ]) {
     expect(sdk).not.toHaveProperty(key);
   }
+});
+
+it("validates explicit signal types and normalizes aliases exactly once", () => {
+  const questions = [{ id: "door", type: "yes_no" as const, text: "Open?" }];
+  const filters = new sdk.FilterEngine(questions, { door: { signal: "state", min_conf: 0.7 } });
+  expect(filters.getSignal("door")).toMatchObject({ minConf: 0.7 });
+  expect(() => new sdk.FilterEngine(questions, { door: { signal: "event" } })).toThrow(
+    /incompatible/,
+  );
+  expect(() => new sdk.FilterEngine(questions, { door: { minConf: 0.1, min_conf: 0.7 } })).toThrow(
+    /either/,
+  );
 });

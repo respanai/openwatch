@@ -1,10 +1,8 @@
 import { OpenWatchError } from "./error.js";
 import { type Question } from "./questions.js";
 import { type VerifierContext } from "./signals/base.js";
-import { DEFAULT_BASE_URL } from "./internal/gateway.js";
 import { type SignalOptions } from "./signals/index.js";
 
-export const DEFAULT_GATEWAY_URL = DEFAULT_BASE_URL;
 export const DEFAULT_MODEL = "span-03";
 
 /** Canonical Span-03 v2 client connection states (`spec/protocol/state_machine.json`). */

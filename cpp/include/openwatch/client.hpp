@@ -159,6 +159,7 @@ private:
     struct Impl;
     explicit LiveStream(std::unique_ptr<Impl> impl);
 
+    Impl& require_impl() const;
     std::unique_ptr<Impl> impl_;
 };
 

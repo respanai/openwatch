@@ -360,36 +360,28 @@ type Heatmap struct {
 	Cells []byte
 }
 
-// MarshalJSON encodes Heatmap with standard base64-encoded cells.
-func (h Heatmap) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
-		W     uint16 `json:"w"`
-		H     uint16 `json:"h"`
-		Cells string `json:"cells"`
-	}{
-		W:     h.W,
-		H:     h.H,
-		Cells: base64.StdEncoding.EncodeToString(h.Cells),
-	})
+// A JSON string is required even for an empty heatmap. A bare []byte field
+// would encode nil as null and accept JSON arrays as input.
+type wireHeatmap struct {
+	W     uint16 `json:"w"`
+	H     uint16 `json:"h"`
+	Cells string `json:"cells"`
 }
 
-// UnmarshalJSON decodes Heatmap with standard base64-decoded cells.
+func (h Heatmap) MarshalJSON() ([]byte, error) {
+	return json.Marshal(wireHeatmap{h.W, h.H, base64.StdEncoding.EncodeToString(h.Cells)})
+}
+
 func (h *Heatmap) UnmarshalJSON(data []byte) error {
-	var raw struct {
-		W     uint16 `json:"w"`
-		H     uint16 `json:"h"`
-		Cells string `json:"cells"`
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
+	var wire wireHeatmap
+	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	cells, err := base64.StdEncoding.DecodeString(raw.Cells)
+	cells, err := base64.StdEncoding.DecodeString(wire.Cells)
 	if err != nil {
 		return fmt.Errorf("invalid heatmap base64 cells: %w", err)
 	}
-	h.W = raw.W
-	h.H = raw.H
-	h.Cells = cells
+	*h = Heatmap{wire.W, wire.H, cells}
 	return nil
 }
 

@@ -35,14 +35,6 @@ public:
         if (!v) return std::nullopt;
         return static_cast<uint8_t>(*v);
     }
-
-    void byte_align() {
-        size_t rem = bit_pos_ % 8;
-        if (rem != 0) {
-            bit_pos_ += 8 - rem;
-        }
-    }
-
 private:
     const uint8_t* data_;
     size_t len_;
@@ -167,7 +159,6 @@ Vp9FrameInfo parse_vp9_header(const uint8_t* data, size_t len) {
     }
     std::optional<uint16_t> width = static_cast<uint16_t>(*w + 1);
     std::optional<uint16_t> height = static_cast<uint16_t>(*h + 1);
-    r.byte_align();
 
     return Vp9FrameInfo{profile, true, show_frame, width, height};
 }

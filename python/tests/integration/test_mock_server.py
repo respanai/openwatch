@@ -11,7 +11,7 @@ import json
 import shutil
 import subprocess
 import time
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +19,7 @@ import httpx
 import pytest
 
 from fakes.vp9 import synthetic_vp9_delta, synthetic_vp9_keyframe
-from openwatch._websocket import WebSocketClosed, WebSocketConnection, default_ws_connect
+from openwatch._websocket import WebSocketConnection, default_ws_connect, handshake_error
 from openwatch.api import OpenWatch
 from openwatch.errors import OpenWatchError
 from openwatch.events import SignalEvent, StateEnded, Verification
@@ -238,12 +238,10 @@ async def test_mock_scenario_fatal_on_connect_4001_p5(mock_server_url: str) -> N
     await _reset(mock_server_url)
     seen_ids: list[str] = []
 
-    async def tracking_ws_connect(
-        url: str, headers: Mapping[str, str], subprotocols: Sequence[str]
-    ) -> WebSocketConnection:
+    async def tracking_ws_connect(url: str) -> WebSocketConnection:
         # Extract stream_id from /v1/streams/<id>/ws
         seen_ids.append(url.split("/v1/streams/")[1].split("/ws")[0])
-        return await default_ws_connect(url, headers, subprotocols)
+        return await default_ws_connect(url)
 
     async with OpenWatch(
         api_key="test-key", base_url=mock_server_url, ws_connect=tracking_ws_connect
@@ -425,23 +423,21 @@ async def test_send_vp9_never_drops_encoded_frames_with_max_fps_p6(mock_server_u
 
 @pytest.mark.asyncio
 async def test_reattach_503_and_429_are_retried_py1(mock_server_url: str) -> None:
-    """HTTP 503 and 429 on reattach upgrade (4503 / 4029) are retried, not fatal."""
+    """HTTP 503 and 429 on reattach upgrade are retried, not fatal."""
     await _reset(mock_server_url)
     kf = synthetic_vp9_keyframe(640, 480)
     delta = synthetic_vp9_delta()
 
     connect_calls = 0
 
-    async def flaky_ws_connect(
-        url: str, headers: Mapping[str, str], subprotocols: Sequence[str]
-    ) -> WebSocketConnection:
+    async def flaky_ws_connect(url: str) -> WebSocketConnection:
         nonlocal connect_calls
         connect_calls += 1
         if connect_calls == 2:
-            raise WebSocketClosed(4503, "HTTP 503", http_status=503)
+            raise handshake_error(503, {})
         if connect_calls == 3:
-            raise WebSocketClosed(4029, "HTTP 429", http_status=429)
-        return await default_ws_connect(url, headers, subprotocols)
+            raise handshake_error(429, {})
+        return await default_ws_connect(url)
 
     async with (
         OpenWatch(
@@ -492,9 +488,7 @@ async def test_ws_connect_timeout_enforced_p12(mock_server_url: str) -> None:
     await _reset(mock_server_url)
     seen_ids: list[str] = []
 
-    async def hanging_ws_connect(
-        url: str, _headers: Mapping[str, str], _subprotocols: Sequence[str]
-    ) -> WebSocketConnection:
+    async def hanging_ws_connect(url: str) -> WebSocketConnection:
         seen_ids.append(url.split("/v1/streams/")[1].split("/ws")[0])
         await asyncio.sleep(30.0)
         raise AssertionError("unreachable")

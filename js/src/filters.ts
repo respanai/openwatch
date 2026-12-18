@@ -3,15 +3,7 @@ import { OpenWatchError } from "./error.js";
 import { validateQuestion, type Question } from "./questions.js";
 import { type VerifierContext } from "./signals/base.js";
 import { observation, type Observation } from "./observations.js";
-import {
-  CountSignal,
-  EventSignal,
-  LocationSignal,
-  StateSignal,
-  signalFor,
-  type Signal,
-  type SignalOptions,
-} from "./signals/index.js";
+import { signalFor, type Signal } from "./signals/index.js";
 import { Timeline } from "./timeline.js";
 import {
   type FilterOptions,
@@ -53,38 +45,18 @@ export function prepareFilters(config: StreamConfig): FilterEngine {
   return new FilterEngine(config.questions, config.filters);
 }
 
-function camelKey(key: string): string {
-  return key.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
-}
-
-function normalizeFilterOptions(raw?: FilterOptions): {
-  signalKind?: "event" | "state" | "count" | "location";
-  opts: SignalOptions;
-} {
-  if (!raw) {
-    return { opts: {} };
-  }
-  let signalKind: "event" | "state" | "count" | "location" | undefined;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(raw)) {
-    if (v === undefined) continue;
-    if (k === "signal") {
-      signalKind = v as "event" | "state" | "count" | "location";
-      continue;
-    }
-    out[camelKey(k)] = v;
-  }
-  return { signalKind, opts: out };
-}
+const signalTypes = {
+  yes_no: "state",
+  choice: "state",
+  moment: "event",
+  count: "count",
+  points: "location",
+  boxes: "location",
+} as const;
 
 function answerToObservation(t: number, ans: Answer): Observation {
   const v = ans.value;
   const base = { t, name: ans.question, source: "span-03", conf: ans.confidence };
-  if (v.yes_no !== undefined) return observation({ ...base, kind: "yes_no", value: v.yes_no });
-  if (v.count !== undefined) return observation({ ...base, kind: "count", value: v.count });
-  if (v.choice !== undefined) return observation({ ...base, kind: "choice", value: v.choice });
-  if (v.moment !== undefined)
-    return observation({ ...base, kind: "moment", value: v.moment, fired: v.moment });
   if (v.points !== undefined) {
     const pt = v.points[0];
     return observation({
@@ -94,13 +66,24 @@ function answerToObservation(t: number, ans: Answer): Observation {
       where: pt ? { point: [pt.x, pt.y], box: null } : null,
     });
   }
-  const b = v.boxes[0];
-  return observation({
-    ...base,
-    kind: "boxes",
-    value: v.boxes,
-    where: b ? { point: null, box: [b.x0, b.y0, b.x1, b.y1] } : null,
-  });
+  if (v.boxes !== undefined) {
+    const box = v.boxes[0];
+    return observation({
+      ...base,
+      kind: "boxes",
+      value: v.boxes,
+      where: box ? { point: null, box: [box.x0, box.y0, box.x1, box.y1] } : null,
+    });
+  }
+  const kind =
+    v.yes_no !== undefined
+      ? "yes_no"
+      : v.count !== undefined
+        ? "count"
+        : v.choice !== undefined
+          ? "choice"
+          : "moment";
+  return observation({ ...base, kind, value: v[kind], fired: v.moment ?? null });
 }
 
 /**
@@ -125,20 +108,12 @@ export class FilterEngine {
       }
     }
     for (const q of validated) {
-      const { signalKind, opts } = normalizeFilterOptions(filters?.[q.id]);
+      const { signal, ...options } = filters?.[q.id] ?? {};
       try {
         if (this.signals.has(q.id)) throw new TypeError("duplicate question id " + q.id);
-        let sig: Signal;
-        if (signalKind === "event") {
-          sig = new EventSignal(q, opts);
-        } else if (signalKind === "state") {
-          sig = new StateSignal(q, opts);
-        } else if (signalKind === "count") {
-          sig = new CountSignal(q, opts);
-        } else if (signalKind === "location") {
-          sig = new LocationSignal(q, opts);
-        } else {
-          sig = signalFor(q, opts);
+        const sig = signalFor(q, options);
+        if (signal !== undefined && signal !== signalTypes[sig.kind]) {
+          throw new TypeError("incompatible signal " + signal + " for " + sig.kind);
         }
         this.signals.set(q.id, sig);
       } catch (err) {
