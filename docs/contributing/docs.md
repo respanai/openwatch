@@ -30,9 +30,10 @@ at [respan.ai/docs](https://respan.ai/docs), not here.
 
 ## Preview
 
-The site in [`site/`](../../site/) builds these pages with Interspan's docs layout. To read a change as it will be
-published, run `npm install` and `npm run dev` in `site/`, then open `localhost:3000/docs`. `npm run build` writes the
-static site to `site/out/`.
+These pages read on GitHub as they are. The site that publishes them, its layout and its styling, lives in a separate
+repo, `respanai/openwatch-web`, so this one holds only the Markdown. With access to it, check it out beside this repo
+and run `npm install`, then `OPENWATCH_DOCS_DIR=../openwatch npm run dev`, to read a change at
+`localhost:3230/docs/` as it will be published.
 
 `node scripts/check-docs.mjs` checks the rules that can be checked: every page has a title and is in `SUMMARY.md`,
 and every relative link in `docs/` and in each README points at a file that exists. CI runs it on every pull
