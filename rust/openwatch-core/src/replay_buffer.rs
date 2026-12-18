@@ -1,6 +1,6 @@
-//! Keyframe-aligned VP9 replay buffer for Span-03 v3 reconnect & GPU failover recovery.
+//! Keyframe-aligned VP9 replay buffer for Span-03 v2 reconnect & GPU failover recovery.
 //!
-//! Per Span-03 v3 design:
+//! Per Span-03 v2 design:
 //! * The first frame in a stream MUST be a VP9 keyframe.
 //! * Clients retain sent frames until the server sends `{"type":"ack","seq"}`.
 //! * On reconnect, the server sends its current `ack` as the first message; the client
@@ -21,11 +21,12 @@ pub const DEFAULT_MAX_BUFFER_FRAMES: usize = 3_600;
 #[derive(Debug, Clone)]
 pub struct BufferedFrame {
     pub seq: u64,
+    pub t_ms: u64,
     pub is_keyframe: bool,
     pub vp9: Vec<u8>,
 }
 
-/// Client-side VP9 frame buffer retaining frames unacked by the Span-03 v3 controller.
+/// Client-side VP9 frame buffer retaining frames unacked by the Span-03 v2 controller.
 #[derive(Debug)]
 pub struct ReplayBuffer {
     frames: VecDeque<BufferedFrame>,
@@ -85,6 +86,10 @@ impl ReplayBuffer {
 
     /// Record a new VP9 frame, validating its header and ensuring frame 0 is a keyframe.
     pub fn push(&mut self, vp9: Vec<u8>) -> Result<u64> {
+        self.push_at(vp9, 0)
+    }
+
+    pub fn push_at(&mut self, vp9: Vec<u8>, t_ms: u64) -> Result<u64> {
         let info = parse_vp9_header(&vp9)?;
         if self.next_seq == 0 && !info.is_keyframe {
             return Err(OpenWatchError::InvalidVp9(
@@ -101,6 +106,7 @@ impl ReplayBuffer {
         self.total_bytes += vp9.len();
         self.frames.push_back(BufferedFrame {
             seq,
+            t_ms,
             is_keyframe: info.is_keyframe,
             vp9,
         });

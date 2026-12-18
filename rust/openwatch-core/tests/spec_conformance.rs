@@ -1,4 +1,4 @@
-//! Runs ALL 50 shared conformance cases in `spec/signals/*.json` through the v3 [`FilterEngine`].
+//! Runs ALL 50 shared conformance cases in `spec/signals/*.json` through the v2 [`FilterEngine`].
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -286,7 +286,7 @@ fn all_50_shared_signal_spec_conformance_cases_pass_through_filter_engine() {
 }
 
 #[test]
-fn v3_filter_engine_answer_decoding_and_question_mapping() {
+fn v2_filter_engine_answer_decoding_and_question_mapping() {
     let questions = vec![
         Question {
             id: "door".into(),
@@ -335,9 +335,10 @@ fn v3_filter_engine_answer_decoding_and_question_mapping() {
         {"question": "people", "value": {"count": 3}, "confidence": 0.9},
         {"question": "fall", "value": {"moment": true}, "confidence": 0.92}
     ]))
-    .expect("decode v3 Answer JSON");
+    .expect("decode v2 Answer JSON");
 
     let ev0 = engine.process_frame(&FrameResult {
+        client_seq: None,
         seq: 0,
         t: 0.0,
         answers: raw_answers,
@@ -347,6 +348,7 @@ fn v3_filter_engine_answer_decoding_and_question_mapping() {
     assert_eq!(ev0.len(), 3); // mode started, people count_changed, fall fired
 
     let ev1 = engine.process_frame(&FrameResult {
+        client_seq: None,
         seq: 1,
         t: 0.2,
         answers: vec![Answer {

@@ -3,7 +3,7 @@
 ## Setup
 
 ```bash
-npm install          # Node 20+ (Node 22+ recommended for development)
+npm install          # Node 22.4+
 ```
 
 ## Checks
@@ -23,24 +23,14 @@ npm run build
 ## Tests
 
 - `tests/unit`: pure logic, with no I/O.
-- `tests/integration`: runs against the in-process fake Span-03 server (`tests/fakes`), a
-  `fetch` function, so no sockets are opened.
-- `tests/spec`: runs the shared signal conformance cases in `spec/signals` at the repository root. The Python SDK runs
-  the same JSON files; both SDKs must produce the same events. The Python SDK is the reference.
-- `tests/live`: calls the real preview. These tests are opt-in and excluded by default:
-
-  ```bash
-  cp .env.example .env.local
-  op run --env-file=.env.local -- npm run test:live
-  ```
-
-  The preview is shared (8 stream slots, and a span-03-v14 stream costs 4). Live tests open one
-  stream at a time and always close it.
+- `tests/integration` runs against local HTTP and WebSocket servers.
+- `tests/spec` reads the cases under `spec/signals`.
+- `tests/live` is opt-in. Set `RESPAN_API_KEY`, `OPENWATCH_BASE_URL` and `OPENWATCH_LIVE_IMAGE` to a test JPEG. Use a protocol v2 gateway with image support. This sends one image and may incur a charge. Run `npm run test:live`.
 
 ## Conventions
 
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/).
 - Public API changes go in `CHANGELOG.md`.
-- Every duration in the public API is in seconds, like the Python SDK.
+- Use milliseconds for transport timeouts and seconds for filter windows.
 - Keep scratch scripts, recordings and run output out of the repository.
 - Never commit secrets. Configuration uses `op://` references.

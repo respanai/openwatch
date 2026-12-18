@@ -30,7 +30,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-media = ["openwatch-media==0.1.0a6"]
+media = ["openwatch-media==0.1.0a7"]
 examples = ["aiohttp>=3.9"]
 
 [project.urls]
@@ -98,6 +98,7 @@ reportUnknownArgumentType = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = ["-m", "not live", "--strict-markers"]

@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0a7]
+
+- Breaking change. Use `OpenWatch.connect` for streaming. The old session client, upload and follow-up question APIs have been removed. Replace `V3Client` with `OpenWatch`.
+- Required verification now suppresses rejected events and their corresponding state endings.
+- Protocol v2 requires a compatible gateway. Each new VP9 frame carries a strictly increasing timestamp in milliseconds. Replays retain the original time.
+- Track image results by input index across reconnects, expose drop counts and report abnormal closes while draining.
+
 ## [0.1.0a6]
 
 - Align the SDK and optional media wheels with the six-SDK release. Python capture behavior is unchanged.

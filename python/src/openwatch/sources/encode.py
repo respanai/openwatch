@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from ..client.client import ImageType, sniff_image_type
+from ..client import ImageType, sniff_image_type
 
 __all__ = ["encode_frame_bytes"]
 

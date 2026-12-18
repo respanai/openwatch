@@ -3,17 +3,17 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { describe, expect, it } from "vitest";
+import { StateStarted } from "../../src/index.js";
 import {
-  StateStarted,
-  V3Client,
-  V3Error,
+  OpenWatch,
+  OpenWatchError,
   Vp9ReplayBuffer,
-  decodeV3Frame,
-  encodeV3Frame,
+  decodeFrame,
+  encodeFrame,
   parseVp9Header,
   syntheticVp9Delta,
   syntheticVp9Keyframe,
-} from "../../src/index.js";
+} from "../../src/streaming.js";
 
 function sendWsFrame(socket: Duplex, opcode: number, payload: string | Buffer) {
   if (socket.destroyed || !socket.writable) return;
@@ -64,8 +64,8 @@ function attachWsReader(socket: Duplex, onMessage: (msg: string | Buffer) => voi
   });
 }
 
-describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () => {
-  it("parses VP9 keyframes and delta frames and round-trips v3 framing", () => {
+describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () => {
+  it("parses VP9 keyframes and delta frames and round-trips v2 framing", () => {
     const kf = syntheticVp9Keyframe(1280, 720);
     const info = parseVp9Header(kf);
     expect(info.isKeyframe).toBe(true);
@@ -76,8 +76,8 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
     const dInfo = parseVp9Header(delta);
     expect(dInfo.isKeyframe).toBe(false);
 
-    const wire = encodeV3Frame(42, kf);
-    const decoded = decodeV3Frame(wire);
+    const wire = encodeFrame(42, kf);
+    const decoded = decodeFrame(wire);
     expect(decoded.seq).toBe(42);
     expect(Array.from(decoded.vp9)).toEqual(Array.from(kf));
   });
@@ -87,7 +87,7 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
     const delta = syntheticVp9Delta();
     const buf = new Vp9ReplayBuffer();
 
-    expect(() => buf.push(delta)).toThrow(V3Error);
+    expect(() => buf.push(delta)).toThrow(OpenWatchError);
 
     expect(buf.push(kf)).toBe(0);
     expect(buf.push(delta)).toBe(1);
@@ -103,12 +103,12 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
   });
 
   it("rejects corrupted VP9 marker and truncated payloads", () => {
-    expect(() => parseVp9Header(new Uint8Array([]))).toThrow(V3Error);
-    expect(() => parseVp9Header(new Uint8Array([0x00, 0x00]))).toThrow(V3Error);
-    expect(() => decodeV3Frame(new Uint8Array([0, 0, 0, 1]))).toThrow(V3Error);
+    expect(() => parseVp9Header(new Uint8Array([]))).toThrow(OpenWatchError);
+    expect(() => parseVp9Header(new Uint8Array([0x00, 0x00]))).toThrow(OpenWatchError);
+    expect(() => decodeFrame(new Uint8Array([0, 0, 0, 1]))).toThrow(OpenWatchError);
   });
 
-  it("runs V3Stream with client-side filters, events, values, timeline, and sendImage()", async () => {
+  it("runs Stream with client-side filters, events, values, timeline, and sendImage()", async () => {
     const receivedBinary: Buffer[] = [];
     let seqCounter = 0;
 
@@ -118,8 +118,8 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
         res.writeHead(201, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
-            id: "str_ts_v3_1",
-            ws_url: `ws://127.0.0.1:${addr.port}/v1/streams/str_ts_v3_1/ws`,
+            id: "str_ts_v2_1",
+            ws_url: `ws://127.0.0.1:${addr.port}/v1/streams/str_ts_v2_1/ws`,
             token: "wst_ts_1",
             hold_seconds: 30,
           }),
@@ -185,7 +185,7 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
     const port = (srv.address() as AddressInfo).port;
 
     try {
-      const client = new V3Client({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
+      const client = new OpenWatch({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
       const stream = await client.connect({
         fps: 5,
         res: 640,
@@ -196,7 +196,9 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
       // Push raw JPEG bytes via sendImage() (e.g. targeting span-ingress) — must NOT fail VP9 check!
       const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
       expect(stream.sendImage(fakeJpeg)).toBe(0);
+      await new Promise((resolve) => setTimeout(resolve, 210));
       expect(stream.sendImage(fakeJpeg)).toBe(1);
+      await new Promise((resolve) => setTimeout(resolve, 210));
       expect(stream.sendImage(fakeJpeg)).toBe(2);
 
       const r0 = await stream.receive(3000);
@@ -269,7 +271,7 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
           return;
         }
         if (!Buffer.isBuffer(msg)) return;
-        const { seq } = decodeV3Frame(new Uint8Array(msg));
+        const { seq } = decodeFrame(new Uint8Array(msg));
         receivedSeqs.push(seq);
         if (seq === 1 && !droppedOnce) {
           droppedOnce = true;
@@ -294,7 +296,7 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
     const port = (srv.address() as AddressInfo).port;
 
     try {
-      const client = new V3Client({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
+      const client = new OpenWatch({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
       const stream = await client.connect({
         fps: 5,
         res: 640,
@@ -388,7 +390,7 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
       const port = (srv.address() as AddressInfo).port;
 
       try {
-        const client = new V3Client({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
+        const client = new OpenWatch({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
         const stream = await client.connect({
           fps: 5,
           res: 640,
@@ -398,7 +400,7 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
         stream.sendVp9(syntheticVp9Keyframe(640, 480));
         const started = Date.now();
         await expect(stream.receive(5000)).rejects.toMatchObject({
-          name: "V3Error",
+          name: "OpenWatchError",
           code: expectedAction,
         });
         // Must fail fast (well under hold_seconds=30s) and only reconnect once.
@@ -453,7 +455,7 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
     const port = (srv.address() as AddressInfo).port;
 
     try {
-      const client = new V3Client({
+      const client = new OpenWatch({
         apiKey: "test-key",
         baseUrl: `http://127.0.0.1:${port}`,
         maxHttpRetries: 3,
@@ -476,7 +478,7 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
         postKeys.length = 0;
         postStatuses = [status, 201];
         await expect(client.createStream(cfg)).rejects.toMatchObject({
-          name: "V3Error",
+          name: "OpenWatchError",
           status,
         });
         expect(postKeys.length).toBe(1);
@@ -484,7 +486,9 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
 
       // N12: deleteStreamBestEffort makes only a single attempt on 500.
       deleteCount = 0;
-      await expect(client.deleteStreamBestEffort("str_n3_2")).rejects.toBeInstanceOf(V3Error);
+      await expect(client.deleteStreamBestEffort("str_n3_2")).rejects.toBeInstanceOf(
+        OpenWatchError,
+      );
       expect(deleteCount).toBe(1);
     } finally {
       srv.close();
@@ -501,7 +505,7 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
     await new Promise<void>((r) => stallSrv.listen(0, "127.0.0.1", r));
     const stallPort = (stallSrv.address() as AddressInfo).port;
     try {
-      const client = new V3Client({
+      const client = new OpenWatch({
         apiKey: "test-key",
         baseUrl: `http://127.0.0.1:${stallPort}`,
         httpTimeoutMs: 120,
@@ -513,7 +517,7 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
           fps: 5,
           questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
         }),
-      ).rejects.toMatchObject({ name: "V3Error", code: "transport_error" });
+      ).rejects.toMatchObject({ name: "OpenWatchError", code: "transport_error" });
       // Must fail fast after single timeout (no retry on POST timeout, body read aborted!).
       expect(Date.now() - started).toBeLessThan(1000);
     } finally {
@@ -559,7 +563,7 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
       sendWsFrame(socket, 0x1, JSON.stringify({ type: "ack", seq: 0 }));
       attachWsReader(socket, (msg) => {
         if (!Buffer.isBuffer(msg)) return;
-        const { seq } = decodeV3Frame(new Uint8Array(msg));
+        const { seq } = decodeFrame(new Uint8Array(msg));
         frameCount += 1;
         if (frameCount === 1) {
           // Missing confidence -> must default to 0.0 and be gated by min_conf: 0.5.
@@ -590,7 +594,7 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
     await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
     const port = (srv.address() as AddressInfo).port;
     try {
-      const client = new V3Client({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
+      const client = new OpenWatch({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
       const stream = await client.connect({
         fps: 5,
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
@@ -605,7 +609,7 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
 
       stream.sendVp9(syntheticVp9Delta());
       await expect(stream.receive(3000)).rejects.toMatchObject({
-        name: "V3Error",
+        name: "OpenWatchError",
         code: "fatal_protocol",
       });
       await stream.close();
@@ -686,7 +690,7 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
           return;
         }
         if (Buffer.isBuffer(msg)) {
-          const { seq } = decodeV3Frame(new Uint8Array(msg));
+          const { seq } = decodeFrame(new Uint8Array(msg));
           sendWsFrame(
             socket,
             0x1,
@@ -703,7 +707,7 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
     await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
     const port = (srv.address() as AddressInfo).port;
     try {
-      const client = new V3Client({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
+      const client = new OpenWatch({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
       const stream = await client.connect({
         fps: 5,
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
@@ -801,7 +805,7 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
     const port = (srv.address() as AddressInfo).port;
     (globalThis as unknown as { WebSocket: unknown }).WebSocket = Handshake401ReconnectWebSocket;
     try {
-      const client = new V3Client({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
+      const client = new OpenWatch({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
       const stream = await client.connect({
         fps: 5,
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
@@ -809,7 +813,7 @@ describe("Span-03 v3 VP9 framing, filters/events, and ingress image mode", () =>
 
       const started = Date.now();
       await expect(stream.receive(5000)).rejects.toMatchObject({
-        name: "V3Error",
+        name: "OpenWatchError",
         code: "fatal_auth",
         status: 401,
       });

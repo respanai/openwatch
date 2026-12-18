@@ -158,7 +158,7 @@ bool is_finite_number(const nlohmann::json& v) {
     return std::isfinite(d);
 }
 
-/// Strict validation of a Span-03 v3 FrameResult `answers` array (P2).
+/// Strict validation of a Span-03 v2 FrameResult `answers` array (P2).
 bool validate_result_answers(const nlohmann::json& answers, std::string& err_out) {
     if (!answers.is_array()) {
         err_out = "result.answers must be an array";
@@ -347,9 +347,24 @@ struct LiveStream::Impl {
 
     // Protected by shared_mu: replay buffer, filter engine, pacing, stream state & error
     mutable std::mutex shared_mu;
+    std::map<std::string, uint64_t> dropped_frames;
     ReplayBuffer replay;
     FilterEngine engine;
     uint64_t next_image_seq = 0;
+    const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+    uint64_t last_ms = 0;
+    std::map<uint64_t, uint64_t> timestamps;
+
+    uint64_t elapsed_ms() const {
+        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started).count());
+    }
+
+    void record_time(uint64_t seq, uint64_t t_ms) {
+        last_ms = t_ms;
+        timestamps[seq] = t_ms;
+        if (timestamps.size() > DEFAULT_MAX_BUFFER_FRAMES) timestamps.erase(timestamps.begin());
+    }
     std::optional<double> max_fps;
     std::optional<std::chrono::steady_clock::time_point> last_paced;
     StreamState stream_state = StreamState::Connecting;
@@ -683,6 +698,7 @@ struct LiveStream::Impl {
     void run_ws_loop() {
         using clock = std::chrono::steady_clock;
         uint64_t last_sent_ack = 0;
+        uint64_t image_base = 0;
         bool ending = false;
         clock::time_point end_deadline = clock::now();
         bool reconnecting = false;
@@ -794,6 +810,10 @@ struct LiveStream::Impl {
                     std::string url;
                     try {
                         url = build_ws_attach_url(created.ws_url, created.token, c_ack);
+                        if (image_base > 0) {
+                            url += "&image_base=" + std::to_string(image_base)
+                                + "&image_elapsed_ms=" + std::to_string(elapsed_ms());
+                        }
                     } catch (const OpenWatchError& e) {
                         fatal_err = e;
                         break;
@@ -949,11 +969,16 @@ struct LiveStream::Impl {
                                     to_replay.reserve(frames.size());
                                     for (const auto& f : frames) {
                                         try {
-                                            to_replay.push_back(encode_v3_frame(f.seq, f.vp9));
-                                        } catch (...) {
+                                            to_replay.push_back(encode_v2_frame(f.seq, f.vp9, f.t_ms));
+                                        } catch (const std::exception& error) {
+                                            fatal_err = OpenWatchError(
+                                                ErrorCode::Protocol, "cannot replay VP9 frame " +
+                                                std::to_string(f.seq) + ": " + error.what());
+                                            break;
                                         }
                                     }
                                 }
+                                if (fatal_err) break;
                                 bool send_ok = true;
                                 for (const auto& enc : to_replay) {
                                     std::string bin(
@@ -1124,6 +1149,15 @@ struct LiveStream::Impl {
                             if (reconnect_deadline.has_value() && seq > pre_drop_server_ack) {
                                 reconnect_deadline.reset();
                             }
+                        } else if (mtype == "dropped") {
+                            if (!msg.contains("count") || !msg["count"].is_number_unsigned()
+                                || msg["count"] == 0 || !msg.contains("reason") || !msg["reason"].is_string()) {
+                                fail_stream(OpenWatchError(ErrorCode::Protocol, "invalid dropped notification"));
+                                fatal_done = true;
+                                break;
+                            }
+                            std::lock_guard<std::mutex> slk(shared_mu);
+                            dropped_frames[msg["reason"].get<std::string>()] += msg["count"].get<uint64_t>();
                         } else if (mtype == "result") {
                             if (!msg.contains("seq") || !msg["seq"].is_number_unsigned()) {
                                 fail_stream(OpenWatchError(
@@ -1186,20 +1220,25 @@ struct LiveStream::Impl {
                             }
 
                             uint64_t seq = msg["seq"].get<uint64_t>();
-                            double t = std::round(
-                                (static_cast<double>(seq) / static_cast<double>(std::max<uint8_t>(fps, 1))) * 1e6
-                            ) / 1e6;
                             double latency_ms = (msg.contains("latency_ms") && msg["latency_ms"].is_number())
                                 ? msg["latency_ms"].get<double>()
                                 : 0.0;
 
                             nlohmann::json fr{
                                 {"seq", seq},
-                                {"t", t},
                                 {"answers", std::move(answers)},
                                 {"error", std::move(err_val)},
                                 {"latency_ms", latency_ms},
                             };
+
+                            if (msg.contains("client_seq")) {
+                                if (!msg["client_seq"].is_number_unsigned()) {
+                                    fail_stream(OpenWatchError(ErrorCode::Protocol, "invalid client_seq"));
+                                    fatal_done = true;
+                                    break;
+                                }
+                                fr["client_seq"] = msg["client_seq"];
+                            }
 
                             // P4: Drop any result with seq < client_ack BEFORE delivery and BEFORE filter evaluation!
                             bool is_duplicate = false;
@@ -1209,6 +1248,9 @@ struct LiveStream::Impl {
                                 if (seq < replay.client_ack()) {
                                     is_duplicate = true;
                                 } else {
+                                    const auto input = fr.value("client_seq", seq);
+                                    const auto it = timestamps.find(input);
+                                    fr["t"] = static_cast<double>(it == timestamps.end() ? elapsed_ms() : it->second) / 1000.0;
                                     replay.record_result_received(seq);
                                     emitted = engine.process_frame(fr);
                                 }
@@ -1258,7 +1300,13 @@ struct LiveStream::Impl {
                         break;
                     }
                 } else if (ev.kind == WsEventKind::Close) {
-                    if (ev.close_code == 1000 || ending) {
+                    if (ending && ev.close_code != 1000) {
+                        fail_stream(OpenWatchError(ErrorCode::Transport,
+                            "WebSocket closed during drain (" + std::to_string(ev.close_code) + ")"));
+                        fatal_done = true;
+                        break;
+                    }
+                    if (ev.close_code == 1000) {
                         finish_clean();
                         clean_done = true;
                         break;
@@ -1274,8 +1322,8 @@ struct LiveStream::Impl {
                     break;
                 } else if (ev.kind == WsEventKind::Error) {
                     if (ending) {
-                        finish_clean();
-                        clean_done = true;
+                        fail_stream(OpenWatchError(ErrorCode::Transport, "connection lost during drain"));
+                        fatal_done = true;
                         break;
                     }
                     if (!enter_reconnect()) {
@@ -1322,13 +1370,25 @@ struct LiveStream::Impl {
                         reinterpret_cast<const char*>(cmd.encoded.data()),
                         cmd.encoded.size()
                     );
+                    if (!cmd.seq.has_value()) ++image_base;
                     auto info = ws->sendBinary(bin);
                     if (!info.success) {
                         send_failed = true;
                         break;
                     }
                 }
-                if (send_failed && !ending) {
+                if (send_failed) {
+                    if (ending) {
+                        fail_stream(OpenWatchError(ErrorCode::Transport, "failed to flush frames"));
+                        break;
+                    }
+                    {
+                        std::lock_guard<std::mutex> lk(loop_mu);
+                        while (!local_outbound.empty()) {
+                            outbound.push_front(std::move(local_outbound.back()));
+                            local_outbound.pop_back();
+                        }
+                    }
                     if (!enter_reconnect()) {
                         break;
                     }
@@ -1337,8 +1397,9 @@ struct LiveStream::Impl {
             }
 
             // P11: Send {"type":"end"} AFTER flushing all accepted outbound frames.
-            if (trigger_end && ws) {
-                ws->sendText(R"({"type":"end"})");
+            if (trigger_end && ws && !ws->sendText(R"({"type":"end"})").success) {
+                fail_stream(OpenWatchError(ErrorCode::Transport, "failed to send end"));
+                break;
             }
 
             if (ending && clock::now() >= end_deadline) {
@@ -1552,15 +1613,15 @@ bool LiveStream::should_send() const {
     return elapsed >= (1.0 / *impl->max_fps) - 1e-6;
 }
 
-std::optional<uint64_t> LiveStream::send_vp9(const uint8_t* data, size_t len) {
+std::optional<uint64_t> LiveStream::send_vp9(const uint8_t* data, size_t len, std::optional<uint64_t> timestamp) {
     if (!impl_) {
         throw OpenWatchError(ErrorCode::Closed, "stream is closed");
     }
     std::vector<uint8_t> vp9(data, data + len);
-    return send_vp9(vp9);
+    return send_vp9(vp9, timestamp);
 }
 
-std::optional<uint64_t> LiveStream::send_vp9(const std::vector<uint8_t>& vp9_bytes) {
+std::optional<uint64_t> LiveStream::send_vp9(const std::vector<uint8_t>& vp9_bytes, std::optional<uint64_t> timestamp) {
     auto impl = impl_;
     if (!impl) {
         throw OpenWatchError(ErrorCode::Closed, "stream is closed");
@@ -1591,8 +1652,15 @@ std::optional<uint64_t> LiveStream::send_vp9(const std::vector<uint8_t>& vp9_byt
             throw OpenWatchError(ErrorCode::Transport, "outbound frame queue full (max 1024)");
         }
         // P6: NEVER silently drop already-encoded VP9 frames due to max_fps!
-        seq = impl->replay.push(vp9_bytes);
-        std::vector<uint8_t> encoded = encode_v3_frame(seq, vp9_bytes);
+        const bool first = impl->timestamps.empty();
+        const auto t_ms = timestamp.value_or(first ? impl->elapsed_ms()
+                                                  : std::max(impl->elapsed_ms(), impl->last_ms + 1));
+        if (!first && t_ms <= impl->last_ms) {
+            throw OpenWatchError(ErrorCode::InvalidConfig, "t_ms must strictly increase");
+        }
+        seq = impl->replay.push(vp9_bytes, t_ms);
+        impl->record_time(seq, t_ms);
+        std::vector<uint8_t> encoded = encode_v2_frame(seq, vp9_bytes, t_ms);
         impl->last_paced = std::chrono::steady_clock::now();
         impl->outbound.push_back(Impl::OutboundFrame{seq, std::move(encoded)});
     }
@@ -1654,6 +1722,7 @@ std::optional<uint64_t> LiveStream::send_image(const std::vector<uint8_t>& image
         }
         seq = impl->next_image_seq;
         ++impl->next_image_seq;
+        impl->record_time(seq, impl->elapsed_ms());
         impl->last_paced = std::chrono::steady_clock::now();
         impl->outbound.push_back(Impl::OutboundFrame{std::nullopt, image_bytes});
     }
@@ -1766,6 +1835,13 @@ uint64_t LiveStream::server_ack() const {
     return impl->replay.server_ack();
 }
 
+std::map<std::string, uint64_t> LiveStream::dropped_frames() const {
+    auto impl = impl_;
+    if (!impl) return {};
+    std::lock_guard<std::mutex> lk(impl->shared_mu);
+    return impl->dropped_frames;
+}
+
 uint64_t LiveStream::client_ack() const {
     auto impl = impl_;
     if (!impl) {
@@ -1835,6 +1911,16 @@ void OpenWatchClient::validate_config(const nlohmann::json& config) {
     int fps = config.contains("fps") ? config["fps"].get<int>() : 5;
     if (fps <= 0 || fps > 255) {
         throw OpenWatchError(ErrorCode::InvalidConfig, "fps must be in 1..255");
+    }
+    if (config.contains("answers_per_s")) {
+        const auto& rates = config["answers_per_s"];
+        static const std::set<std::string> kinds{"yes_no", "count", "choice", "points", "boxes", "moment"};
+        if (!rates.is_object()) throw OpenWatchError(ErrorCode::InvalidConfig, "invalid rates");
+        for (const auto& [kind, rate] : rates.items()) {
+            if (!kinds.count(kind) || !rate.is_number_integer() || rate < 0 || rate > 255) {
+                throw OpenWatchError(ErrorCode::InvalidConfig, "invalid per-kind rate");
+            }
+        }
     }
     if (config.contains("res") && !config["res"].is_number_integer()) {
         throw OpenWatchError(ErrorCode::InvalidConfig, "res must be an integer > 0");
@@ -1945,7 +2031,9 @@ CreateStreamResponse OpenWatchClient::create_stream(const nlohmann::json& config
     validate_config(config);
 
     std::string url = base_url_ + "/v1/streams";
-    std::string payload = config.dump();
+    auto body = config;
+    body.erase("fps");
+    std::string payload = body.dump();
     std::string idempotency_key = generate_idempotency_key();
 
     for (int attempt = 0; attempt < MAX_HTTP_ATTEMPTS; ++attempt) {

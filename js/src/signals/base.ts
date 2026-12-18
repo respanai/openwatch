@@ -16,7 +16,7 @@ export interface VerifierContext {
 /**
  * Matches one kind of event from one signal, optionally filtered.
  *
- * Selectors are what handlers subscribe to: `session.on(down.started, handler)`.
+ * Use `selector.matches(event)` while iterating stream events.
  */
 export class EventSelector<S extends SignalEvent = SignalEvent> {
   constructor(
@@ -78,8 +78,7 @@ export abstract class Signal {
   /**
    * Get a second opinion before handlers see this signal's onset events.
    *
-   * `check` is a follow-up question for Span-03 (answered from the stream's
-   * memory) or any verifier: a function `(event, session) => Verification` or an
+   * `check` is a question for the supplied verifier context or any verifier: a function `(event, session) => Verification` or an
    * object with a `verify` method. With `require: true` events that fail
    * verification are suppressed; otherwise they are delivered with
    * `event.verification` attached.

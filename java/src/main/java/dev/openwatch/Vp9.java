@@ -5,14 +5,14 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Pure-Java VP9 uncompressed header inspection and Span-03 v3 binary frame framing ({@code seq:u64 | data}).
+ * Pure-Java VP9 uncompressed header inspection and Span-03 protocol v2 binary framing ({@code seq:u64 | t_ms:u64 | data}).
  */
 public final class Vp9 {
-    /** Size of the Span-03 v3 binary WebSocket frame header (8-byte big-endian sequence number). */
-    public static final int FRAME_HEADER_BYTES = 8;
+    /** Size of the Span-03 protocol v2 binary WebSocket frame header (two big-endian uint64 fields). */
+    public static final int FRAME_HEADER_BYTES = 16;
 
-    /** Maximum single VP9 frame payload size (16 MiB). */
-    public static final int MAX_VP9_FRAME_BYTES = 16 * 1024 * 1024;
+    /** Maximum single VP9 frame payload size (1 MiB). */
+    public static final int MAX_VP9_FRAME_BYTES = 1024 * 1024;
 
     private Vp9() {}
 
@@ -38,9 +38,9 @@ public final class Vp9 {
     }
 
     /**
-     * Decoded Span-03 v3 binary WebSocket frame.
+     * Decoded Span-03 protocol v2 binary WebSocket frame.
      */
-    public record V3Frame(long seq, byte[] vp9) {}
+    public record V2Frame(long seq, long tMs, byte[] vp9) {}
 
     private static final class BitReader {
         private final byte[] data;
@@ -168,43 +168,27 @@ public final class Vp9 {
     }
 
     /**
-     * Encode a Span-03 v3 binary WebSocket frame: 8-byte big-endian {@code seq} followed by VP9 bytes.
+     * Encode a Span-03 protocol v2 binary WebSocket frame: 16-byte big-endian {@code seq, t_ms} header followed by VP9 bytes.
      */
-    public static byte[] encodeV3Frame(long seq, byte[] vp9) {
-        parseHeader(vp9);
-        byte[] out = new byte[FRAME_HEADER_BYTES + vp9.length];
-        out[0] = (byte) (seq >>> 56);
-        out[1] = (byte) (seq >>> 48);
-        out[2] = (byte) (seq >>> 40);
-        out[3] = (byte) (seq >>> 32);
-        out[4] = (byte) (seq >>> 24);
-        out[5] = (byte) (seq >>> 16);
-        out[6] = (byte) (seq >>> 8);
-        out[7] = (byte) seq;
-        System.arraycopy(vp9, 0, out, FRAME_HEADER_BYTES, vp9.length);
-        return out;
+    public static byte[] encodeV2Frame(long seq, byte[] vp9) {
+        return encodeV2Frame(seq, vp9, 0);
     }
 
-    /**
-     * Decode a Span-03 v3 binary WebSocket frame into {@code (seq, vp9)}.
-     */
-    public static V3Frame decodeV3Frame(byte[] payload) {
+    public static byte[] encodeV2Frame(long seq, byte[] vp9, long tMs) {
+        parseHeader(vp9);
+        return java.nio.ByteBuffer.allocate(FRAME_HEADER_BYTES + vp9.length)
+                .putLong(seq).putLong(tMs).put(vp9).array();
+    }
+
+    /** Decode the sequence, elapsed milliseconds and VP9 payload. */
+    public static V2Frame decodeV2Frame(byte[] payload) {
         if (payload == null || payload.length <= FRAME_HEADER_BYTES) {
-            int len = payload == null ? 0 : payload.length;
-            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_VP9,
-                    "binary frame too short (" + len + " bytes; expected > 8)");
+            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_VP9, "binary frame too short");
         }
-        long seq = ((long) (payload[0] & 0xFF) << 56)
-                | ((long) (payload[1] & 0xFF) << 48)
-                | ((long) (payload[2] & 0xFF) << 40)
-                | ((long) (payload[3] & 0xFF) << 32)
-                | ((long) (payload[4] & 0xFF) << 24)
-                | ((long) (payload[5] & 0xFF) << 16)
-                | ((long) (payload[6] & 0xFF) << 8)
-                | ((long) (payload[7] & 0xFF));
+        java.nio.ByteBuffer header = java.nio.ByteBuffer.wrap(payload);
         byte[] vp9 = Arrays.copyOfRange(payload, FRAME_HEADER_BYTES, payload.length);
         parseHeader(vp9);
-        return new V3Frame(seq, vp9);
+        return new V2Frame(header.getLong(), header.getLong(), vp9);
     }
 
     /**

@@ -8,13 +8,11 @@ documentation.workspace = true
 repository.workspace = true
 publish.workspace = true
 readme = "README.md"
-description = "Pure Rust SDK for OpenWatch (Span-03 v3 protocol, VP9 framing, keyframe replay buffer, filters, events, timeline)."
+description = "Pure Rust SDK for OpenWatch (Span-03 v2 protocol, VP9 framing, keyframe replay buffer, filters, events, timeline)."
 keywords = ["video", "vision", "vp9", "streaming", "openwatch"]
 categories = ["multimedia::video", "api-bindings"]
 
-[features]
-default = []
-test-utils = []
+exclude = ["tests/"]
 
 [dependencies]
 base64 = "0.22"
@@ -28,5 +26,4 @@ tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 url = "2"
 
 [dev-dependencies]
-openwatch = { path = ".", features = ["test-utils"] }
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }

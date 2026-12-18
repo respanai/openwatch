@@ -1,9 +1,9 @@
-//! Error types for OpenWatch v3 HTTP, WebSocket, and codec operations.
+//! Error types for OpenWatch v2 HTTP, WebSocket, and codec operations.
 
 use serde::Deserialize;
 use thiserror::Error;
 
-/// Canonical error codes returned by the Span-03 v3 controller or client transport.
+/// Canonical error codes returned by the Span-03 v2 controller or client transport.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorCode {
     Unauthorized,
@@ -152,7 +152,7 @@ struct FlatErrorBody {
     message: Option<String>,
 }
 
-/// Parse both v3 flat error bodies (`{"error":"no_room","message":"..."}`) and nested
+/// Parse both v2 flat error bodies (`{"error":"no_room","message":"..."}`) and nested
 /// legacy error envelopes (`{"error":{"code":"...","message":"..."}}`).
 pub fn error_from_http(status: u16, body: &str) -> OpenWatchError {
     if let Ok(parsed) = serde_json::from_str::<FlatErrorBody>(body) {

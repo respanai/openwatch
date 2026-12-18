@@ -2,8 +2,8 @@
 
 Runs all 50 conformance cases against BOTH:
 1. v2 :mod:`openwatch.signals` classes directly, and
-2. v3 :class:`openwatch.v3.FilterEngine` (testing question-to-watch mapping,
-   filter option parsing, and v3 Answer decoding per S3).
+2. v2 :class:`openwatch.streaming.FilterEngine` (testing question-to-watch mapping,
+   filter option parsing, and v2 Answer decoding per S3).
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from openwatch.client import Where
 from openwatch.events import CountChanged, EventFired, SignalEvent, StateEnded, StateStarted
 from openwatch.observations import Observation
 from openwatch.signals import CountSignal, EventSignal, LocationSignal, Signal, StateSignal
-from openwatch.v3 import FilterEngine, V3Error
+from openwatch.streaming import FilterEngine, OpenWatchError
 from openwatch.watches import coerce_watch
 
 # The cases live at the repository root, shared with the TypeScript SDK.
@@ -99,8 +99,8 @@ def run_case(case: dict[str, Any]) -> dict[str, Any]:
     return {"events": [event_dict(e) for e in events], "final": final}
 
 
-def _v3_question_from_watch(watch: dict[str, Any]) -> dict[str, Any]:
-    """Map a spec watch dict into a Span-03 v3 Question payload."""
+def _v2_question_from_watch(watch: dict[str, Any]) -> dict[str, Any]:
+    """Map a spec watch dict into a Span-03 v2 Question payload."""
     wtype = watch["type"]
     qid = watch.get("name") or "w"
     text = watch["text"]
@@ -121,8 +121,8 @@ def _v3_question_from_watch(watch: dict[str, Any]) -> dict[str, Any]:
     return {"id": qid, "text": text, "type": qtype}
 
 
-def _v3_answer_from_obs(qid: str, watch_type: str, obs: dict[str, Any]) -> dict[str, Any]:
-    """Encode a spec observation into a Span-03 v3 Answer dict for FilterEngine."""
+def _v2_answer_from_obs(qid: str, watch_type: str, obs: dict[str, Any]) -> dict[str, Any]:
+    """Encode a spec observation into a Span-03 v2 Answer dict for FilterEngine."""
     val = obs.get("value")
     if watch_type == "yes_no":
         encoded_val: Any = {"yes_no": val}
@@ -172,10 +172,10 @@ def _v3_answer_from_obs(qid: str, watch_type: str, obs: dict[str, Any]) -> dict[
     return ans
 
 
-def run_case_v3_engine(case: dict[str, Any]) -> dict[str, Any]:
-    """Run one spec case end-to-end through v3 :class:`FilterEngine` (S3)."""
+def run_case_v2_engine(case: dict[str, Any]) -> dict[str, Any]:
+    """Run one spec case end-to-end through v2 :class:`FilterEngine` (S3)."""
     watch = case["watch"]
-    q = _v3_question_from_watch(watch)
+    q = _v2_question_from_watch(watch)
     qid = q["id"]
     opts = dict(case.get("options", {}))
     opts["signal"] = case["signal"]
@@ -186,7 +186,7 @@ def run_case_v3_engine(case: dict[str, Any]) -> dict[str, Any]:
     events: list[SignalEvent] = []
     for seq, raw in enumerate(case.get("observations", [])):
         merged = {**defaults, **raw}
-        ans = _v3_answer_from_obs(qid, watch["type"], merged)
+        ans = _v2_answer_from_obs(qid, watch["type"], merged)
         events += engine.process_result({"seq": seq, "t": merged["t"], "answers": [ans]})
     for reason in case.get("finish", []):
         events += engine.finish(reason)
@@ -240,13 +240,13 @@ def test_signal_spec(case: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize("case", _cases())
-def test_signal_spec_v3_filter_engine(case: dict[str, Any]) -> None:
-    """S3: Run all 50 spec/signals/*.json cases through v3 FilterEngine."""
+def test_signal_spec_v2_filter_engine(case: dict[str, Any]) -> None:
+    """S3: Run all 50 spec/signals/*.json cases through v2 FilterEngine."""
     if case.get("raises"):
-        with pytest.raises(V3Error):
-            run_case_v3_engine(case)
+        with pytest.raises(OpenWatchError):
+            run_case_v2_engine(case)
         return
-    actual = run_case_v3_engine(case)
+    actual = run_case_v2_engine(case)
     expected = case["expected"]
     assert _same(actual["events"], expected["events"]), actual["events"]
     if "final" in expected:

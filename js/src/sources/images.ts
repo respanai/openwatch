@@ -1,6 +1,6 @@
 /** A source made of already-encoded images. */
 
-import type { FrameData } from "../client/client.js";
+import type { FrameData } from "../client/image.js";
 import { monotonic, now, sleep } from "../internal/async.js";
 import { contentTypeFor, isFrame, type Frame, type Source } from "./frame.js";
 

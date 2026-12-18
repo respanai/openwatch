@@ -1,5 +1,5 @@
 {
-  "$comment": "Canonical Span-03 v3 Question serialization and validation vectors.",
+  "$comment": "Canonical Span-03 v2 Question serialization and validation vectors.",
   "valid_cases": [
     {
       "description": "yes_no question",

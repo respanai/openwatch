@@ -14,9 +14,10 @@ struct BufferedFrame {
     uint64_t seq = 0;
     bool is_keyframe = false;
     std::vector<uint8_t> vp9;
+    uint64_t t_ms = 0;
 };
 
-/// Client-side keyframe-aligned VP9 replay buffer for Span-03 v3 reconnect recovery.
+/// Client-side keyframe-aligned VP9 replay buffer for Span-03 v2 reconnect recovery.
 class ReplayBuffer {
 public:
     explicit ReplayBuffer(
@@ -32,7 +33,7 @@ public:
     size_t total_bytes() const noexcept { return total_bytes_; }
 
     /// Record a new VP9 frame, validating its header and ensuring frame 0 is a keyframe.
-    uint64_t push(std::vector<uint8_t> vp9);
+    uint64_t push(std::vector<uint8_t> vp9, uint64_t t_ms = 0);
 
     /// Record that the client received result `seq` (monotonic).
     void record_result_received(uint64_t seq) noexcept;

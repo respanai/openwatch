@@ -11,7 +11,7 @@ ReplayBuffer::ReplayBuffer(size_t max_bytes, size_t max_frames)
     : max_bytes_(std::max<size_t>(max_bytes, 64 * 1024)),
       max_frames_(std::max<size_t>(max_frames, 1)) {}
 
-uint64_t ReplayBuffer::push(std::vector<uint8_t> vp9) {
+uint64_t ReplayBuffer::push(std::vector<uint8_t> vp9, uint64_t t_ms) {
     Vp9FrameInfo info = parse_vp9_header(vp9);
     if (next_seq_ == 0 && !info.is_keyframe) {
         throw OpenWatchError(
@@ -28,7 +28,7 @@ uint64_t ReplayBuffer::push(std::vector<uint8_t> vp9) {
     // A caught-up server ack emptying the buffer does NOT set awaiting_keyframe_.
     if (!awaiting_keyframe_ || info.is_keyframe) {
         total_bytes_ += vp9.size();
-        frames_.push_back(BufferedFrame{seq, info.is_keyframe, std::move(vp9)});
+        frames_.push_back(BufferedFrame{seq, info.is_keyframe, std::move(vp9), t_ms});
         enforce_caps();
     }
     return seq;

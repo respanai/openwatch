@@ -1,5 +1,5 @@
 {
-  "$comment": "Shared Span-03 v3 VP9 header inspection and binary framing conformance vectors. Run by all six SDKs (Python, TypeScript, Go, Java, Rust, C++).",
+  "$comment": "Shared Span-03 protocol v2 VP9 header inspection and binary framing conformance vectors. Run by all six SDKs (Python, TypeScript, Go, Java, Rust, C++).",
   "parse_cases": [
     {
       "description": "valid profile 0 keyframe 640x480",
@@ -74,36 +74,43 @@
   ],
   "framing_cases": [
     {
-      "description": "frames seq=0 keyframe with 8-byte big-endian header",
+      "description": "frames seq=0 keyframe with 16-byte big-endian header",
       "seq": 0,
       "vp9_hex": "824983420027f01df0aabb",
-      "wire_hex": "0000000000000000824983420027f01df0aabb"
+      "wire_hex": "00000000000000000000000000000000824983420027f01df0aabb",
+      "t_ms": 0
     },
     {
-      "description": "frames seq=42 delta with 8-byte big-endian header",
+      "description": "frames seq=42 delta with 16-byte big-endian header",
       "seq": 42,
       "vp9_hex": "860000dead",
-      "wire_hex": "000000000000002a860000dead"
+      "wire_hex": "000000000000002a00000000000002db860000dead",
+      "t_ms": 731
     },
     {
       "description": "frames large seq=1099511627775 (0x000000ffffffffff)",
       "seq": 1099511627775,
       "vp9_hex": "860000dead",
-      "wire_hex": "000000ffffffffff860000dead"
+      "wire_hex": "000000ffffffffff000001000000038f860000dead",
+      "t_ms": 1099511628687
     }
   ],
   "invalid_wire_cases": [
     {
-      "description": "rejects 8-byte payload with empty VP9 body",
-      "wire_hex": "0000000000000000"
+      "description": "rejects 16-byte header with empty VP9 body",
+      "wire_hex": "00000000000000000000000000000000"
     },
     {
-      "description": "rejects payload shorter than 8 bytes",
-      "wire_hex": "00010203"
+      "description": "rejects a truncated timestamp",
+      "wire_hex": "000000000000000100000000000000"
     },
     {
       "description": "rejects payload with invalid VP9 body",
-      "wire_hex": "000000000000000100498342"
+      "wire_hex": "0000000000000001000000000000000000498342"
+    },
+    {
+      "description": "rejects legacy header with a short VP9 delta",
+      "wire_hex": "0000000000000000860000dead"
     }
   ]
 }

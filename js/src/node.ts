@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { Buffer } from "node:buffer";
 import { createRequire } from "node:module";
 import type { Readable } from "node:stream";
-import { MAX_VP9_FRAME_BYTES, parseVp9Header } from "./v3.js";
+import { MAX_VP9_FRAME_BYTES, parseVp9Header } from "./streaming.js";
 
 function mediaWorker(): string {
   if (process.env.OPENWATCH_MEDIA_BIN) return process.env.OPENWATCH_MEDIA_BIN;

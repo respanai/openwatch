@@ -1,15 +1,15 @@
-"""Pure Python Span-03 v3 VP9 streaming client, protocol primitives, and 8-filter engine.
+"""Pure Python Span-03 protocol v2 VP9 streaming client, protocol primitives, and 8-filter engine.
 
-Implements the full Span-03 v3 wire protocol in pure Python (``asyncio`` + ``httpx`` +
+Implements the full Span-03 protocol v2 in pure Python (``asyncio`` + ``httpx`` +
 ``websockets``/``aiohttp``) with zero native/FFI dependencies:
 
-* VP9 uncompressed header inspection and ``seq:u64 | vp9`` binary framing
+* VP9 uncompressed header inspection and ``seq:u64 | t_ms:u64 | vp9`` binary framing
 * Keyframe-aligned :class:`ReplayBuffer` with GOP-preserving trim and eviction
 * Canonical WebSocket close-code classification (:func:`classify_close_code`)
 * Client-side 8-filter :class:`FilterEngine` backed by :mod:`openwatch.signals`
   (:class:`StateSignal`, :class:`EventSignal`, :class:`CountSignal`, :class:`LocationSignal`)
   and :class:`~openwatch.timeline.Timeline`
-* Async :class:`V3Client` and :class:`V3Stream` with bidirectional acks, keyframe-aligned
+* Async :class:`OpenWatch` and :class:`Stream` with bidirectional acks, keyframe-aligned
   reconnect replay without duplicates, fail-fast on non-retryable close codes, persistent
   ``hold_seconds`` reconnect deadlines, and raw image forwarding via ``send_image()``
 * Local VP9 capture helpers (GStreamer primary, FFmpeg fallback)
@@ -28,7 +28,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -36,8 +36,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
-from .client import DEFAULT_BASE_URL
-from .client.client import resolve_base_url
+from .client import DEFAULT_BASE_URL, resolve_base_url
 from .client.types import Where
 from .client.ws import (
     WebSocketClosed,
@@ -45,16 +44,17 @@ from .client.ws import (
     WebSocketConnector,
     default_ws_connect,
 )
-from .events import EventFired, SignalEvent
+from .events import EventFired, SignalEvent, StateEnded, StateStarted, Verification
 from .observations import Observation
 from .signals import CountSignal, EventSignal, LocationSignal, Signal, StateSignal
+from .signals.verify import VerifierContext
 from .timeline import Timeline
 from .watches import Category, Condition, Count, Event, Location
 
-DEFAULT_V3_BASE_URL = DEFAULT_BASE_URL
-DEFAULT_V3_MODEL = "span-03"
-FRAME_HEADER_BYTES = 8
-MAX_VP9_FRAME_BYTES = 16 * 1024 * 1024
+DEFAULT_GATEWAY_URL = DEFAULT_BASE_URL
+DEFAULT_MODEL = "span-03"
+FRAME_HEADER_BYTES = 16
+MAX_VP9_FRAME_BYTES = 1024 * 1024
 DEFAULT_MAX_BUFFER_BYTES = 40 * 1024 * 1024
 DEFAULT_MAX_BUFFER_FRAMES = 3_600
 
@@ -91,8 +91,8 @@ CloseAction = Literal[
 ]
 
 
-class V3Error(Exception):
-    """Error raised by the Span-03 v3 client, VP9 parser, or media pipeline."""
+class OpenWatchError(Exception):
+    """Error raised by the Span-03 protocol v2 client, VP9 parser, or media pipeline."""
 
     def __init__(
         self,
@@ -113,7 +113,7 @@ class V3Error(Exception):
 
 
 # ---------------------------------------------------------------------------
-# VP9 uncompressed header parser & v3 binary framing
+# VP9 uncompressed header parser & v2 binary framing
 # ---------------------------------------------------------------------------
 
 
@@ -161,9 +161,9 @@ def parse_vp9_header(data: bytes) -> Vp9FrameInfo:
     and for keyframes the mandatory 3-byte sync code ``0x49 0x83 0x42``.
     """
     if not data:
-        raise V3Error("empty VP9 frame", code="invalid_vp9")
+        raise OpenWatchError("empty VP9 frame", code="invalid_vp9")
     if len(data) > MAX_VP9_FRAME_BYTES:
-        raise V3Error(
+        raise OpenWatchError(
             f"VP9 frame exceeds {MAX_VP9_FRAME_BYTES} bytes (got {len(data)})",
             code="invalid_vp9",
         )
@@ -171,26 +171,28 @@ def parse_vp9_header(data: bytes) -> Vp9FrameInfo:
     r = _BitReader(data)
     frame_marker = r.read_bits(2)
     if frame_marker is None:
-        raise V3Error("truncated frame_marker", code="invalid_vp9")
+        raise OpenWatchError("truncated frame_marker", code="invalid_vp9")
     if frame_marker != 2:
-        raise V3Error(f"invalid VP9 frame_marker {frame_marker} (expected 2)", code="invalid_vp9")
+        raise OpenWatchError(
+            f"invalid VP9 frame_marker {frame_marker} (expected 2)", code="invalid_vp9"
+        )
 
     profile_low = r.read_bit()
     profile_high = r.read_bit()
     if profile_low is None or profile_high is None:
-        raise V3Error("truncated profile", code="invalid_vp9")
+        raise OpenWatchError("truncated profile", code="invalid_vp9")
     profile = (profile_high << 1) | profile_low
 
     if profile == 3:
         reserved = r.read_bit()
         if reserved is None:
-            raise V3Error("truncated profile reserved bit", code="invalid_vp9")
+            raise OpenWatchError("truncated profile reserved bit", code="invalid_vp9")
         if reserved != 0:
-            raise V3Error("invalid VP9 profile 3 reserved bit", code="invalid_vp9")
+            raise OpenWatchError("invalid VP9 profile 3 reserved bit", code="invalid_vp9")
 
     show_existing_frame = r.read_bit()
     if show_existing_frame is None:
-        raise V3Error("truncated show_existing_frame", code="invalid_vp9")
+        raise OpenWatchError("truncated show_existing_frame", code="invalid_vp9")
     if show_existing_frame == 1:
         return Vp9FrameInfo(
             profile=profile,
@@ -204,7 +206,7 @@ def parse_vp9_header(data: bytes) -> Vp9FrameInfo:
     show_frame_bit = r.read_bit()
     error_resilient = r.read_bit()
     if frame_type is None or show_frame_bit is None or error_resilient is None:
-        raise V3Error("truncated VP9 frame header", code="invalid_vp9")
+        raise OpenWatchError("truncated VP9 frame header", code="invalid_vp9")
 
     is_keyframe = frame_type == 0
     show_frame = show_frame_bit == 1
@@ -221,33 +223,33 @@ def parse_vp9_header(data: bytes) -> Vp9FrameInfo:
     sync1 = r.read_bits(8)
     sync2 = r.read_bits(8)
     if sync0 is None or sync1 is None or sync2 is None:
-        raise V3Error("truncated keyframe sync code", code="invalid_vp9")
+        raise OpenWatchError("truncated keyframe sync code", code="invalid_vp9")
     if (sync0, sync1, sync2) != (0x49, 0x83, 0x42):
-        raise V3Error(
+        raise OpenWatchError(
             f"invalid VP9 keyframe sync code: 0x{sync0:02x} 0x{sync1:02x} 0x{sync2:02x}",
             code="invalid_vp9",
         )
 
     # Color config (VP9 spec section 6.2.2) before frame_size().
     if profile >= 2 and r.read_bit() is None:
-        raise V3Error("truncated bit_depth", code="invalid_vp9")
+        raise OpenWatchError("truncated bit_depth", code="invalid_vp9")
     color_space = r.read_bits(3)
     if color_space is None:
-        raise V3Error("truncated color_space", code="invalid_vp9")
+        raise OpenWatchError("truncated color_space", code="invalid_vp9")
     if color_space != 7:
         if r.read_bit() is None:  # color_range
-            raise V3Error("truncated color_range", code="invalid_vp9")
+            raise OpenWatchError("truncated color_range", code="invalid_vp9")
         if profile in (1, 3) and (
             r.read_bit() is None or r.read_bit() is None or r.read_bit() is None
         ):
-            raise V3Error("truncated subsampling", code="invalid_vp9")
+            raise OpenWatchError("truncated subsampling", code="invalid_vp9")
     elif profile in (1, 3) and r.read_bit() is None:  # reserved_zero
-        raise V3Error("truncated color_config reserved bit", code="invalid_vp9")
+        raise OpenWatchError("truncated color_config reserved bit", code="invalid_vp9")
 
     raw_w = r.read_bits(16)
     raw_h = r.read_bits(16)
     if raw_w is None or raw_h is None:
-        raise V3Error("truncated keyframe dimensions", code="invalid_vp9")
+        raise OpenWatchError("truncated keyframe dimensions", code="invalid_vp9")
     width = raw_w + 1
     height = raw_h + 1
     return Vp9FrameInfo(
@@ -264,22 +266,24 @@ def is_vp9_keyframe(data: bytes) -> bool:
     return parse_vp9_header(data).is_keyframe
 
 
-def encode_v3_frame(seq: int, vp9_bytes: bytes) -> bytes:
-    """Encode a Span-03 v3 binary WebSocket frame: ``seq:u64 (big-endian) | vp9_bytes``."""
+def encode_frame(seq: int, vp9_bytes: bytes, t_ms: int = 0) -> bytes:
+    """Encode a protocol v2 binary frame as ``seq:u64 BE | t_ms:u64 BE | vp9_bytes``."""
     if seq < 0 or seq >= (1 << 64):
-        raise V3Error(f"seq must be in 0..2^64-1, got {seq}", code="invalid_config")
+        raise OpenWatchError(f"seq must be in 0..2^64-1, got {seq}", code="invalid_config")
     parse_vp9_header(vp9_bytes)
-    return struct.pack(">Q", seq) + vp9_bytes
+    if type(t_ms) is not int or not 0 <= t_ms < 1 << 64:
+        raise OpenWatchError("t_ms must be an unsigned 64-bit integer", code="invalid_config")
+    return struct.pack(">QQ", seq, t_ms) + vp9_bytes
 
 
-def decode_v3_frame(payload: bytes) -> tuple[int, bytes]:
-    """Decode a Span-03 v3 binary WebSocket frame into ``(seq, vp9_bytes)``."""
+def decode_frame(payload: bytes) -> tuple[int, bytes]:
+    """Decode a Span-03 protocol v2 binary WebSocket frame into ``(seq, vp9_bytes)``."""
     if len(payload) <= FRAME_HEADER_BYTES:
-        raise V3Error(
+        raise OpenWatchError(
             f"binary frame too short ({len(payload)} bytes; expected > {FRAME_HEADER_BYTES})",
             code="invalid_vp9",
         )
-    (seq,) = struct.unpack(">Q", payload[:FRAME_HEADER_BYTES])
+    seq, _ = struct.unpack(">QQ", payload[:FRAME_HEADER_BYTES])
     vp9 = payload[FRAME_HEADER_BYTES:]
     parse_vp9_header(vp9)
     return int(seq), vp9
@@ -338,10 +342,11 @@ class BufferedFrame:
     seq: int
     is_keyframe: bool
     vp9: bytes
+    t_ms: int = 0
 
 
 class ReplayBuffer:
-    """Keyframe-aligned VP9 replay buffer for Span-03 v3 reconnect recovery.
+    """Keyframe-aligned VP9 replay buffer for Span-03 protocol v2 reconnect recovery.
 
     * Enforces that frame 0 (``seq == 0``) is a VP9 keyframe.
     * Retains frames until acknowledged by ``{"type": "ack", "seq"}``, snapping trims back
@@ -390,11 +395,11 @@ class ReplayBuffer:
     def __len__(self) -> int:
         return len(self._frames)
 
-    def push(self, vp9: bytes) -> int:
+    def push(self, vp9: bytes, t_ms: int = 0) -> int:
         """Validate and buffer one VP9 frame, returning its assigned ``seq``."""
         info = parse_vp9_header(vp9)
         if self._next_seq == 0 and not info.is_keyframe:
-            raise V3Error(
+            raise OpenWatchError(
                 "the first VP9 frame (seq=0) must be a keyframe",
                 code="invalid_vp9",
             )
@@ -405,7 +410,9 @@ class ReplayBuffer:
         elif self._awaiting_keyframe:
             return seq
         self._total_bytes += len(vp9)
-        self._frames.append(BufferedFrame(seq=seq, is_keyframe=info.is_keyframe, vp9=vp9))
+        self._frames.append(
+            BufferedFrame(seq=seq, is_keyframe=info.is_keyframe, vp9=vp9, t_ms=t_ms)
+        )
         self._enforce_caps()
         return seq
 
@@ -485,7 +492,7 @@ class ReplayBuffer:
 
 @dataclass(frozen=True, slots=True)
 class CloseDisposition:
-    """Canonical handling policy for a Span-03 v3 WebSocket close code."""
+    """Canonical handling policy for a Span-03 protocol v2 WebSocket close code."""
 
     code: int
     action: CloseAction
@@ -494,7 +501,7 @@ class CloseDisposition:
 
 
 def classify_close_code(code: int) -> CloseDisposition:
-    """Classify a Span-03 v3 WebSocket close code per ``spec/protocol/close_codes.json``."""
+    """Classify a WebSocket close code using ``spec/protocol/close_codes.json``."""
     if code == 1000:
         return CloseDisposition(code=code, action="clean_end", retryable=False, error_code="closed")
     if code in (1001, 1005, 1006, 1011, 1012, 1013):
@@ -543,7 +550,7 @@ def _parse_question_kind(raw_type: Any, qid: str) -> tuple[str, list[str] | None
     if isinstance(raw_type, str):
         if raw_type in ("yes_no", "count", "moment", "points", "boxes"):
             return raw_type, None
-        raise V3Error(
+        raise OpenWatchError(
             f"unsupported question type {raw_type!r} for question {qid!r}",
             code="invalid_config",
         )
@@ -552,7 +559,7 @@ def _parse_question_kind(raw_type: Any, qid: str) -> tuple[str, list[str] | None
         if "choice" in mapping:
             raw_opts = mapping["choice"]
             if not isinstance(raw_opts, Sequence) or isinstance(raw_opts, str | bytes):
-                raise V3Error(
+                raise OpenWatchError(
                     f"choice question {qid!r} requires a list of options",
                     code="invalid_config",
                 )
@@ -563,7 +570,7 @@ def _parse_question_kind(raw_type: Any, qid: str) -> tuple[str, list[str] | None
                 or any(not o.strip() for o in opts)
                 or len(set(opts)) != len(opts)
             ):
-                raise V3Error(
+                raise OpenWatchError(
                     f"choice question {qid!r} requires "
                     f"{MIN_CHOICE_OPTIONS}..={MAX_CHOICE_OPTIONS} unique non-empty options",
                     code="invalid_config",
@@ -573,7 +580,7 @@ def _parse_question_kind(raw_type: Any, qid: str) -> tuple[str, list[str] | None
             return "points", None
         if "boxes" in mapping:
             return "boxes", None
-    raise V3Error(
+    raise OpenWatchError(
         f"unsupported question type {raw_type!r} for question {qid!r}",
         code="invalid_config",
     )
@@ -590,7 +597,7 @@ class FilterEngine:
     """Pure Python client-side 8-filter perception engine backed by :mod:`openwatch.signals`.
 
     Runs :class:`StateSignal`, :class:`EventSignal`, :class:`CountSignal`, and
-    :class:`LocationSignal` over incoming v3 ``FrameResult`` answers, maintaining live
+    :class:`LocationSignal` over incoming v2 ``FrameResult`` answers, maintaining live
     ``values`` and a :class:`~openwatch.timeline.Timeline`.
     """
 
@@ -606,21 +613,22 @@ class FilterEngine:
         for q in questions:
             qid = str(q.get("id", "")).strip()
             if not qid:
-                raise V3Error("question id must not be empty", code="invalid_config")
+                raise OpenWatchError("question id must not be empty", code="invalid_config")
             if qid in known_ids:
-                raise V3Error(f"duplicate question id {qid!r}", code="invalid_config")
+                raise OpenWatchError(f"duplicate question id {qid!r}", code="invalid_config")
             known_ids.add(qid)
 
         flt_map = dict(filters) if filters else {}
         for key in flt_map:
             if key not in known_ids:
-                raise V3Error(
+                raise OpenWatchError(
                     f"filter references unknown question id {key!r}",
                     code="invalid_config",
                 )
 
         self._order: list[str] = []
         self._signals: dict[str, Signal] = {}
+        self._suppressed: set[tuple[str, str]] = set()
         self._kinds: dict[str, str] = {}
         self._location_values: dict[str, list[dict[str, Any]]] = {}
         self._gate_events = gate_events
@@ -639,12 +647,14 @@ class FilterEngine:
             qid = str(q["id"]).strip()
             text = str(q.get("text", "")).strip()
             if not text:
-                raise V3Error(f"question {qid!r} text must not be empty", code="invalid_config")
+                raise OpenWatchError(
+                    f"question {qid!r} text must not be empty", code="invalid_config"
+                )
             kind, choice_opts = _parse_question_kind(q.get("type"), qid)
             opts = flt_map.get(qid, {})
             declared_signal = opts.get("signal")
             if declared_signal is not None and declared_signal != _expected_signal_by_kind[kind]:
-                raise V3Error(
+                raise OpenWatchError(
                     f"signal {declared_signal!r} is incompatible with question type {kind!r}",
                     code="invalid_config",
                 )
@@ -706,7 +716,7 @@ class FilterEngine:
                     )
                     self._location_values[qid] = []
             except (TypeError, ValueError) as exc:
-                raise V3Error(str(exc), code="invalid_config") from exc
+                raise OpenWatchError(str(exc), code="invalid_config") from exc
 
             self._order.append(qid)
             self._kinds[qid] = kind
@@ -714,7 +724,7 @@ class FilterEngine:
 
     @property
     def question_kinds(self) -> dict[str, str]:
-        """Mapping of question id to canonical v3 question kind."""
+        """Mapping of question id to canonical v2 question kind."""
         return dict(self._kinds)
 
     def signal(self, question_id: str) -> Signal:
@@ -736,8 +746,62 @@ class FilterEngine:
                 emitted.extend(self.process_answer(t, cast("Mapping[str, Any]", ans)))
         return emitted
 
+    async def process_verified(
+        self, frame_result: Mapping[str, Any], context: VerifierContext
+    ) -> list[SignalEvent]:
+        """Verify onsets in observation order, before either timeline or queue publication."""
+        accepted: list[SignalEvent] = []
+        t = float(frame_result.get("t", 0))
+        for answer in frame_result.get("answers") or ():
+            if not isinstance(answer, Mapping):
+                continue
+            for event in self._observe(t, cast(Mapping[str, Any], answer)):
+                if self._hidden_end(event):
+                    continue
+                if isinstance(event, StateStarted | EventFired):
+                    signal = self.signal(event.name)
+                    if signal.verifier is not None:
+                        try:
+                            verdict = await signal.verifier(event, context)
+                            if (
+                                not isinstance(cast(object, verdict), Verification)
+                                or type(verdict.passed) is not bool
+                            ):
+                                raise TypeError("invalid verification result")
+                        except Exception as exc:
+                            raise OpenWatchError(
+                                f"verification failed for {event.name}: {exc}",
+                                code="verification_error",
+                            ) from exc
+                        if signal.require_verification and not verdict.passed:
+                            if isinstance(event, StateStarted):
+                                self._suppressed.add((event.name, event.id))
+                            continue
+                        event = replace(event, verification=verdict)
+                self.timeline.add_event(event)
+                accepted.append(event)
+        return accepted
+
+    def _hidden_end(self, event: SignalEvent) -> bool:
+        if isinstance(event, StateEnded) and (event.name, event.id) in self._suppressed:
+            self._suppressed.remove((event.name, event.id))
+            return True
+        return False
+
     def process_answer(self, t: float, answer: Mapping[str, Any]) -> list[SignalEvent]:
-        """Feed one v3 ``Answer`` dict at video time ``t`` into its signal."""
+        signal = self._signals.get(str(answer.get("question", "")))
+        if signal is not None and signal.verifier is not None:
+            raise OpenWatchError(
+                "use await process_verified(result, context) with verified signals",
+                code="invalid_config",
+            )
+        events = self._observe(t, answer)
+        for event in events:
+            self.timeline.add_event(event)
+        return events
+
+    def _observe(self, t: float, answer: Mapping[str, Any]) -> list[SignalEvent]:
+        """Feed one v2 ``Answer`` dict at video time ``t`` into its signal."""
         qid = str(answer.get("question", ""))
         signal = self._signals.get(qid)
         if signal is None:
@@ -918,8 +982,6 @@ class FilterEngine:
         emitted = signal.update(obs)
         if isinstance(signal, EventSignal) and self._gate_events:
             emitted = [e for e in emitted if not isinstance(e, EventFired) or signal.admit(e.t)]
-        for ev in emitted:
-            self.timeline.add_event(ev)
         return emitted
 
     def finish(self, reason: str = "stream_ended") -> list[SignalEvent]:
@@ -927,6 +989,8 @@ class FilterEngine:
         emitted: list[SignalEvent] = []
         for qid in self._order:
             for ev in self._signals[qid].finish(reason):
+                if self._hidden_end(ev):
+                    continue
                 self.timeline.add_event(ev)
                 emitted.append(ev)
         return emitted
@@ -1014,8 +1078,8 @@ def classify_http_error(
     body: str = "",
     *,
     retry_after: float | None = None,
-) -> V3Error:
-    """Map an HTTP status + response body to a :class:`V3Error` per ``http_errors.json``."""
+) -> OpenWatchError:
+    """Map an HTTP status + response body to a :class:`OpenWatchError` per ``http_errors.json``."""
     error_type, retryable = _http_error_type(status)
     try:
         parsed: Any = json.loads(body) if body else None
@@ -1027,7 +1091,7 @@ def classify_http_error(
         err_val: Any = parsed_dict.get("error")
         if isinstance(err_val, str):
             msg = str(parsed_dict.get("message") or err_val)
-            return V3Error(
+            return OpenWatchError(
                 msg,
                 code=_canonical_api_code(err_val, status),
                 status=status,
@@ -1039,7 +1103,7 @@ def classify_http_error(
             err_dict = cast("dict[str, Any]", err_val)
             raw_code = str(err_dict.get("code") or "")
             msg = str(err_dict.get("message") or body)
-            return V3Error(
+            return OpenWatchError(
                 msg,
                 code=_canonical_api_code(raw_code, status),
                 status=status,
@@ -1050,7 +1114,7 @@ def classify_http_error(
 
     trimmed = body.strip()
     message = trimmed[:300] if trimmed else f"HTTP {status}"
-    return V3Error(
+    return OpenWatchError(
         message,
         code=_canonical_api_code("", status),
         status=status,
@@ -1060,7 +1124,7 @@ def classify_http_error(
     )
 
 
-def _error_from_http(status: int, body: str, *, retry_after: float | None = None) -> V3Error:
+def _error_from_http(status: int, body: str, *, retry_after: float | None = None) -> OpenWatchError:
     return classify_http_error(status, body, retry_after=retry_after)
 
 
@@ -1086,13 +1150,13 @@ def _build_stream_config(
     model: str,
     fps: int,
     res: int,
-    answers_per_s: int,
+    answers_per_s: Mapping[str, int] | None,
     metadata: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
     if config is not None:
         payload: dict[str, Any] = dict(config)
         payload.setdefault("model", model)
-        payload.setdefault("fps", fps)
+        payload.pop("fps", None)
         payload.setdefault("res", res)
         payload.setdefault("answers_per_s", answers_per_s)
         if questions is not None:
@@ -1102,7 +1166,6 @@ def _build_stream_config(
     else:
         payload = {
             "model": model,
-            "fps": fps,
             "res": res,
             "questions": [dict(q) for q in (questions or [])],
             "answers_per_s": answers_per_s,
@@ -1112,17 +1175,25 @@ def _build_stream_config(
 
     model_str = str(payload.get("model", "")).strip()
     if not model_str:
-        raise V3Error("model must not be empty", code="invalid_config")
+        raise OpenWatchError("model must not be empty", code="invalid_config")
     payload["model"] = model_str
 
-    fps_val = int(payload.get("fps", 0))
-    if fps_val <= 0:
-        raise V3Error("fps must be > 0", code="invalid_config")
-    payload["fps"] = fps_val
+    rates = payload.get("answers_per_s")
+    if rates is None:
+        payload.pop("answers_per_s", None)
+    elif not isinstance(rates, Mapping) or any(
+        kind not in {"yes_no", "count", "choice", "points", "boxes", "moment"}
+        or type(rate) is not int
+        or not 0 <= rate <= 255
+        for kind, rate in cast(Mapping[str, Any], rates).items()
+    ):
+        raise OpenWatchError("invalid per-kind rates", code="invalid_config")
+    else:
+        payload["answers_per_s"] = dict(cast(Mapping[str, int], rates))
 
     res_val = int(payload.get("res", 0))
     if res_val <= 0:
-        raise V3Error("res must be > 0", code="invalid_config")
+        raise OpenWatchError("res must be > 0", code="invalid_config")
     payload["res"] = res_val
 
     raw_questions = payload.get("questions")
@@ -1131,23 +1202,23 @@ def _build_stream_config(
         or isinstance(raw_questions, str | bytes)
         or not raw_questions
     ):
-        raise V3Error("at least one question is required", code="invalid_config")
+        raise OpenWatchError("at least one question is required", code="invalid_config")
 
     seen: set[str] = set()
     validated_questions: list[dict[str, Any]] = []
     for raw_q in cast("Sequence[Any]", raw_questions):
         if not isinstance(raw_q, Mapping):
-            raise V3Error("each question must be a mapping", code="invalid_config")
+            raise OpenWatchError("each question must be a mapping", code="invalid_config")
         q = dict(cast("Mapping[str, Any]", raw_q))
         qid = str(q.get("id", "")).strip()
         if not qid:
-            raise V3Error("question id must not be empty", code="invalid_config")
+            raise OpenWatchError("question id must not be empty", code="invalid_config")
         if qid in seen:
-            raise V3Error(f"duplicate question id {qid!r}", code="invalid_config")
+            raise OpenWatchError(f"duplicate question id {qid!r}", code="invalid_config")
         seen.add(qid)
         text = str(q.get("text", "")).strip()
         if not text:
-            raise V3Error(f"question {qid!r} text must not be empty", code="invalid_config")
+            raise OpenWatchError(f"question {qid!r} text must not be empty", code="invalid_config")
         _parse_question_kind(q.get("type"), qid)
         q["id"] = qid
         q["text"] = text
@@ -1156,17 +1227,21 @@ def _build_stream_config(
     return payload
 
 
-def _build_ws_attach_url(ws_url: str, token: str, ack: int) -> str:
+def _build_ws_attach_url(
+    ws_url: str, token: str, ack: int, image_base: int = 0, image_elapsed_ms: int = 0
+) -> str:
     parts = urlsplit(ws_url)
     if parts.scheme not in ("ws", "wss"):
-        raise V3Error(f"invalid ws_url {ws_url!r}", code="invalid_config")
+        raise OpenWatchError(f"invalid ws_url {ws_url!r}", code="invalid_config")
     # PY2: replace any existing token/ack query params rather than duplicating them.
     existing = [
         (k, v)
         for k, v in parse_qsl(parts.query, keep_blank_values=True)
-        if k not in ("token", "ack")
+        if k not in ("token", "ack", "image_base", "image_elapsed_ms")
     ]
     query = [*existing, ("token", token), ("ack", str(ack))]
+    if image_base:
+        query.extend([("image_base", str(image_base)), ("image_elapsed_ms", str(image_elapsed_ms))])
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
 
@@ -1180,30 +1255,30 @@ def _is_non_neg_int(val: Any) -> bool:
 
 def _validate_answer(ans: Any, question_kinds: Mapping[str, str]) -> dict[str, Any]:
     if not isinstance(ans, dict):
-        raise V3Error("server answer entry must be a JSON object", code="protocol_error")
+        raise OpenWatchError("server answer entry must be a JSON object", code="protocol_error")
     ans_dict = cast("dict[str, Any]", ans)
     qid = ans_dict.get("question")
     if not isinstance(qid, str) or not qid.strip():
-        raise V3Error("server answer missing valid 'question' id", code="protocol_error")
+        raise OpenWatchError("server answer missing valid 'question' id", code="protocol_error")
     if (
         "confidence" in ans_dict
         and ans_dict["confidence"] is not None
         and not _is_finite_number(ans_dict["confidence"])
     ):
-        raise V3Error(
+        raise OpenWatchError(
             f"invalid confidence {ans_dict['confidence']!r} for question {qid!r}",
             code="protocol_error",
         )
     if "probs" in ans_dict and ans_dict["probs"] is not None:
         raw_probs = ans_dict["probs"]
         if not isinstance(raw_probs, dict):
-            raise V3Error(
+            raise OpenWatchError(
                 f"invalid probs {raw_probs!r} for question {qid!r}",
                 code="protocol_error",
             )
         for pk, pv in cast("dict[Any, Any]", raw_probs).items():
             if not isinstance(pk, str) or not _is_finite_number(pv):
-                raise V3Error(
+                raise OpenWatchError(
                     f"invalid probs entry {pk!r}: {pv!r} for question {qid!r}",
                     code="protocol_error",
                 )
@@ -1212,38 +1287,38 @@ def _validate_answer(ans: Any, question_kinds: Mapping[str, str]) -> dict[str, A
         and ans_dict["onset"] is not None
         and not _is_finite_number(ans_dict["onset"])
     ):
-        raise V3Error(
+        raise OpenWatchError(
             f"invalid onset {ans_dict['onset']!r} for question {qid!r}",
             code="protocol_error",
         )
     if "where" in ans_dict and ans_dict["where"] is not None:
         raw_where = ans_dict["where"]
         if not isinstance(raw_where, dict):
-            raise V3Error(
+            raise OpenWatchError(
                 f"invalid where {raw_where!r} for question {qid!r}",
                 code="protocol_error",
             )
         try:
             parsed_where = Where.model_validate(raw_where)
         except (ValueError, TypeError) as exc:
-            raise V3Error(
+            raise OpenWatchError(
                 f"invalid where for question {qid!r}: {exc}",
                 code="protocol_error",
             ) from exc
         if parsed_where.point is not None and not all(
             _is_finite_number(c) for c in parsed_where.point
         ):
-            raise V3Error(
+            raise OpenWatchError(
                 f"invalid where.point coordinates for question {qid!r}",
                 code="protocol_error",
             )
         if parsed_where.box is not None and not all(_is_finite_number(c) for c in parsed_where.box):
-            raise V3Error(
+            raise OpenWatchError(
                 f"invalid where.box coordinates for question {qid!r}",
                 code="protocol_error",
             )
     if "value" not in ans_dict or ans_dict["value"] is None:
-        raise V3Error(
+        raise OpenWatchError(
             f"server answer for question {qid!r} has missing or null value",
             code="protocol_error",
         )
@@ -1255,28 +1330,28 @@ def _validate_answer(ans: Any, question_kinds: Mapping[str, str]) -> dict[str, A
         if kind == "yes_no":
             v: Any = val_map["yes_no"] if (val_map is not None and "yes_no" in val_map) else raw_any
             if not isinstance(v, bool):
-                raise V3Error(
+                raise OpenWatchError(
                     f"expected bool for yes_no question {qid!r}, got {v!r}",
                     code="protocol_error",
                 )
         elif kind == "choice":
             v = val_map["choice"] if (val_map is not None and "choice" in val_map) else raw_any
             if not isinstance(v, str):
-                raise V3Error(
+                raise OpenWatchError(
                     f"expected str for choice question {qid!r}, got {v!r}",
                     code="protocol_error",
                 )
         elif kind == "moment":
             v = val_map["moment"] if (val_map is not None and "moment" in val_map) else raw_any
             if not isinstance(v, bool):
-                raise V3Error(
+                raise OpenWatchError(
                     f"expected bool for moment question {qid!r}, got {v!r}",
                     code="protocol_error",
                 )
         elif kind == "count":
             v = val_map["count"] if (val_map is not None and "count" in val_map) else raw_any
             if not _is_finite_number(v):
-                raise V3Error(
+                raise OpenWatchError(
                     f"expected number for count question {qid!r}, got {v!r}",
                     code="protocol_error",
                 )
@@ -1285,13 +1360,13 @@ def _validate_answer(ans: Any, question_kinds: Mapping[str, str]) -> dict[str, A
                 val_map["points"] if (val_map is not None and "points" in val_map) else raw_any
             )
             if not isinstance(pts, list):
-                raise V3Error(
+                raise OpenWatchError(
                     f"expected list for points question {qid!r}, got {pts!r}",
                     code="protocol_error",
                 )
             for pt in cast("list[Any]", pts):
                 if not isinstance(pt, dict):
-                    raise V3Error(
+                    raise OpenWatchError(
                         f"expected object point item for question {qid!r}",
                         code="protocol_error",
                     )
@@ -1299,26 +1374,26 @@ def _validate_answer(ans: Any, question_kinds: Mapping[str, str]) -> dict[str, A
                 if not (
                     _is_finite_number(pt_dict.get("x")) and _is_finite_number(pt_dict.get("y"))
                 ):
-                    raise V3Error(
+                    raise OpenWatchError(
                         f"invalid point coordinates for question {qid!r}",
                         code="protocol_error",
                     )
         elif kind == "boxes":
             bxs: Any = val_map["boxes"] if (val_map is not None and "boxes" in val_map) else raw_any
             if not isinstance(bxs, list):
-                raise V3Error(
+                raise OpenWatchError(
                     f"expected list for boxes question {qid!r}, got {bxs!r}",
                     code="protocol_error",
                 )
             for bx in cast("list[Any]", bxs):
                 if not isinstance(bx, dict):
-                    raise V3Error(
+                    raise OpenWatchError(
                         f"expected object box item for question {qid!r}",
                         code="protocol_error",
                     )
                 bx_dict = cast("dict[str, Any]", bx)
                 if not all(_is_finite_number(bx_dict.get(k)) for k in ("x0", "y0", "x1", "y1")):
-                    raise V3Error(
+                    raise OpenWatchError(
                         f"invalid box coordinates for question {qid!r}",
                         code="protocol_error",
                     )
@@ -1331,41 +1406,50 @@ def _validate_server_message(
 ) -> tuple[str, dict[str, Any]]:
     """Strictly validate an incoming server WebSocket JSON message (P2/PY2)."""
     if not isinstance(raw_in, str):
-        raise V3Error("expected JSON text message from server", code="protocol_error")
+        raise OpenWatchError("expected JSON text message from server", code="protocol_error")
     try:
         parsed: Any = json.loads(raw_in)
     except ValueError as exc:
-        raise V3Error(f"malformed server JSON: {exc}", code="protocol_error") from exc
+        raise OpenWatchError(f"malformed server JSON: {exc}", code="protocol_error") from exc
     if not isinstance(parsed, dict):
-        raise V3Error("server message must be a JSON object", code="protocol_error")
+        raise OpenWatchError("server message must be a JSON object", code="protocol_error")
     payload = cast("dict[str, Any]", parsed)
     mtype = payload.get("type")
     if not isinstance(mtype, str) or not mtype.strip():
-        raise V3Error(f"missing or invalid server message type: {mtype!r}", code="protocol_error")
+        raise OpenWatchError(
+            f"missing or invalid server message type: {mtype!r}", code="protocol_error"
+        )
     if mtype == "ack":
         if "seq" not in payload or not _is_non_neg_int(payload["seq"]):
-            raise V3Error(f"invalid ack seq: {payload.get('seq')!r}", code="protocol_error")
+            raise OpenWatchError(f"invalid ack seq: {payload.get('seq')!r}", code="protocol_error")
         return "ack", payload
     if mtype == "ended":
         return "ended", payload
+    if mtype == "dropped":
+        count = payload.get("count")
+        if not _is_non_neg_int(count) or not count or not isinstance(payload.get("reason"), str):
+            raise OpenWatchError("invalid dropped notification", code="protocol_error")
+        return "dropped", payload
     if mtype != "result":
         # N7: forward-compatible — ignore valid JSON objects with unrecognized string type.
         return "ignored", payload
+    if "client_seq" in payload and not _is_non_neg_int(payload["client_seq"]):
+        raise OpenWatchError("invalid client_seq", code="protocol_error")
     # mtype == "result"
     if "seq" not in payload or not _is_non_neg_int(payload["seq"]):
-        raise V3Error(
+        raise OpenWatchError(
             f"result message missing or invalid 'seq': {payload.get('seq')!r}",
             code="protocol_error",
         )
     raw_answers = payload.get("answers")
     if not isinstance(raw_answers, list):
-        raise V3Error("result message 'answers' must be a list", code="protocol_error")
+        raise OpenWatchError("result message 'answers' must be a list", code="protocol_error")
     if (
         "latency_ms" in payload
         and payload["latency_ms"] is not None
         and not _is_finite_number(payload["latency_ms"])
     ):
-        raise V3Error(
+        raise OpenWatchError(
             f"invalid latency_ms: {payload['latency_ms']!r}",
             code="protocol_error",
         )
@@ -1375,7 +1459,7 @@ def _validate_server_message(
 
 
 # ---------------------------------------------------------------------------
-# Async V3Stream & V3Client
+# Async Stream & OpenWatch
 # ---------------------------------------------------------------------------
 
 
@@ -1393,8 +1477,18 @@ class _OutboundEnd:
 _OutboundCmd = _OutboundFrame | _OutboundEnd
 
 
-class V3Stream:
-    """Async pure-Python Span-03 v3 WebSocket stream.
+@dataclass(frozen=True, slots=True)
+class _DefaultVerifierContext:
+    model: str
+
+    async def ask(self, question: Any) -> Any:
+        raise OpenWatchError(
+            "question verification needs a verifier_context with ask()", code="invalid_config"
+        )
+
+
+class Stream:
+    """Async pure-Python Span-03 protocol v2 WebSocket stream.
 
     Features:
     * Explicit state machine (``connecting`` -> ``open`` / ``reconnecting`` -> ``closing``
@@ -1412,11 +1506,12 @@ class V3Stream:
     def __init__(
         self,
         *,
-        client: V3Client,
+        client: OpenWatch,
         ws: WebSocketConnection,
         created: dict[str, Any],
         fps: int,
         engine: FilterEngine,
+        verifier_context: VerifierContext | None = None,
         replay: ReplayBuffer,
         ws_connect: WebSocketConnector,
         ack_interval_s: float = ACK_INTERVAL_S,
@@ -1427,15 +1522,25 @@ class V3Stream:
         self.stream_id: str = str(created["id"])
         self.fps: int = max(1, int(fps))
         self._engine = engine
+        self._verifier_context = (
+            verifier_context
+            if verifier_context is not None
+            else _DefaultVerifierContext(self.model)
+        )
         self._replay = replay
+        self._dropped_frames: dict[str, int] = {}
         self._ws_connect = ws_connect
         self._ack_interval_s = max(0.05, float(ack_interval_s))
         self._ws_connect_timeout_s = max(0.05, float(ws_connect_timeout_s))
         self._next_image_seq = 0
+        self._image_base = 0
+        self._started_ns = time.monotonic_ns()
+        self._last_ms = -1
+        self._timestamps: dict[int, int] = {}
         self._max_fps: float | None = None
         self._last_paced: float | None = None
         self._state: StreamState = "open"
-        self._error: V3Error | None = None
+        self._error: OpenWatchError | None = None
         self._closed = False
         self._delete_requested = False
         self._close_event = asyncio.Event()
@@ -1454,7 +1559,7 @@ class V3Stream:
         )
         self._worker: asyncio.Task[None] = asyncio.create_task(
             self._run_ws_loop(ws),
-            name=f"openwatch-v3-{self.stream_id}",
+            name=f"openwatch-v2-{self.stream_id}",
         )
 
     @property
@@ -1463,13 +1568,18 @@ class V3Stream:
         return self._state
 
     @property
-    def error(self) -> V3Error | None:
-        """Terminal :class:`V3Error` if the stream entered ``failed``, else ``None``."""
+    def error(self) -> OpenWatchError | None:
+        """Terminal :class:`OpenWatchError` if the stream entered ``failed``, else ``None``."""
         return self._error
 
     @property
     def server_ack(self) -> int:
         return self._replay.server_ack
+
+    @property
+    def dropped_frames(self) -> dict[str, int]:
+        """Cumulative image drops reported by ingress, grouped by reason."""
+        return self._dropped_frames.copy()
 
     @property
     def client_ack(self) -> int:
@@ -1492,7 +1602,7 @@ class V3Stream:
     def _set_state(self, state: StreamState) -> None:
         self._state = state
 
-    def _fail(self, err: V3Error) -> None:
+    def _fail(self, err: OpenWatchError) -> None:
         if self._error is None:
             self._error = err
         self._set_state("failed")
@@ -1509,15 +1619,15 @@ class V3Stream:
 
     def _require_sendable(self) -> None:
         if self._state == "failed":
-            raise self._error or V3Error("stream failed", code="transport")
+            raise self._error or OpenWatchError("stream failed", code="transport")
         if self._state in ("closing", "closed") or self._closed:
-            raise V3Error("stream is closed", code="closed")
+            raise OpenWatchError("stream is closed", code="closed")
 
     def set_max_fps(self, max_fps: float | None) -> None:
         if max_fps is not None:
             val = float(max_fps)
             if not math.isfinite(val) or val <= 0.0:
-                raise V3Error(
+                raise OpenWatchError(
                     f"max_fps must be finite and > 0, got {max_fps!r}",
                     code="invalid_config",
                 )
@@ -1553,7 +1663,23 @@ class V3Stream:
                 with contextlib.suppress(asyncio.CancelledError):
                     await term_task
 
-    async def send_vp9(self, vp9_bytes: bytes) -> int:
+    def signal(self, question_id: str) -> Signal:
+        """Configure a signal before sending the first frame."""
+        return self._engine.signal(question_id)
+
+    @property
+    def model(self) -> str:
+        return str(self._created.get("model") or DEFAULT_MODEL)
+
+    def _elapsed_ms(self) -> int:
+        return (time.monotonic_ns() - self._started_ns) // 1_000_000
+
+    def _record_time(self, seq: int, t_ms: int) -> None:
+        self._last_ms = t_ms
+        self._timestamps[seq] = t_ms
+        self._timestamps.pop(seq - DEFAULT_MAX_BUFFER_FRAMES, None)
+
+    async def send_vp9(self, vp9_bytes: bytes, t_ms: int | None = None) -> int:
         """Push one raw VP9 frame (frame 0 must be a keyframe).
 
         Returns assigned ``seq``. Never silently drops already-encoded VP9 frames
@@ -1561,24 +1687,32 @@ class V3Stream:
         should check :meth:`should_send` before encoding.
         """
         self._require_sendable()
-        seq = self._replay.push(vp9_bytes)
-        encoded = encode_v3_frame(seq, vp9_bytes)
+        if t_ms is None:
+            t_ms = max(self._last_ms + 1, self._elapsed_ms())
+        if type(t_ms) is not int or not self._last_ms < t_ms < 1 << 64:
+            raise OpenWatchError(
+                "t_ms must strictly increase and fit in uint64", code="invalid_config"
+            )
+        seq = self._replay.push(vp9_bytes, t_ms)
+        self._record_time(seq, t_ms)
+        encoded = encode_frame(seq, vp9_bytes, t_ms)
         self._last_paced = time.monotonic()
         await self._enqueue_cmd(_OutboundFrame(seq=seq, encoded=encoded))
         return seq
 
     async def send_image(self, image_bytes: bytes) -> int | None:
-        """Push one raw JPEG/PNG/WebP image frame to an edge transcoder (e.g. ``span-ingress``).
+        """Push one raw JPEG/PNG/WebP image frame to an image-capable gateway.
 
         Skips local VP9 header validation so the edge container transcodes to VP9.
         """
         if not image_bytes:
-            raise V3Error("image payload must not be empty", code="invalid_config")
+            raise OpenWatchError("image payload must not be empty", code="invalid_config")
         self._require_sendable()
         if not self.should_send():
             return None
         seq = self._next_image_seq
         self._next_image_seq += 1
+        self._record_time(seq, self._elapsed_ms())
         self._last_paced = time.monotonic()
         await self._enqueue_cmd(_OutboundFrame(seq=None, encoded=image_bytes))
         return seq
@@ -1586,7 +1720,7 @@ class V3Stream:
     async def receive(self, *, wait_s: float | None = None) -> dict[str, Any] | None:
         """Wait for the next raw ``FrameResult`` dict, or ``None`` on timeout/clean end.
 
-        Raises the stream's terminal :class:`V3Error` on failure (preserved across calls).
+        Raises the stream's terminal :class:`OpenWatchError` on failure (preserved across calls).
         """
         if self._results_done:
             if self._error is not None:
@@ -1681,7 +1815,7 @@ class V3Stream:
         *,
         deadline: float,
         replayed_up_to: int | None,
-    ) -> tuple[WebSocketConnection | None, int | None, bool, V3Error | None, int | None]:
+    ) -> tuple[WebSocketConnection | None, int | None, bool, OpenWatchError | None, int | None]:
         """Attempt reconnect + keyframe replay until ``deadline`` or fatal close code (H4/H5/P12).
 
         Returns ``(new_ws, new_replayed_up_to, clean_ended, fatal_err, reattach_ack_seq)``.
@@ -1703,7 +1837,9 @@ class V3Stream:
             if remaining <= 0.0 or self._closed:
                 break
 
-            url = _build_ws_attach_url(ws_url, token, self._replay.client_ack)
+            url = _build_ws_attach_url(
+                ws_url, token, self._replay.client_ack, self._image_base, self._elapsed_ms()
+            )
             connect_timeout = min(self._ws_connect_timeout_s, remaining)
             try:
                 new_ws = await asyncio.wait_for(
@@ -1720,7 +1856,7 @@ class V3Stream:
                         None,
                         replayed_up_to,
                         False,
-                        V3Error(err_msg, code=disp.error_code, status=closed.http_status),
+                        OpenWatchError(err_msg, code=disp.error_code, status=closed.http_status),
                         None,
                     )
                 continue
@@ -1752,7 +1888,9 @@ class V3Stream:
                             None,
                             replayed_up_to,
                             False,
-                            V3Error(msg_str, code=disp.error_code, status=closed.http_status),
+                            OpenWatchError(
+                                msg_str, code=disp.error_code, status=closed.http_status
+                            ),
                             None,
                         )
                     break
@@ -1763,7 +1901,7 @@ class V3Stream:
 
                 try:
                     msg_type, msg = _validate_server_message(raw_msg, question_kinds)
-                except V3Error as proto_err:
+                except OpenWatchError as proto_err:
                     with contextlib.suppress(Exception):
                         await new_ws.close()
                     return None, replayed_up_to, False, proto_err, None
@@ -1789,7 +1927,7 @@ class V3Stream:
                 send_ok = True
                 for frame in frames:
                     try:
-                        await new_ws.send_bytes(encode_v3_frame(frame.seq, frame.vp9))
+                        await new_ws.send_bytes(encode_frame(frame.seq, frame.vp9, frame.t_ms))
                     except Exception:
                         send_ok = False
                         break
@@ -1809,7 +1947,9 @@ class V3Stream:
             None,
             replayed_up_to,
             False,
-            V3Error("failed to reconnect within hold_seconds", code="transport", retryable=True),
+            OpenWatchError(
+                "failed to reconnect within hold_seconds", code="transport", retryable=True
+            ),
             None,
         )
 
@@ -1826,6 +1966,7 @@ class V3Stream:
         hold_seconds = max(0.05, float(self._created.get("hold_seconds", DEFAULT_HOLD_SECONDS)))
         question_kinds = self._engine.question_kinds
         cmd_queue = self._cmd_queue
+        unsent: list[asyncio.Task[_OutboundCmd]] = []
         ack_interval_s = self._ack_interval_s
 
         try:
@@ -1869,7 +2010,9 @@ class V3Stream:
 
                 recv_task: asyncio.Task[str | bytes] = asyncio.create_task(ws.recv())
                 cmd_task: asyncio.Task[_OutboundCmd] | None = (
-                    asyncio.create_task(cmd_queue.get()) if ending_event is None else None
+                    (unsent.pop() if unsent else asyncio.create_task(cmd_queue.get()))
+                    if ending_event is None
+                    else None
                 )
                 ack_task: asyncio.Task[None] = asyncio.create_task(asyncio.sleep(ack_interval_s))
                 should_exit_outer = False
@@ -1880,13 +2023,14 @@ class V3Stream:
                             ending_event is None
                             and self._end_pending is not None
                             and self._cmd_queue.empty()
+                            and (cmd_task is None or not cmd_task.done())
                         ):
                             ending_event = self._end_pending
                             self._end_pending = None
                             try:
                                 await ws.send_text(json.dumps({"type": "end"}))
                             except Exception:
-                                self._mark_closed()
+                                self._fail(OpenWatchError("failed to send end", code="transport"))
                                 should_exit_outer = True
                                 break
 
@@ -1904,8 +2048,16 @@ class V3Stream:
                                     if isinstance(maybe_cmd, _OutboundEnd):
                                         ending_event = maybe_cmd.done
                                 disp = classify_close_code(closed.code)
-                                if disp.action == "clean_end" or ending_event is not None:
+                                if disp.action == "clean_end":
                                     self._mark_closed()
+                                    should_exit_outer = True
+                                elif ending_event is not None or self._closed:
+                                    self._fail(
+                                        OpenWatchError(
+                                            f"WebSocket closed during drain ({closed.code})",
+                                            code="transport",
+                                        )
+                                    )
                                     should_exit_outer = True
                                 elif disp.retryable:
                                     reconnecting = True
@@ -1914,7 +2066,7 @@ class V3Stream:
                                         closed.reason or f"WebSocket closed with code {closed.code}"
                                     )
                                     self._fail(
-                                        V3Error(
+                                        OpenWatchError(
                                             msg,
                                             code=disp.error_code,
                                             status=closed.http_status,
@@ -1924,7 +2076,11 @@ class V3Stream:
                                 break
                             except Exception:
                                 if ending_event is not None or self._closed:
-                                    self._mark_closed()
+                                    self._fail(
+                                        OpenWatchError(
+                                            "connection lost during drain", code="transport"
+                                        )
+                                    )
                                     should_exit_outer = True
                                 else:
                                     reconnecting = True
@@ -1932,7 +2088,7 @@ class V3Stream:
 
                             try:
                                 mtype, payload = _validate_server_message(raw_in, question_kinds)
-                            except V3Error as proto_err:
+                            except OpenWatchError as proto_err:
                                 self._fail(proto_err)
                                 should_exit_outer = True
                                 break
@@ -1942,11 +2098,21 @@ class V3Stream:
                                 self._replay.apply_server_ack(ack_seq)
                                 if reconnect_deadline is not None and ack_seq > pre_drop_server_ack:
                                     reconnect_deadline = None
+                            elif mtype == "dropped":
+                                reason = payload["reason"]
+                                self._dropped_frames[reason] = (
+                                    self._dropped_frames.get(reason, 0) + payload["count"]
+                                )
                             elif mtype == "result":
                                 seq = int(payload["seq"])
                                 # P4: drop duplicate results before filters & delivery.
                                 if seq >= self._replay.client_ack:
-                                    t = round(seq / self.fps, 6)
+                                    t = (
+                                        self._timestamps.get(
+                                            payload.get("client_seq", seq), self._elapsed_ms()
+                                        )
+                                        / 1000
+                                    )
                                     raw_err: Any = payload.get("error")
                                     err_str: str | None = (
                                         None
@@ -1964,16 +2130,20 @@ class V3Stream:
                                         "error": err_str,
                                         "latency_ms": float(payload.get("latency_ms") or 0.0),
                                     }
+                                    if "client_seq" in payload:
+                                        fr["client_seq"] = payload["client_seq"]
                                     # P2: validate & process result BEFORE advancing client_ack.
                                     try:
-                                        emitted = self._engine.process_result(fr)
-                                    except V3Error as proto_err:
+                                        emitted = await self._engine.process_verified(
+                                            fr, self._verifier_context
+                                        )
+                                    except OpenWatchError as proto_err:
                                         self._fail(proto_err)
                                         should_exit_outer = True
                                         break
                                     except (ValueError, TypeError, KeyError) as exc:
                                         self._fail(
-                                            V3Error(
+                                            OpenWatchError(
                                                 f"malformed server result payload: {exc}",
                                                 code="protocol_error",
                                             )
@@ -2005,7 +2175,9 @@ class V3Stream:
                                 try:
                                     await ws.send_text(json.dumps({"type": "end"}))
                                 except Exception:
-                                    self._mark_closed()
+                                    self._fail(
+                                        OpenWatchError("failed to send end", code="transport")
+                                    )
                                     should_exit_outer = True
                                     break
                             else:
@@ -2018,6 +2190,8 @@ class V3Stream:
                                     pass
                                 else:
                                     try:
+                                        if cmd.seq is None:
+                                            self._image_base += 1
                                         await ws.send_bytes(cmd.encoded)
                                     except Exception:
                                         reconnecting = True
@@ -2035,20 +2209,24 @@ class V3Stream:
                                     break
                             ack_task = asyncio.create_task(asyncio.sleep(ack_interval_s))
                 finally:
-                    to_cancel: list[asyncio.Task[Any]] = []
-                    for task in (recv_task, cmd_task, ack_task):
-                        if task is not None and not task.done():
+                    # A simultaneous socket failure and queue read must preserve the
+                    # first unsent frame ahead of any images added during reconnect.
+                    if reconnecting and cmd_task is not None and cmd_task.done():
+                        unsent.append(cmd_task)
+                    tasks: list[asyncio.Task[Any]] = [
+                        task for task in (recv_task, cmd_task, ack_task) if task is not None
+                    ]
+                    for task in tasks:
+                        if not task.done():
                             task.cancel()
-                            to_cancel.append(task)
-                    if to_cancel:
-                        await asyncio.gather(*to_cancel, return_exceptions=True)
+                    await asyncio.gather(*tasks, return_exceptions=True)
 
                 if should_exit_outer:
                     break
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            self._fail(V3Error(f"internal stream loop error: {exc}", code="transport"))
+            self._fail(OpenWatchError(f"internal stream loop error: {exc}", code="transport"))
         finally:
             with contextlib.suppress(Exception):
                 await ws.close()
@@ -2101,15 +2279,15 @@ class V3Stream:
         with contextlib.suppress(Exception):
             await self._client.delete_stream_best_effort(self.stream_id)
 
-    async def __aenter__(self) -> V3Stream:
+    async def __aenter__(self) -> Stream:
         return self
 
     async def __aexit__(self, *_: object) -> None:
         await self.close()
 
 
-class V3Client:
-    """Async pure-Python Span-03 v3 HTTP + WebSocket client (``/v1/streams``)."""
+class OpenWatch:
+    """Async pure-Python Span-03 protocol v2 HTTP + WebSocket client (``/v1/streams``)."""
 
     def __init__(
         self,
@@ -2122,10 +2300,29 @@ class V3Client:
         http_client: httpx.AsyncClient | None = None,
         ws_connect: WebSocketConnector | None = None,
     ) -> None:
-        self._api_key = api_key if api_key is not None else os.environ.get("RESPAN_API_KEY", "")
+        self._api_key = (
+            api_key
+            if api_key is not None
+            else next(
+                (
+                    value.strip()
+                    for name in ("RESPAN_API_KEY", "OPENWATCH_API_KEY", "SPAN03_API_KEY")
+                    if (value := os.getenv(name, "")).strip()
+                ),
+                "",
+            )
+        ).strip()
+        if self._api_key.startswith("op://"):
+            raise OpenWatchError("resolve the API key before connecting", code="invalid_config")
+        if not self._api_key and not (
+            (base_url or "").strip() or os.getenv("OPENWATCH_BASE_URL", "").strip()
+        ):
+            raise OpenWatchError(
+                "set RESPAN_API_KEY or configure an authenticating proxy", code="invalid_config"
+            )
         base = resolve_base_url(base_url)
         if not base.startswith(("http://", "https://")):
-            raise V3Error(
+            raise OpenWatchError(
                 f"base_url must start with http:// or https://, got {base!r}",
                 code="invalid_config",
             )
@@ -2142,7 +2339,7 @@ class V3Client:
 
     def _require_open(self) -> None:
         if self._closed:
-            raise V3Error("V3Client is closed", code="closed")
+            raise OpenWatchError("OpenWatch is closed", code="closed")
 
     def _headers(self) -> dict[str, str]:
         if self._api_key:
@@ -2171,7 +2368,7 @@ class V3Client:
         req_timeout = (
             request_timeout_s if request_timeout_s is not None else httpx.USE_CLIENT_DEFAULT
         )
-        last_err: V3Error | None = None
+        last_err: OpenWatchError | None = None
         for attempt in range(attempts):
             try:
                 resp = await self._http.request(
@@ -2182,7 +2379,7 @@ class V3Client:
                     timeout=req_timeout,
                 )
             except httpx.HTTPError as exc:
-                last_err = V3Error(str(exc), code="transport", retryable=True)
+                last_err = OpenWatchError(str(exc), code="transport", retryable=True)
                 if allow_retry and retry_transport_errors and attempt + 1 < attempts:
                     await asyncio.sleep(min(0.1 * (2**attempt), 2.0))
                     continue
@@ -2210,13 +2407,13 @@ class V3Client:
         config: Mapping[str, Any] | None = None,
         *,
         questions: Sequence[Mapping[str, Any]] | None = None,
-        model: str = DEFAULT_V3_MODEL,
+        model: str = DEFAULT_MODEL,
         fps: int = 5,
         res: int = 640,
-        answers_per_s: int = 0,
+        answers_per_s: Mapping[str, int] | None = None,
         metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """``POST /v1/streams`` — create a v3 stream and obtain its WebSocket URL and token."""
+        """``POST /v1/streams`` — create a v2 stream and obtain its WebSocket URL and token."""
         self._require_open()
         payload = _build_stream_config(
             config,
@@ -2227,6 +2424,9 @@ class V3Client:
             answers_per_s=answers_per_s,
             metadata=metadata,
         )
+        return await self._post_stream(payload)
+
+    async def _post_stream(self, payload: dict[str, Any]) -> dict[str, Any]:
         # N3: attach UUID4 Idempotency-Key and only retry HTTP 429/503 (never 500/502/504/timeout).
         resp = await self._request_with_retry(
             "POST",
@@ -2239,9 +2439,9 @@ class V3Client:
         try:
             data = resp.json()
         except ValueError as exc:
-            raise V3Error(f"invalid create_stream JSON: {exc}", code="transport") from exc
+            raise OpenWatchError(f"invalid create_stream JSON: {exc}", code="transport") from exc
         if not isinstance(data, dict):
-            raise V3Error("invalid create_stream response payload", code="transport")
+            raise OpenWatchError("invalid create_stream response payload", code="transport")
         return dict(cast("dict[str, Any]", data))
 
     async def get_stream(self, stream_id: str) -> dict[str, Any]:
@@ -2251,9 +2451,9 @@ class V3Client:
         try:
             data = resp.json()
         except ValueError as exc:
-            raise V3Error(f"invalid get_stream JSON: {exc}", code="transport") from exc
+            raise OpenWatchError(f"invalid get_stream JSON: {exc}", code="transport") from exc
         if not isinstance(data, dict):
-            raise V3Error("invalid get_stream response payload", code="transport")
+            raise OpenWatchError("invalid get_stream response payload", code="transport")
         return dict(cast("dict[str, Any]", data))
 
     async def delete_stream(self, stream_id: str) -> None:
@@ -2291,18 +2491,19 @@ class V3Client:
         *,
         questions: Sequence[Mapping[str, Any]] | None = None,
         filters: Mapping[str, Mapping[str, Any]] | None = None,
-        model: str = DEFAULT_V3_MODEL,
+        model: str = DEFAULT_MODEL,
         fps: int = 5,
         res: int = 640,
-        answers_per_s: int = 0,
+        answers_per_s: Mapping[str, int] | None = None,
         metadata: Mapping[str, Any] | None = None,
+        verifier_context: VerifierContext | None = None,
         max_fps: float | None = None,
         max_buffer_bytes: int = DEFAULT_MAX_BUFFER_BYTES,
         max_buffer_frames: int = DEFAULT_MAX_BUFFER_FRAMES,
         ack_interval_s: float = ACK_INTERVAL_S,
         ws_connect_timeout_s: float | None = None,
-    ) -> V3Stream:
-        """Create a Span-03 v3 stream, attach WS, wait for initial ack (P5), and return stream."""
+    ) -> Stream:
+        """Create a stream and wait for its initial WebSocket acknowledgement."""
         self._require_open()
         payload = _build_stream_config(
             config,
@@ -2314,7 +2515,7 @@ class V3Client:
             metadata=metadata,
         )
         engine = FilterEngine(payload["questions"], filters)
-        created = await self.create_stream(payload)
+        created = await self._post_stream(payload)
         stream_id = str(created["id"])
         attach_url = _build_ws_attach_url(str(created["ws_url"]), str(created["token"]), 0)
         connect_timeout = (
@@ -2339,9 +2540,9 @@ class V3Client:
                 if msg_type == "ignored":
                     continue
                 if msg_type == "ended":
-                    raise V3Error("stream ended before initial ack", code="closed")
+                    raise OpenWatchError("stream ended before initial ack", code="closed")
                 if msg_type != "ack":
-                    raise V3Error(
+                    raise OpenWatchError(
                         f"expected initial 'ack' message from server, got {msg_type!r}",
                         code="protocol_error",
                     )
@@ -2355,13 +2556,13 @@ class V3Client:
                 await self.delete_stream_best_effort(stream_id)
             disp = classify_close_code(closed.code)
             msg = closed.reason or f"WebSocket closed with code {closed.code}"
-            raise V3Error(
+            raise OpenWatchError(
                 msg,
                 code=disp.error_code,
                 status=closed.http_status,
                 retryable=disp.retryable,
             ) from closed
-        except V3Error:
+        except OpenWatchError:
             if ws is not None:
                 with contextlib.suppress(Exception):
                     await ws.close()
@@ -2374,7 +2575,7 @@ class V3Client:
                     await ws.close()
             with contextlib.suppress(Exception):
                 await self.delete_stream_best_effort(stream_id)
-            raise V3Error(
+            raise OpenWatchError(
                 f"WebSocket connect failed: {exc}",
                 code="transport",
                 retryable=True,
@@ -2382,12 +2583,14 @@ class V3Client:
 
         replay = ReplayBuffer(max_bytes=max_buffer_bytes, max_frames=max_buffer_frames)
         replay.apply_server_ack(initial_ack_seq)
-        stream = V3Stream(
+        created.setdefault("model", payload["model"])
+        stream = Stream(
             client=self,
             ws=ws,
             created=created,
-            fps=int(payload["fps"]),
+            fps=fps,
             engine=engine,
+            verifier_context=verifier_context,
             replay=replay,
             ws_connect=self._ws_connect,
             ack_interval_s=ack_interval_s,
@@ -2404,7 +2607,7 @@ class V3Client:
         if self._owns_http:
             await self._http.aclose()
 
-    async def __aenter__(self) -> V3Client:
+    async def __aenter__(self) -> OpenWatch:
         return self
 
     async def __aexit__(self, *_: object) -> None:
@@ -2419,7 +2622,7 @@ class V3Client:
 def parse_ivf_frames(ivf_bytes: bytes) -> list[bytes]:
     """Extract raw VP9 frame payloads from an IVF byte stream (FFmpeg ``-f ivf``)."""
     if len(ivf_bytes) < 32 or ivf_bytes[:4] != b"DKIF":
-        raise V3Error("invalid IVF container header", code="invalid_vp9")
+        raise OpenWatchError("invalid IVF container header", code="invalid_vp9")
     pos = 32
     frames: list[bytes] = []
     while pos + 12 <= len(ivf_bytes):
@@ -2595,9 +2798,9 @@ class Vp9Source:
                         emitted = True
                         yield frame
                 return
-            except (OSError, TimeoutError, asyncio.IncompleteReadError, V3Error) as exc:
+            except (OSError, TimeoutError, asyncio.IncompleteReadError, OpenWatchError) as exc:
                 if emitted or mode == modes[-1]:
-                    raise V3Error(
+                    raise OpenWatchError(
                         f"{mode} capture failed. Check the input, decoder and VP9 encoder.",
                         code="encode_failed",
                     ) from exc
@@ -2615,21 +2818,21 @@ class Vp9Source:
         try:
             header = await asyncio.wait_for(reader.readexactly(32), 20)
             if header[:12] != b"DKIF\x00\x00\x20\x00VP90":
-                raise V3Error("invalid VP9 IVF header", code="invalid_vp9")
+                raise OpenWatchError("invalid VP9 IVF header", code="invalid_vp9")
             while True:
                 async with asyncio.timeout(20):
                     start = await reader.read(1)
                     if not start:
                         if await proc.wait() != 0 or first:
-                            raise V3Error("unexpected encoder exit", code="encode_failed")
+                            raise OpenWatchError("unexpected encoder exit", code="encode_failed")
                         return
                     packet = start + await reader.readexactly(11)
                     size = int.from_bytes(packet[:4], "little")
                     if not 0 < size <= MAX_VP9_FRAME_BYTES:
-                        raise V3Error("invalid IVF frame size", code="invalid_vp9")
+                        raise OpenWatchError("invalid IVF frame size", code="invalid_vp9")
                     frame = await reader.readexactly(size)
                 if not parse_vp9_header(frame).is_keyframe and first:
-                    raise V3Error("expected initial VP9 keyframe", code="invalid_vp9")
+                    raise OpenWatchError("expected initial VP9 keyframe", code="invalid_vp9")
                 first = False
                 yield frame
         finally:
@@ -2681,5 +2884,5 @@ def encode_video_to_vp9_frames(
     proc = subprocess.run(cmd, capture_output=True, check=False)
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
-        raise V3Error(f"ffmpeg libvpx-vp9 failed: {err}", code="encode_failed")
+        raise OpenWatchError(f"ffmpeg libvpx-vp9 failed: {err}", code="encode_failed")
     return parse_ivf_frames(proc.stdout)

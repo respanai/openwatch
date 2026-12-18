@@ -187,7 +187,7 @@ public:
     std::optional<std::array<double, 2>> last_point() const noexcept { return last_point_; }
 
     void update_obs(const SpecObservation& obs);
-    void update_v3(
+    void update_v2(
         const nlohmann::json& value,
         double conf,
         const std::optional<WhereLoc>& where_loc = std::nullopt

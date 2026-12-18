@@ -1,5 +1,5 @@
 //! Shared out-of-process `spec/mock-server/server.mjs` integration tests covering
-//! all Span-03 v3 scenarios and P1–P16 invariants.
+//! all Span-03 v2 scenarios and P1–P16 invariants.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
@@ -85,10 +85,9 @@ fn scenario_config(
     }
     StreamConfig {
         model: "span-03".to_string(),
-        fps: 5,
         res: 640,
         questions,
-        answers_per_s: 0,
+        answers_per_s: Default::default(),
         metadata,
     }
 }

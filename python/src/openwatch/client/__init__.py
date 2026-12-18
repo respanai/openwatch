@@ -1,135 +1,48 @@
-"""Span-03 HTTP clients, response types and errors (layer 0).
+"""Gateway settings and shared image/observation types."""
 
-Usable on its own; everything else in :mod:`openwatch` builds on it.
-"""
+import os
+from typing import Literal
 
-from ._retry import RetryPolicy, Wait, WaitHook, WaitReason
-from .client import (
-    DEFAULT_BASE_URL,
-    DEFAULT_MODEL,
-    AsyncSpan03,
-    OpenWatch,
-    Span03,
-    SyncOpenWatch,
-    sniff_image_type,
-)
-from .errors import (
-    AuthenticationError,
-    BadRequestError,
-    ConflictError,
-    EngineStartingError,
-    ForbiddenError,
-    ModelBusyError,
-    NoFramesYetError,
-    ServerError,
-    Span03Error,
-    StreamNotFoundError,
-    TimeNotIncreasingError,
-    TooManyStreamsError,
-    TransportError,
-    error_from_ws_close,
-)
-from .live import FrameTransform, LiveConnection, LiveNamespace
 from .types import (
-    GENERATION,
     Answer,
-    AskResult,
-    CloseResult,
     FrameResult,
-    Health,
-    Instance,
-    ModelInfo,
     ModelList,
-    StreamInfo,
-    StreamToken,
-    VideoAnalysis,
-    VideoStreamDone,
-    VideoStreamHeader,
     Where,
     qualify_model,
     same_weight,
     strip_generation,
 )
-from .ws import (
-    FRAME_HEADER_SIZE,
-    FRAME_VERSION,
-    MAX_FRAME_BYTES,
-    WS_AUTH_SUBPROTOCOL_PREFIX,
-    WS_SUBPROTOCOL,
-    Codec,
-    WebSocketClosed,
-    WebSocketConnection,
-    WebSocketConnector,
-    codec_for_content_type,
-    content_type_for_codec,
-    decode_frame_message,
-    encode_frame_message,
-    encode_respan_params,
-    ws_subprotocols,
-    ws_url_for,
-)
 
 __all__ = [
     "DEFAULT_BASE_URL",
-    "DEFAULT_MODEL",
-    "FRAME_HEADER_SIZE",
-    "FRAME_VERSION",
-    "GENERATION",
-    "MAX_FRAME_BYTES",
-    "WS_AUTH_SUBPROTOCOL_PREFIX",
-    "WS_SUBPROTOCOL",
     "Answer",
-    "AskResult",
-    "AsyncSpan03",
-    "AuthenticationError",
-    "BadRequestError",
-    "CloseResult",
-    "Codec",
-    "ConflictError",
-    "EngineStartingError",
-    "ForbiddenError",
     "FrameResult",
-    "FrameTransform",
-    "Health",
-    "Instance",
-    "LiveConnection",
-    "LiveNamespace",
-    "ModelBusyError",
-    "ModelInfo",
+    "ImageType",
     "ModelList",
-    "NoFramesYetError",
-    "OpenWatch",
-    "RetryPolicy",
-    "ServerError",
-    "Span03",
-    "Span03Error",
-    "StreamInfo",
-    "StreamNotFoundError",
-    "StreamToken",
-    "SyncOpenWatch",
-    "TimeNotIncreasingError",
-    "TooManyStreamsError",
-    "TransportError",
-    "VideoAnalysis",
-    "VideoStreamDone",
-    "VideoStreamHeader",
-    "Wait",
-    "WaitHook",
-    "WaitReason",
-    "WebSocketClosed",
-    "WebSocketConnection",
-    "WebSocketConnector",
     "Where",
-    "codec_for_content_type",
-    "content_type_for_codec",
-    "decode_frame_message",
-    "encode_frame_message",
-    "encode_respan_params",
-    "error_from_ws_close",
     "qualify_model",
+    "resolve_base_url",
     "same_weight",
     "sniff_image_type",
     "strip_generation",
-    "ws_subprotocols",
-    "ws_url_for",
 ]
+
+DEFAULT_BASE_URL = "https://gateway.respan.ai"
+ImageType = Literal["image/jpeg", "image/png", "image/webp"]
+
+
+def sniff_image_type(data: bytes) -> ImageType:
+    """Content type of an encoded frame. Supports JPEG, PNG and WebP."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    raise ValueError("frame must be JPEG, PNG or WebP bytes")
+
+
+def resolve_base_url(explicit: str | None) -> str:
+    """Select the API root when a client is created, preserving any proxy path."""
+    url = (explicit or "").strip() or os.environ.get("OPENWATCH_BASE_URL", "").strip()
+    return (url or DEFAULT_BASE_URL).rstrip("/")

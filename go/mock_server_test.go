@@ -475,7 +475,7 @@ func TestSharedMockServerScenarios(t *testing.T) {
 // TestP6SendVP9DoesNotDropEncodedFrames verifies SendVP9 never drops already-encoded VP9 frames
 // due to max_fps pacing, while ShouldSend reflects the pacing gate.
 func TestP6SendVP9DoesNotDropEncodedFrames(t *testing.T) {
-	srv := startMockV3Server(mockV3Options{})
+	srv := startMockV2Server(mockV2Options{})
 	defer srv.close()
 
 	client, err := openwatch.NewClient("test-key", srv.srv.URL)
@@ -550,7 +550,7 @@ func TestP7ReplayBufferOversizedGOPEviction(t *testing.T) {
 
 // TestP10ConcurrentSendVP9MonotonicOrder verifies concurrent SendVP9 calls never invert seqs on the wire.
 func TestP10ConcurrentSendVP9MonotonicOrder(t *testing.T) {
-	srv := startMockV3Server(mockV3Options{})
+	srv := startMockV2Server(mockV2Options{})
 	defer srv.close()
 
 	client, err := openwatch.NewClient("test-key", srv.srv.URL)
@@ -609,7 +609,7 @@ func TestP10ConcurrentSendVP9MonotonicOrder(t *testing.T) {
 
 // TestP11CloseFlushesAcceptedFrames verifies Close() flushes all accepted outbound frames before sending end.
 func TestP11CloseFlushesAcceptedFrames(t *testing.T) {
-	srv := startMockV3Server(mockV3Options{})
+	srv := startMockV2Server(mockV2Options{})
 	defer srv.close()
 
 	client, err := openwatch.NewClient("test-key", srv.srv.URL)
@@ -763,7 +763,7 @@ func TestGO1CloseAlwaysDeletesAndWaits(t *testing.T) {
 
 // TestGO2ErrorsWrapCauseWithDoublePercentW verifies errors.Is(err, context.Canceled) works.
 func TestGO2ErrorsWrapCauseWithDoublePercentW(t *testing.T) {
-	srv := startMockV3Server(mockV3Options{})
+	srv := startMockV2Server(mockV2Options{})
 	defer srv.close()
 
 	client, err := openwatch.NewClient("test-key", srv.srv.URL)
@@ -822,7 +822,7 @@ func TestGO3KeepaliveDetectsSilentHalfOpenPeer(t *testing.T) {
 				return
 			}
 			if mt == websocket.BinaryMessage {
-				seq, _, err := openwatch.DecodeV3Frame(data)
+				seq, _, err := openwatch.DecodeV2Frame(data)
 				if err != nil {
 					return
 				}
@@ -882,7 +882,7 @@ func TestGO3KeepaliveDetectsSilentHalfOpenPeer(t *testing.T) {
 
 // TestGO4CustomHTTPClientAndDialer verifies WithHTTPClient and WithDialer options.
 func TestGO4CustomHTTPClientAndDialer(t *testing.T) {
-	srv := startMockV3Server(mockV3Options{})
+	srv := startMockV2Server(mockV2Options{})
 	defer srv.close()
 
 	var httpUsed atomic.Bool

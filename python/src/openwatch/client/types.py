@@ -16,17 +16,10 @@ __all__ = [
     "GENERATION",
     "Answer",
     "AskResult",
-    "CloseResult",
     "FrameResult",
-    "Health",
     "Instance",
     "ModelInfo",
     "ModelList",
-    "StreamInfo",
-    "StreamToken",
-    "VideoAnalysis",
-    "VideoStreamDone",
-    "VideoStreamHeader",
     "Where",
     "qualify_model",
     "same_weight",
@@ -148,112 +141,6 @@ class AskResult(_Model):
     answer: Answer
     usage: dict[str, Any] = Field(default_factory=dict)
     timing: dict[str, Any] = Field(default_factory=dict)
-
-
-class StreamInfo(_Model):
-    stream_id: str
-    source: str | None = None
-    status: str | None = None
-    model: str | None = None
-    width: int | None = None
-    height: int | None = None
-    fps: float | None = None
-    model_width: int | None = None
-    model_height: int | None = None
-    memory_window_secs: float | None = None
-    idle_timeout_secs: float | None = None
-    max_duration_secs: float | None = None
-    watches: list[dict[str, Any]] = Field(default_factory=list[dict[str, Any]])
-    frames: list[dict[str, Any]] | int | None = None
-    next_frames_cursor: int | None = None
-    last_t: float | None = None
-    last_active_at: str | None = None
-    size_bytes: int | None = None
-    close_reason: str | None = None
-    error: dict[str, Any] | None = None
-    progress: dict[str, Any] | None = None
-    probe: dict[str, Any] | None = None
-    opened_at: float | None = None
-    idle_close_s: float | None = None
-    ws_url: str | None = None
-    ws_token: str | None = None
-    ws_token_expires_at: str | float | None = None
-
-
-class CloseResult(_Model):
-    stream_id: str
-    frames: int = 0
-    usage: dict[str, Any] = Field(default_factory=dict)
-    closed: bool = True
-
-
-class StreamToken(_Model):
-    """Single-use WebSocket token from ``POST /v1/streams`` or ``/v1/streams/{id}/ws-token``."""
-
-    token: str
-    ws_url: str | None = None
-    ws_token_expires_at: str | float | None = None
-    expires_at: float | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _normalize_ws_token(cls, data: Any) -> Any:
-        if isinstance(data, dict):
-            items: dict[str, Any] = dict(data)  # pyright: ignore[reportUnknownArgumentType]
-            if "token" not in items and "ws_token" in items:
-                items["token"] = items["ws_token"]
-            return items
-        return data
-
-    @property
-    def ws_token(self) -> str:
-        return self.token
-
-
-class VideoStreamHeader(_Model):
-    """Metadata header for an HTTP existing-video analysis stream."""
-
-    video_id: str
-    model: str | None = None
-    fps: float | None = None
-    width: int | None = None
-    height: int | None = None
-    duration: float | None = None
-
-
-class VideoStreamDone(_Model):
-    """Terminal summary for an HTTP existing-video analysis stream."""
-
-    video_id: str
-    frames: int = 0
-    usage: dict[str, Any] = Field(default_factory=dict)
-
-
-class VideoAnalysis(_Model):
-    """Complete result of analysing an existing video over HTTP."""
-
-    video_id: str
-    model: str | None = None
-    fps: float | None = None
-    width: int | None = None
-    height: int | None = None
-    duration: float | None = None
-    frames: list[FrameResult] = Field(default_factory=list[FrameResult])
-    usage: dict[str, Any] = Field(default_factory=dict)
-
-
-class Health(_Model):
-    ok: bool = False
-    state: str = "unknown"
-    model: str | None = None
-    streams: int | None = None
-    slots_used: int | None = None
-    slots: int | None = None
-    pointer_date: str | None = None
-
-    @property
-    def ready(self) -> bool:
-        return self.ok and self.state == "ready"
 
 
 class ModelInfo(_Model):

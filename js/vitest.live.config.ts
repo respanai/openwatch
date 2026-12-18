@@ -1,6 +1,6 @@
 import { defineConfig } from "vitest/config";
 
-// Calls the real Span-03 preview. Needs SPAN03_API_KEY; see CONTRIBUTING.md.
+// Calls the real Span-03 preview. Needs explicit test configuration; see CONTRIBUTING.md.
 export default defineConfig({
   test: {
     include: ["tests/live/**/*.test.ts"],

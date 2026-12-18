@@ -1,6 +1,6 @@
 # Encode VP9 locally
 
-Use this path to send video directly to `https://gateway.respan.ai` with the v3 streaming API.
+Use this path to send video directly to `https://gateway.respan.ai` with the v2 streaming API.
 Your capture layer chooses which images to encode. The SDK accepts one raw VP9 frame per call
 and handles sequence numbers, WebSocket framing and reconnect replay.
 
@@ -9,7 +9,7 @@ and handles sequence numbers, WebSocket framing and reconnect replay.
 | OpenCV, NumPy or Pillow images | [Python webcam example](../../python/examples/vp9_camera.py) with `Vp9FrameEncoder` |
 | RTSP cameras and video files in all six server SDKs | [Vp9Source setup and examples](vp9-source.md) using the native GStreamer API with FFmpeg fallback |
 | Files or cameras in Go, Java or Rust | [Go](../../go/examples/vp9/main.go), [Java](../../java/examples/StreamVp9.java) or [Rust](../../rust/openwatch-core/examples/stream_vp9.rs) with the FFmpeg command below |
-| Browser `VideoFrame` | [WebCodecsVp9Encoder](../../js/src/v3.ts) with a VP9-capable browser, forwarding each chunk to `sendVp9` |
+| Browser `VideoFrame` | [WebCodecsVp9Encoder](../../js/src/streaming.ts) with a VP9-capable browser, forwarding each chunk to `sendVp9` |
 | C++17 | [GStreamer appsink example](../../cpp/examples/gstreamer_stream.cpp) |
 
 Run the commands below from the repository root. The new Python encoder and the three
@@ -83,7 +83,7 @@ python python/examples/vp9_camera.py
 ```
 
 If you already have your own capture loop, use one encoder for the lifetime of one
-`V3Client.connect(..., fps=5, max_fps=5)` stream. The [camera example](../../python/examples/vp9_camera.py)
+`OpenWatch.connect(..., max_fps=5)` stream. The [camera example](../../python/examples/vp9_camera.py)
 also shows how to read results concurrently.
 
 ```python

@@ -1,4 +1,4 @@
-//! Lightweight in-process localhost Span-03 v3 HTTP + WebSocket mock controller
+//! Lightweight in-process localhost Span-03 v2 HTTP + WebSocket mock controller
 //! used for end-to-end Rust integration tests.
 
 use std::collections::HashMap;
@@ -14,11 +14,11 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::protocol::{
+use openwatch::protocol::{
     Answer, ClientMsg, CreateStreamResponse, Heatmap, Kind, Point, Rect, ServerMsg, StreamConfig,
     StreamStatus, Value,
 };
-use crate::vp9::{decode_v3_frame, parse_vp9_header};
+use openwatch::vp9::{decode_v2_frame, parse_vp9_header};
 
 #[derive(Debug, Clone)]
 struct StreamState {
@@ -30,9 +30,9 @@ struct StreamState {
     received_seqs: Vec<u64>,
 }
 
-/// Configuration knobs for [`MockV3Server`].
+/// Configuration knobs for [`MockV2Server`].
 #[derive(Debug, Clone, Default)]
-pub struct MockV3Options {
+pub struct MockV2Options {
     /// If set, forcefully drops the WebSocket (close 1011) once right after receiving this seq,
     /// forcing the client to reconnect and replay from the server ack keyframe.
     pub drop_once_after_seq: Option<u64>,
@@ -40,17 +40,19 @@ pub struct MockV3Options {
     pub reconnect_ack_seq: u64,
     /// Optional close code sent immediately upon reconnect (e.g. 4001 or 4004) for H5 testing.
     pub close_on_reconnect_code: Option<u16>,
+    pub reject_reconnect: Option<u16>,
+    pub stall_on_ping: bool,
 }
 
-/// Running localhost Span-03 v3 mock server.
-pub struct MockV3Server {
+/// Running localhost Span-03 v2 mock server.
+pub struct MockV2Server {
     addr: SocketAddr,
     shutdown: Option<oneshot::Sender<()>>,
     streams: Arc<Mutex<HashMap<String, StreamState>>>,
 }
 
-impl MockV3Server {
-    pub async fn start(opts: MockV3Options) -> std::io::Result<Self> {
+impl MockV2Server {
+    pub async fn start(opts: MockV2Options) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let streams: Arc<Mutex<HashMap<String, StreamState>>> =
@@ -105,7 +107,7 @@ impl MockV3Server {
     }
 }
 
-impl Drop for MockV3Server {
+impl Drop for MockV2Server {
     fn drop(&mut self) {
         if let Some(tx) = self.shutdown.take() {
             let _ = tx.send(());
@@ -117,7 +119,7 @@ async fn handle_conn(
     mut socket: TcpStream,
     addr: SocketAddr,
     streams: Arc<Mutex<HashMap<String, StreamState>>>,
-    opts: MockV3Options,
+    opts: MockV2Options,
     dropped: Arc<AtomicBool>,
     counter: Arc<AtomicU64>,
 ) -> std::io::Result<()> {
@@ -130,6 +132,16 @@ async fn handle_conn(
     let head = String::from_utf8_lossy(&peek_buf[..n]).to_string();
     let lower = head.to_ascii_lowercase();
     if lower.contains("upgrade: websocket") {
+        if dropped.load(Ordering::SeqCst) {
+            if let Some(status) = opts.reject_reconnect {
+                let _ = socket.read(&mut peek_buf).await?;
+                let reply = format!(
+                    "HTTP/1.1 {status} Rejected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                socket.write_all(reply.as_bytes()).await?;
+                return Ok(());
+            }
+        }
         handle_ws(socket, streams, opts, dropped).await;
         return Ok(());
     }
@@ -265,7 +277,7 @@ async fn handle_conn(
 async fn handle_ws(
     socket: TcpStream,
     streams: Arc<Mutex<HashMap<String, StreamState>>>,
-    opts: MockV3Options,
+    opts: MockV2Options,
     dropped: Arc<AtomicBool>,
 ) {
     let path_holder = Arc::new(Mutex::new(String::new()));
@@ -365,8 +377,14 @@ async fn handle_ws(
 
     while let Some(Ok(msg)) = ws.next().await {
         match msg {
+            Message::Ping(_) if opts.stall_on_ping => {
+                // Don't poll the socket again: tungstenite would flush an automatic pong.
+                dropped.store(true, Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                return;
+            }
             Message::Binary(data) => {
-                let Ok((seq, vp9)) = decode_v3_frame(&data) else {
+                let Ok((seq, vp9)) = decode_v2_frame(&data) else {
                     let _ = ws
                         .close(Some(CloseFrame {
                             code: CloseCode::Library(4400),
@@ -418,6 +436,7 @@ async fn handle_ws(
                     }
                 }
                 let res_msg = serde_json::to_string(&ServerMsg::Result {
+                    client_seq: None,
                     seq,
                     answers: Some(answers),
                     error: None,

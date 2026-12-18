@@ -73,6 +73,7 @@ func runSpecVP9(t *testing.T, raw []byte) {
 			Height      *uint16 `json:"height"`
 		} `json:"parse_cases"`
 		FramingCases []struct {
+			TMS         uint64 `json:"t_ms"`
 			Description string `json:"description"`
 			Seq         uint64 `json:"seq"`
 			VP9Hex      string `json:"vp9_hex"`
@@ -137,16 +138,16 @@ func runSpecVP9(t *testing.T, raw []byte) {
 			if err != nil {
 				t.Fatalf("decode wire_hex: %v", err)
 			}
-			encoded, err := openwatch.EncodeV3Frame(tc.Seq, vp9)
+			encoded, err := openwatch.EncodeV2FrameAt(tc.Seq, vp9, tc.TMS)
 			if err != nil {
-				t.Fatalf("EncodeV3Frame: %v", err)
+				t.Fatalf("EncodeV2Frame: %v", err)
 			}
 			if !bytes.Equal(encoded, wantWire) {
 				t.Fatalf("encoded = %x, want %x", encoded, wantWire)
 			}
-			gotSeq, gotVP9, err := openwatch.DecodeV3Frame(wantWire)
+			gotSeq, gotVP9, err := openwatch.DecodeV2Frame(wantWire)
 			if err != nil {
-				t.Fatalf("DecodeV3Frame: %v", err)
+				t.Fatalf("DecodeV2Frame: %v", err)
 			}
 			if gotSeq != tc.Seq {
 				t.Errorf("seq = %d, want %d", gotSeq, tc.Seq)
@@ -164,7 +165,7 @@ func runSpecVP9(t *testing.T, raw []byte) {
 			if err != nil {
 				t.Fatalf("decode wire_hex: %v", err)
 			}
-			if seq, vp9, err := openwatch.DecodeV3Frame(wire); err == nil {
+			if seq, vp9, err := openwatch.DecodeV2Frame(wire); err == nil {
 				t.Fatalf("expected error, got seq=%d vp9=%x", seq, vp9)
 			}
 		})

@@ -1,5 +1,5 @@
 /**
- * End-to-end integration test suite against the shared out-of-process Span-03 v3
+ * End-to-end integration test suite against the shared out-of-process Span-03 v2
  * scenario mock server (`../spec/mock-server/server.mjs --port 0`).
  *
  * Covers S2, P1-P5, P7-P9, P11-P14, P16-P17, TS1-TS3.
@@ -11,15 +11,14 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { StateEnded, StateStarted } from "../../src/index.js";
 import {
-  StateEnded,
-  StateStarted,
-  V3Client,
-  V3Error,
-  V3_LIMITS,
+  OpenWatch,
+  OpenWatchError,
+  LIMITS,
   syntheticVp9Delta,
   syntheticVp9Keyframe,
-} from "../../src/index.js";
+} from "../../src/streaming.js";
 
 const MOCK_SERVER_PATH = join(import.meta.dirname, "../../../spec/mock-server/server.mjs");
 
@@ -127,8 +126,35 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     expect(resp.status).toBe(204);
   });
 
+  it("awaits required verification before publishing a result or finishing the stream", async () => {
+    const stream = await new OpenWatch({ apiKey: "test-key", baseUrl }).connect({
+      questions: [{ id: "door", type: "yes_no", text: "Open?" }],
+      filters: { door: { debounce: 0 } },
+    });
+    const seen: string[] = [];
+    stream.signal("door").verify(
+      async (event) => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        seen.push(event.name);
+        return { passed: false, source: "review" };
+      },
+      { require: true },
+    );
+    try {
+      stream.sendVp9(kf);
+      stream.sendVp9(delta);
+      expect((await stream.receive(2000))?.seq).toBe(0);
+      expect((await stream.receive(2000))?.seq).toBe(1);
+      expect(seen).toEqual(["door"]);
+    } finally {
+      await stream.close();
+    }
+    expect(await stream.receiveEvent(100)).toBeNull();
+    expect(stream.timeline.events()).toEqual([]);
+  });
+
   it("scenario: normal — full lifecycle, zero duplicates, clean close & DELETE", async () => {
-    const client = new V3Client({ apiKey: "test-key", baseUrl });
+    const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       fps: 5,
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
@@ -156,7 +182,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     expect(stream.error).toBeNull();
 
     // P1: send fails immediately after close.
-    expect(() => stream.sendVp9(kf)).toThrow(V3Error);
+    expect(() => stream.sendVp9(kf)).toThrow(OpenWatchError);
     // P13: subsequent receive / receiveEvent resolve null without hanging.
     expect(await stream.receive(1000)).toBeNull();
     expect(await stream.receive(1000)).toBeNull();
@@ -169,7 +195,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   });
 
   it("scenario: drop_1011_once — reconnects transparently and replays from keyframe", async () => {
-    const client = new V3Client({ apiKey: "test-key", baseUrl });
+    const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       fps: 5,
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
@@ -204,21 +230,22 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   });
 
   it("scenario: replay_duplicate_result (P4) — drops seq < clientAck before delivery and filters", async () => {
-    const client = new V3Client({ apiKey: "test-key", baseUrl });
+    const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       fps: 5,
       questions: [{ id: "people", text: "how many people?", type: "count" }],
       metadata: { scenario: "replay_duplicate_result", hold_seconds: 10 },
     });
 
-    expect(stream.sendVp9(kf)).toBe(0);
+    expect(stream.sendVp9(kf, 0)).toBe(0);
+    expect(() => stream.sendVp9(delta, 0)).toThrow(OpenWatchError);
     const r0 = await stream.receive(3000);
     expect(r0?.seq).toBe(0);
 
     // Frame 1 triggers 1011; on reattach, mock intentionally re-sends result seq=0.
-    expect(stream.sendVp9(delta)).toBe(1);
+    expect(stream.sendVp9(delta, 217)).toBe(1);
     await new Promise((r) => setTimeout(r, 50));
-    expect(stream.sendVp9(delta)).toBe(2);
+    expect(stream.sendVp9(delta, 434)).toBe(2);
 
     const r1 = await stream.receive(5000);
     const r2 = await stream.receive(5000);
@@ -230,7 +257,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   });
 
   it("scenario: ack_then_drop_loop (P3) — persistent hold deadline terminates instead of looping", async () => {
-    const client = new V3Client({ apiKey: "test-key", baseUrl });
+    const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       fps: 5,
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
@@ -239,17 +266,17 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
 
     const started = Date.now();
     await expect(stream.receive(5000)).rejects.toMatchObject({
-      name: "V3Error",
+      name: "OpenWatchError",
       code: "transport_error",
     });
     const elapsed = Date.now() - started;
     // Must terminate promptly around hold_seconds=1 (no 5s floor, no infinite loop).
     expect(elapsed).toBeLessThan(3500);
     expect(stream.state).toBe("failed");
-    expect(stream.error).toBeInstanceOf(V3Error);
+    expect(stream.error).toBeInstanceOf(OpenWatchError);
 
     // P1: send fails immediately after failure.
-    expect(() => stream.sendVp9(kf)).toThrow(V3Error);
+    expect(() => stream.sendVp9(kf)).toThrow(OpenWatchError);
     // P13: subsequent receiveEvent returns null without hanging.
     expect(await stream.receiveEvent(1000)).toBeNull();
 
@@ -257,7 +284,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   });
 
   it("scenario: fatal_on_connect_4001 (P5, TS1) — connect() fails and DELETEs stream", async () => {
-    const client = new V3Client({ apiKey: "test-key", baseUrl });
+    const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     await expect(
       client.connect({
         fps: 5,
@@ -265,7 +292,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
         metadata: { scenario: "fatal_on_connect_4001" },
       }),
     ).rejects.toMatchObject({
-      name: "V3Error",
+      name: "OpenWatchError",
       code: "fatal_auth",
     });
 
@@ -284,7 +311,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   });
 
   it("scenario: clean_close_1000 (P1, P13, P14, TS3) — transitions to closed, rejects sends, never hangs", async () => {
-    const client = new V3Client({ apiKey: "test-key", baseUrl });
+    const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       fps: 5,
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
@@ -307,8 +334,8 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     expect(stream.error).toBeNull();
 
     // P1: sendVp9 & sendImage throw immediately once server closed stream.
-    expect(() => stream.sendVp9(delta)).toThrow(V3Error);
-    expect(() => stream.sendImage(new Uint8Array([0xff, 0xd8]))).toThrow(V3Error);
+    expect(() => stream.sendVp9(delta)).toThrow(OpenWatchError);
+    expect(() => stream.sendImage(new Uint8Array([0xff, 0xd8]))).toThrow(OpenWatchError);
 
     // Drain events; should finish cleanly and subsequent receiveEvent() never hangs.
     const evs = [];
@@ -324,7 +351,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   });
 
   it("scenario: bad_answer (P2) — rejects wrongly typed answer values with fatal_protocol", async () => {
-    const client = new V3Client({ apiKey: "test-key", baseUrl });
+    const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       fps: 5,
       questions: [
@@ -336,19 +363,19 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
 
     stream.sendVp9(kf);
     await expect(stream.receive(3000)).rejects.toMatchObject({
-      name: "V3Error",
+      name: "OpenWatchError",
       code: "fatal_protocol",
     });
     expect(stream.state).toBe("failed");
     expect(stream.error?.code).toBe("fatal_protocol");
-    expect(() => stream.sendVp9(delta)).toThrow(V3Error);
+    expect(() => stream.sendVp9(delta)).toThrow(OpenWatchError);
     expect(await stream.receiveEvent(1000)).toBeNull();
 
     await stream.close();
   });
 
   it("scenario: malformed_message (P2) — value:null transitions stream to failed without crashing Node", async () => {
-    const client = new V3Client({ apiKey: "test-key", baseUrl });
+    const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       fps: 5,
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
@@ -357,7 +384,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
 
     stream.sendVp9(kf);
     await expect(stream.receive(3000)).rejects.toMatchObject({
-      name: "V3Error",
+      name: "OpenWatchError",
       code: "fatal_protocol",
     });
     expect(stream.state).toBe("failed");
@@ -367,7 +394,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   });
 
   it("scenario: cold_start_429 (P9) — retries HTTP 429 with backoff and succeeds", async () => {
-    const client = new V3Client({ apiKey: "test-key", baseUrl });
+    const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       fps: 5,
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
@@ -383,7 +410,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   });
 
   it("scenario: permanent_4001_on_reconnect (P16) — fails immediately on 4001 during reconnect", async () => {
-    const client = new V3Client({ apiKey: "test-key", baseUrl });
+    const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       fps: 5,
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
@@ -393,7 +420,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     const started = Date.now();
     stream.sendVp9(kf);
     await expect(stream.receive(5000)).rejects.toMatchObject({
-      name: "V3Error",
+      name: "OpenWatchError",
       code: "fatal_auth",
     });
     expect(Date.now() - started).toBeLessThan(3500);
@@ -403,22 +430,22 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     await stream.close();
   });
 
-  it("TS1 & TS3: validates config/questions/fps BEFORE POST /v1/streams (throws V3Error)", async () => {
-    const client = new V3Client({ apiKey: "test-key", baseUrl });
+  it("TS1 & TS3: validates config/questions/fps BEFORE POST /v1/streams (throws OpenWatchError)", async () => {
+    const client = new OpenWatch({ apiKey: "test-key", baseUrl });
 
     await expect(
       client.connect({
         fps: 0,
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
       }),
-    ).rejects.toMatchObject({ name: "V3Error", code: "invalid_config" });
+    ).rejects.toMatchObject({ name: "OpenWatchError", code: "invalid_config" });
 
     await expect(
       client.connect({
         fps: 5,
         questions: [],
       }),
-    ).rejects.toMatchObject({ name: "V3Error", code: "invalid_config" });
+    ).rejects.toMatchObject({ name: "OpenWatchError", code: "invalid_config" });
 
     await expect(
       client.connect({
@@ -426,7 +453,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
         filters: { nonexistent: { debounce: 0.2 } },
       }),
-    ).rejects.toMatchObject({ name: "V3Error", code: "invalid_config" });
+    ).rejects.toMatchObject({ name: "OpenWatchError", code: "invalid_config" });
 
     // No stream should have been created on the server.
     const resp = await fetch(`${baseUrl}/_inspect/str_mock_1`);
@@ -533,7 +560,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     const port = (srv.address() as AddressInfo).port;
 
     try {
-      const client = new V3Client({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
+      const client = new OpenWatch({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
       const stream = await client.connect({
         fps: 5,
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
@@ -550,7 +577,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
       const rB = await stream.receive(5000);
       expect([rA?.seq, rB?.seq]).toEqual([1, 2]);
       expect(receivedImages).toEqual([1, 2, 3]);
-      expect(V3_LIMITS.max_outbound_queue).toBe(1024);
+      expect(LIMITS.max_outbound_queue).toBe(1024);
 
       await stream.close();
     } finally {

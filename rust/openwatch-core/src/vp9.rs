@@ -1,14 +1,14 @@
-//! VP9 uncompressed header inspection and Span-03 v3 binary frame framing (`seq:u64 | data`).
+//! VP9 uncompressed header inspection and Span-03 protocol v2 binary framing (`seq:u64 | t_ms:u64 | data`).
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{OpenWatchError, Result};
 
-/// Size of the Span-03 v3 binary WebSocket frame header (`u64` big-endian sequence number).
-pub const FRAME_HEADER_BYTES: usize = 8;
+/// Size of the Span-03 protocol v2 binary WebSocket frame header (sequence and elapsed milliseconds).
+pub const FRAME_HEADER_BYTES: usize = 16;
 
-/// Maximum single VP9 frame payload size (16 MiB).
-pub const MAX_VP9_FRAME_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum single VP9 frame payload size (1 MiB).
+pub const MAX_VP9_FRAME_BYTES: usize = 1024 * 1024;
 
 /// Parsed metadata from a raw VP9 frame's uncompressed header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,27 +189,33 @@ pub fn is_vp9_keyframe(bytes: &[u8]) -> Result<bool> {
     Ok(parse_vp9_header(bytes)?.is_keyframe)
 }
 
-/// Encode a Span-03 v3 binary WebSocket frame: 8-byte big-endian `seq:u64` followed by VP9 bytes.
-pub fn encode_v3_frame(seq: u64, vp9_bytes: &[u8]) -> Result<Vec<u8>> {
+/// Encode a Span-03 protocol v2 binary WebSocket frame: 16-byte big-endian header followed by VP9 bytes.
+pub fn encode_v2_frame(seq: u64, vp9_bytes: &[u8]) -> Result<Vec<u8>> {
+    encode_v2_frame_at(seq, vp9_bytes, 0)
+}
+
+/// Encode using the original stream-relative timestamp in milliseconds.
+pub fn encode_v2_frame_at(seq: u64, vp9_bytes: &[u8], t_ms: u64) -> Result<Vec<u8>> {
     let _ = parse_vp9_header(vp9_bytes)?;
     let mut out = Vec::with_capacity(FRAME_HEADER_BYTES + vp9_bytes.len());
     out.extend_from_slice(&seq.to_be_bytes());
+    out.extend_from_slice(&t_ms.to_be_bytes());
     out.extend_from_slice(vp9_bytes);
     Ok(out)
 }
 
-/// Decode a Span-03 v3 binary WebSocket frame into `(seq, vp9_bytes)`.
-pub fn decode_v3_frame(payload: &[u8]) -> Result<(u64, &[u8])> {
+/// Decode a Span-03 protocol v2 binary WebSocket frame into `(seq, vp9_bytes)`.
+pub fn decode_v2_frame(payload: &[u8]) -> Result<(u64, &[u8])> {
     if payload.len() <= FRAME_HEADER_BYTES {
         return Err(OpenWatchError::InvalidVp9(format!(
-            "binary frame too short ({} bytes; expected > 8)",
+            "binary frame too short ({} bytes; expected > 16)",
             payload.len()
         )));
     }
     let mut seq_buf = [0u8; 8];
     seq_buf.copy_from_slice(&payload[..8]);
     let seq = u64::from_be_bytes(seq_buf);
-    let vp9 = &payload[8..];
+    let vp9 = &payload[FRAME_HEADER_BYTES..];
     let _ = parse_vp9_header(vp9)?;
     Ok((seq, vp9))
 }

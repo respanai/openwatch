@@ -1,54 +1,9 @@
-"""WebSocket framing, URL building, and connection protocol for Span-03 (``respan-v1``)."""
+"""WebSocket connector and handshake errors."""
 
 from __future__ import annotations
 
-import base64
-import json
-import math
-import struct
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Any, Literal, Protocol
-from urllib.parse import quote, urlencode
-
-__all__ = [
-    "FRAME_HEADER_SIZE",
-    "FRAME_VERSION",
-    "MAX_FRAME_BYTES",
-    "WS_AUTH_SUBPROTOCOL_PREFIX",
-    "WS_SUBPROTOCOL",
-    "Codec",
-    "WebSocketClosed",
-    "WebSocketConnection",
-    "WebSocketConnector",
-    "codec_for_content_type",
-    "content_type_for_codec",
-    "decode_frame_message",
-    "default_ws_connect",
-    "encode_frame_message",
-    "encode_respan_params",
-    "ws_subprotocols",
-    "ws_url_for",
-]
-
-WS_SUBPROTOCOL = "respan-v1"
-WS_AUTH_SUBPROTOCOL_PREFIX = "respan-auth."
-FRAME_VERSION = 1
-FRAME_HEADER = struct.Struct(">BBHdQ")
-FRAME_HEADER_SIZE = FRAME_HEADER.size  # 20 bytes
-MAX_FRAME_BYTES = 16 * 1024 * 1024  # 16 MiB excluding header
-
-Codec = Literal[1, 2, 3]  # 1=JPEG, 2=PNG, 3=WebP
-
-_CONTENT_TYPE_TO_CODEC: dict[str, Codec] = {
-    "image/jpeg": 1,
-    "image/png": 2,
-    "image/webp": 3,
-}
-_CODEC_TO_CONTENT_TYPE: dict[int, str] = {
-    1: "image/jpeg",
-    2: "image/png",
-    3: "image/webp",
-}
+from typing import Any, Protocol
 
 
 class WebSocketClosed(Exception):
@@ -82,104 +37,6 @@ class WebSocketConnection(Protocol):
 WebSocketConnector = Callable[
     [str, Mapping[str, str], Sequence[str]], Awaitable[WebSocketConnection]
 ]
-
-
-def codec_for_content_type(content_type: str) -> Codec:
-    """Map an image MIME type to the ``respan-v1`` binary frame codec ID."""
-    codec = _CONTENT_TYPE_TO_CODEC.get(content_type.lower())
-    if codec is None:
-        raise ValueError(f"unsupported frame content type {content_type!r}; use JPEG, PNG or WebP")
-    return codec
-
-
-def content_type_for_codec(codec: int) -> str:
-    """Map a ``respan-v1`` binary frame codec ID back to its MIME type."""
-    ctype = _CODEC_TO_CONTENT_TYPE.get(codec)
-    if ctype is None:
-        raise ValueError(f"unknown frame codec {codec!r}; expected 1 (JPEG), 2 (PNG) or 3 (WebP)")
-    return ctype
-
-
-def encode_respan_params(params: Mapping[str, Any]) -> str:
-    """Encode ``X-Data-Respan-Params`` as standard Base64 of UTF-8 JSON."""
-    raw = json.dumps(dict(params), separators=(",", ":")).encode("utf-8")
-    return base64.b64encode(raw).decode("ascii")
-
-
-def ws_subprotocols(token: str | None = None) -> list[str]:
-    """Return WebSocket subprotocols for ``respan-v1`` (+ ``respan-auth.<ws_token>`` when set)."""
-    if token:
-        return [WS_SUBPROTOCOL, f"{WS_AUTH_SUBPROTOCOL_PREFIX}{token}"]
-    return [WS_SUBPROTOCOL]
-
-
-def ws_url_for(
-    base_url: str,
-    stream_id: str,
-    *,
-    model: str | None = None,
-) -> str:
-    """Convert an HTTP(S) base URL to the ``respan-v1`` WebSocket URL for a stream.
-
-    Note: per the Span-03 API contract, ``ws_token`` is never placed in URLs; pass it
-    via the ``respan-auth.<ws_token>`` WebSocket subprotocol (:func:`ws_subprotocols`).
-    """
-    root = base_url.rstrip("/")
-    if root.startswith("https://"):
-        ws_root = "wss://" + root.removeprefix("https://")
-    elif root.startswith("http://"):
-        ws_root = "ws://" + root.removeprefix("http://")
-    elif root.startswith(("wss://", "ws://")):
-        ws_root = root
-    else:
-        raise ValueError(f"cannot derive WebSocket URL from {base_url!r}")
-    url = f"{ws_root}/v1/streams/{quote(stream_id, safe='')}/ws"
-    if model:
-        url = f"{url}?{urlencode({'model': model})}"
-    return url
-
-
-def encode_frame_message(
-    client_seq: int,
-    t: float,
-    image: bytes,
-    content_type: str = "image/jpeg",
-    *,
-    flags: int = 0,
-) -> bytes:
-    """Pack a ``respan-v1`` binary frame: 20-byte big-endian ``>BBHdQ`` header + image bytes."""
-    if client_seq < 0:
-        raise ValueError(f"client_seq must be >= 0, got {client_seq}")
-    if not math.isfinite(t) or t < 0:
-        raise ValueError(f"frame time t must be finite and >= 0, got {t}")
-    if not image:
-        raise ValueError("frame image payload must not be empty")
-    if len(image) > MAX_FRAME_BYTES:
-        raise ValueError(f"frame image payload exceeds {MAX_FRAME_BYTES} bytes")
-    codec = codec_for_content_type(content_type)
-    header = FRAME_HEADER.pack(FRAME_VERSION, codec, flags & 0xFFFF, float(t), int(client_seq))
-    return header + image
-
-
-def decode_frame_message(payload: bytes) -> tuple[dict[str, Any], bytes]:
-    """Unpack a ``respan-v1`` 20-byte binary frame into ``(header_dict, image_bytes)``."""
-    if len(payload) < FRAME_HEADER_SIZE:
-        raise ValueError(f"binary frame shorter than {FRAME_HEADER_SIZE}-byte header")
-    version, codec, flags, t, client_seq = FRAME_HEADER.unpack(payload[:FRAME_HEADER_SIZE])
-    if version != FRAME_VERSION:
-        raise ValueError(f"unsupported frame header version {version}; expected {FRAME_VERSION}")
-    image = payload[FRAME_HEADER_SIZE:]
-    if not image:
-        raise ValueError("binary frame has empty image payload")
-    header: dict[str, Any] = {
-        "version": version,
-        "codec": codec,
-        "type": content_type_for_codec(codec),
-        "flags": flags,
-        "t": t,
-        "client_seq": client_seq,
-    }
-    return header, image
 
 
 def _ws_closed_from_exc(exc: Exception) -> WebSocketClosed:
@@ -329,7 +186,7 @@ async def default_ws_connect(
             conn: Any = await ws_client.connect(
                 url,
                 additional_headers=dict(headers),
-                subprotocols=list(subprotocols),
+                subprotocols=list(subprotocols) or None,
                 compression=None,
                 ping_interval=15.0,
             )

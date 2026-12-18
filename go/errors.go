@@ -90,7 +90,7 @@ func ClassifyHTTPError(status int, bodyCode string) (ErrorType, bool) {
 	}
 }
 
-// ErrorCode represents canonical error codes returned by the Span-03 v3 controller or client transport.
+// ErrorCode represents canonical error codes returned by the Span-03 v2 controller or client transport.
 type ErrorCode string
 
 const (
@@ -152,7 +152,7 @@ func ErrorCodeFromAPICode(code string, status int) ErrorCode {
 	}
 }
 
-// ErrorCodeFromWSClose maps a Span-03 v3 WebSocket close code to an ErrorCode.
+// ErrorCodeFromWSClose maps a Span-03 v2 WebSocket close code to an ErrorCode.
 func ErrorCodeFromWSClose(code int) ErrorCode {
 	switch code {
 	case 4001:
@@ -172,7 +172,7 @@ func ErrorCodeFromWSClose(code int) ErrorCode {
 	}
 }
 
-// ErrorTypeFromWSClose maps a Span-03 v3 WebSocket close code to its canonical (ErrorType, retryable).
+// ErrorTypeFromWSClose maps a Span-03 v2 WebSocket close code to its canonical (ErrorType, retryable).
 func ErrorTypeFromWSClose(code int) (ErrorType, bool) {
 	switch ClassifyCloseCode(code) {
 	case CloseActionReconnect:
@@ -217,7 +217,7 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("openwatch API error [%s]: %s", e.Code, e.Message)
 }
 
-// ParseHTTPError parses both v3 flat error bodies ({"error":"no_room","message":"..."})
+// ParseHTTPError parses both v2 flat error bodies ({"error":"no_room","message":"..."})
 // and nested legacy error envelopes ({"error":{"code":"...","message":"..."}}).
 func ParseHTTPError(status int, body string) *APIError {
 	var raw struct {

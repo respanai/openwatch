@@ -6,11 +6,11 @@
 
     <groupId>dev.openwatch</groupId>
     <artifactId>openwatch</artifactId>
-    <version>0.1.0-alpha.6</version>
+    <version>0.1.0-alpha.7</version>
     <packaging>jar</packaging>
 
     <name>OpenWatch Java SDK</name>
-    <description>100% pure Java 17+ SDK for OpenWatch Span-03 v3 with zero external runtime dependencies and zero native libraries.</description>
+    <description>100% pure Java 17+ SDK for OpenWatch Span-03 v2 with zero external runtime dependencies and zero native libraries.</description>
     <url>https://openwatch.dev</url>
 
     <licenses>

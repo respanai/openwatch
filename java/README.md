@@ -2,7 +2,7 @@
 
 Pure Java 17+ SDK for streaming VP9 video to Span-03, Respan's real-time video understanding model. It uses only the JDK (`java.net.http`), with no JNI or native libraries, and turns answers into filtered events, current values and a timeline.
 
-> **Status:** alpha pre-release (`0.1.0-alpha.6`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0-alpha.7`). The API is stabilizing.
 
 ## Install
 
@@ -10,7 +10,7 @@ Pure Java 17+ SDK for streaming VP9 video to Span-03, Respan's real-time video u
 <dependency>
     <groupId>dev.openwatch</groupId>
     <artifactId>openwatch</artifactId>
-    <version>0.1.0-alpha.6</version>
+    <version>0.1.0-alpha.7</version>
 </dependency>
 ```
 
@@ -27,7 +27,7 @@ Protocol.StreamConfig config = Protocol.StreamConfig.of(
         Protocol.Question.yesNo("door", "is the door open?"),
         Protocol.Question.count("people", "how many people are visible?"),
         Protocol.Question.moment("spill", "did a spill happen?")
-).withFps(5).withRes(640);
+).withRes(640);
 
 Map<String, FilterEngine.FilterOptions> filters = Map.of(
         "door", FilterEngine.FilterOptions.defaults().debounce(0.6, 1.0),

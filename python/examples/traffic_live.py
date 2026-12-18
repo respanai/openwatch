@@ -1,34 +1,21 @@
-"""Watch a live traffic camera and print filtered events as they happen.
-
-RESPAN_API_KEY=... python examples/traffic_live.py --minutes 3
-RESPAN_API_KEY=... python examples/traffic_live.py --url rtsp://camera/stream
-"""
-
-from __future__ import annotations
+"""Watch a traffic camera and save the answers for offline replay."""
 
 import argparse
 import asyncio
-import contextlib
-from datetime import datetime
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
+from image_loop import run_images
+
 from openwatch import (
-    Category,
-    CountChanged,
-    EventFired,
+    Frame,
     LiveStream,
     OpenWatch,
-    RingBuffer,
-    StateEnded,
-    StateStarted,
+    VideoFile,
 )
 
 FREMONT_ST = "https://wzmedia.dot.ca.gov/D4/W80_at_Fremont_St_Ofr.stream/playlist.m3u8"
-
-
-def now() -> str:
-    return datetime.now().strftime("%H:%M:%S")
 
 
 async def main(url: str, minutes: float, out: Path) -> None:
@@ -53,68 +40,28 @@ async def main(url: str, minutes: float, out: Path) -> None:
         "emergency": {"throttle": 30.0},
         "truck": {"throttle": 5.0},
     }
-    ring = RingBuffer(seconds=30.0)
 
-    async def snapshot(t: float, label: str) -> Path | None:
-        frame = ring.at(t)
-        if frame is None:
-            return None
-        path = out / f"{now().replace(':', '')}_{label}.jpg"
-        await asyncio.to_thread(path.write_bytes, frame.data)
-        return path
+    async def frames() -> AsyncIterator[Frame]:
+        if "://" not in url:
+            async for frame in VideoFile(url, duration=minutes * 60).frames(fps=5):
+                yield frame
+            return
+        source = LiveStream(url).frames(fps=5)
+        deadline = asyncio.get_running_loop().time() + minutes * 60
+        try:
+            while True:
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        frame = await anext(source)
+                except (StopAsyncIteration, TimeoutError):
+                    break
+                yield frame
+        finally:
+            await source.aclose()
 
-    async with (
-        OpenWatch() as client,
-        client.live.connect(
-            watches=watches,
-            filters=filters,
-            record=out / "answers.jsonl",
-            on_state=lambda s, _p, reason: print(f"{now()}  [{s.value}] {reason}"),
-        ) as conn,
-    ):
-
-        async def consume() -> None:
-            async for event in conn.events():
-                if isinstance(event, CountChanged) and event.name == "vehicles":
-                    print(f"{now()}  vehicles: {event.previous} -> {event.value:g}")
-                elif isinstance(event, StateStarted) and event.name == "traffic":
-                    print(f"{now()}  traffic is {event.value} (was {event.previous})")
-                elif isinstance(event, StateStarted) and event.name == "stopped":
-                    where = await conn.ask(
-                        Category(
-                            "where is the stopped vehicle",
-                            ["in a travel lane", "on the shoulder", "on the off-ramp"],
-                        )
-                    )
-                    path = await snapshot(event.confirmed_t, "stopped")
-                    print(f"{now()}  ALERT stopped vehicle {where.answer.value} -> {path}")
-                elif isinstance(event, StateEnded) and event.name == "stopped":
-                    print(f"{now()}  stopped vehicle cleared after {event.duration:.0f}s")
-                elif isinstance(event, EventFired) and event.name == "emergency":
-                    kind = await conn.ask(
-                        Category(
-                            "what kind of emergency vehicle is it",
-                            ["police car", "ambulance", "fire truck", "tow truck", "other"],
-                        )
-                    )
-                    path = await snapshot(event.t, "emergency")
-                    print(f"{now()}  ALERT emergency vehicle: {kind.answer.value} -> {path}")
-                elif isinstance(event, EventFired) and event.name == "truck":
-                    print(f"{now()}  truck (conf {event.conf:.2f})")
-
-        async def push_frames() -> None:
-            async for frame in LiveStream(url).frames(fps=5.0):
-                ring.add(frame)
-                await conn.send(frame)
-
-        consumer = asyncio.create_task(consume())
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(push_frames(), timeout=minutes * 60.0)
-        await conn.close()
-        await consumer
-
-        print(f"\nWhat happened:\n{conn.timeline.to_text()}")
-        print(f"Answers recorded to {out / 'answers.jsonl'}")
+    async with OpenWatch() as client:
+        stream = await run_images(client, frames(), watches, filters, record=out / "answers.jsonl")
+        print(stream.timeline.to_text())
 
 
 if __name__ == "__main__":

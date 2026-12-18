@@ -1,7 +1,7 @@
 # Local VP9 capture
 
 Use `Vp9Source` to read an RTSP camera or a local video file. It produces raw VP9
-frames for an existing v3 stream. It does not contact OpenWatch, read an API key,
+frames for an existing v2 stream. It does not contact OpenWatch, read an API key,
 or upload the video. Browsers use [WebCodecs](local-vp9.md) instead.
 
 ## Install OpenWatch Media
@@ -9,7 +9,7 @@ or upload the video. Browsers use [WebCodecs](local-vp9.md) instead.
 For local file and RTSP capture, install the optional GStreamer runtime alongside the SDK.
 
 ```sh
-python -m pip install "openwatch[media]==0.1.0a6"
+python -m pip install "openwatch[media]==0.1.0a7"
 # Or, for Node.js
 npm install openwatch openwatch-media
 ```
@@ -19,7 +19,7 @@ Keep optional dependencies enabled. When upgrading from the combined package,
 update both `openwatch` and `openwatch-media` together.
 
 Go, Java, Rust and C++ use the same executable. Download the appropriate
-[release ZIP](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.6),
+[release ZIP](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.7),
 verify it against `SHA256SUMS`, extract it and add the entire `bin` directory
 to PATH. Keep the plugins and libraries beside the executable. All six SDKs
 also accept an absolute executable path in `OPENWATCH_MEDIA_BIN`.
@@ -107,7 +107,7 @@ reconnect and replay logic is independent of camera recovery.
 
 ## Send frames to an existing stream
 
-The following examples assume an open v3 `stream` and a local file path or RTSP
+The following examples assume an open v2 `stream` and a local file path or RTSP
 URL named `input`. The application can receive results concurrently as usual.
 
 ### Python

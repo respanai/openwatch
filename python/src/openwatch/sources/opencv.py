@@ -2,15 +2,13 @@
 
 Requires ``opencv-python`` or ``opencv-python-headless`` at runtime (not a hard
 dependency of ``openwatch``). Yields JPEG :class:`Frame` objects so you can push
-frames into ``client.live.connect(...)`` without blocking the asyncio loop::
+frames into a stream without blocking the asyncio loop::
 
-    import cv2
     from openwatch import OpenWatch, OpenCVSource
 
-    cap = cv2.VideoCapture(0)
-    async with OpenWatch().live.connect(watches=watches, filters=filters) as conn:
-        async for frame in OpenCVSource(cap).frames(fps=5):
-            await conn.send(frame)
+    async with OpenWatch() as client, await client.connect(questions=questions) as conn:
+        async for frame in OpenCVSource(0).frames(fps=5):
+            await conn.send_image(frame.data)
 """
 
 from __future__ import annotations

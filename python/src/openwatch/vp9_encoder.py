@@ -8,7 +8,7 @@ import math
 import struct
 from typing import Any
 
-from .v3 import MAX_VP9_FRAME_BYTES, V3Error, parse_vp9_header
+from .streaming import MAX_VP9_FRAME_BYTES, OpenWatchError, parse_vp9_header
 
 
 def _pack_bgr(image: Any, bgr: bool) -> tuple[int, int, bytes]:
@@ -29,7 +29,7 @@ def _pack_bgr(image: Any, bgr: bool) -> tuple[int, int, bytes]:
 
 
 class Vp9FrameEncoder:
-    """Encode OpenCV/NumPy or Pillow images into raw VP9 frames for V3Stream.
+    """Encode OpenCV/NumPy or Pillow images into raw VP9 frames for Stream.
 
     Use one async context per stream. The first image sets the input size and
     starts a local FFmpeg process with libvpx-vp9. The default keyframe interval
@@ -109,7 +109,7 @@ class Vp9FrameEncoder:
                 stdout=asyncio.subprocess.PIPE,
             )
         except OSError as exc:
-            raise V3Error(
+            raise OpenWatchError(
                 f"Cannot start {self._ffmpeg_bin!r}. Install FFmpeg with libvpx-vp9.",
                 code="encode_failed",
             ) from exc
@@ -118,7 +118,7 @@ class Vp9FrameEncoder:
         """Encode one fixed-size image. Pass bgr=False for RGB/RGBA arrays."""
         async with self._lock:
             if self._closed:
-                raise V3Error("VP9 encoder is closed", code="closed")
+                raise OpenWatchError("VP9 encoder is closed", code="closed")
             width, height, pixels = await asyncio.to_thread(_pack_bgr, image, bgr)
             if self._size is not None and self._size != (width, height):
                 raise ValueError("frame dimensions changed. Start a new encoder for the new size")
@@ -136,20 +136,24 @@ class Vp9FrameEncoder:
                     if first:
                         header = await proc.stdout.readexactly(32)
                         if header[:12] != b"DKIF\x00\x00\x20\x00VP90":
-                            raise V3Error("expected VP9 IVF from FFmpeg", code="encode_failed")
+                            raise OpenWatchError(
+                                "expected VP9 IVF from FFmpeg", code="encode_failed"
+                            )
                     packet = await proc.stdout.readexactly(12)
                     size = struct.unpack_from("<I", packet)[0]
                     if not 0 < size <= MAX_VP9_FRAME_BYTES:
-                        raise V3Error(f"invalid IVF packet size {size}", code="encode_failed")
+                        raise OpenWatchError(
+                            f"invalid IVF packet size {size}", code="encode_failed"
+                        )
                     frame = await proc.stdout.readexactly(size)
                     info = parse_vp9_header(frame)
                     if first and not info.is_keyframe:
-                        raise V3Error("expected a VP9 keyframe", code="encode_failed")
+                        raise OpenWatchError("expected a VP9 keyframe", code="encode_failed")
                     return frame
             except (OSError, asyncio.IncompleteReadError, TimeoutError) as exc:
                 await self._stop()
                 reason = "timed out" if isinstance(exc, TimeoutError) else "ended unexpectedly"
-                raise V3Error(
+                raise OpenWatchError(
                     f"FFmpeg {reason}. Check libvpx-vp9 support and FFmpeg diagnostics.",
                     code="encode_failed",
                 ) from exc

@@ -8,7 +8,7 @@ import logging
 import platform
 import shutil
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -177,7 +177,7 @@ class VideoFile(_FFmpegSource):
             args += ["-t", f"{self.duration:g}"]
         return args
 
-    async def frames(self, fps: float) -> AsyncIterator[Frame]:
+    async def frames(self, fps: float) -> AsyncGenerator[Frame, None]:
         index = 0
         async with contextlib.aclosing(self._images(fps)) as images:
             async for image in images:
@@ -292,7 +292,7 @@ class LiveStream(_FFmpegSource):
 
         return [*args, "-i", self.url]
 
-    async def frames(self, fps: float) -> AsyncIterator[Frame]:
+    async def frames(self, fps: float) -> AsyncGenerator[Frame, None]:
         start: float | None = None
         last_t = -1.0
         index = 0

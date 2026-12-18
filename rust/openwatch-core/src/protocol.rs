@@ -1,7 +1,6 @@
-//! Span-03 v3 HTTP & WebSocket wire protocol types.
+//! Span-03 protocol v2 HTTP & WebSocket wire protocol types.
 //!
-//! Matches the live `span03-controller` Rust schema verified against
-//! `https://gateway.respan.ai/v1/streams`.
+//! Protocol v2 uses per-frame elapsed time on the existing streams endpoint.
 
 use std::collections::BTreeMap;
 
@@ -26,7 +25,7 @@ pub const MAX_EVENT_QUEUE: usize = 1024;
 pub const MAX_OUTBOUND_QUEUE: usize = 1024;
 pub const HTTP_RETRY_STATUSES: &[u16] = &[429, 500, 502, 503, 504];
 
-/// Canonical Span-03 v3 client connection state (`spec/protocol/state_machine.json`).
+/// Canonical Span-03 protocol v2 client connection state (`spec/protocol/state_machine.json`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StreamState {
@@ -124,13 +123,12 @@ impl Question {
 pub struct StreamConfig {
     #[serde(default = "default_model")]
     pub model: String,
-    #[serde(default = "default_fps")]
-    pub fps: u8,
     #[serde(default = "default_res")]
     pub res: u16,
     pub questions: Vec<Question>,
-    #[serde(default)]
-    pub answers_per_s: u8,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[doc(hidden)]
+    pub answers_per_s: BTreeMap<String, u8>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, serde_json::Value>,
 }
@@ -139,12 +137,20 @@ fn default_model() -> String {
     DEFAULT_MODEL.to_string()
 }
 
-fn default_fps() -> u8 {
-    5
-}
-
 fn default_res() -> u16 {
     640
+}
+
+impl Default for StreamConfig {
+    fn default() -> Self {
+        Self {
+            model: default_model(),
+            res: default_res(),
+            questions: Vec::new(),
+            answers_per_s: Default::default(),
+            metadata: BTreeMap::new(),
+        }
+    }
 }
 
 impl StreamConfig {
@@ -154,8 +160,13 @@ impl StreamConfig {
                 "model must not be empty".to_string(),
             ));
         }
-        if self.fps == 0 {
-            return Err(OpenWatchError::InvalidConfig("fps must be > 0".to_string()));
+        if self.answers_per_s.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "yes_no" | "count" | "choice" | "points" | "boxes" | "moment"
+            )
+        }) {
+            return Err(OpenWatchError::InvalidConfig("invalid rate kind".into()));
         }
         if self.res == 0 {
             return Err(OpenWatchError::InvalidConfig("res must be > 0".to_string()));
@@ -308,8 +319,14 @@ pub enum ServerMsg {
     Ack {
         seq: u64,
     },
+    Dropped {
+        count: u64,
+        reason: String,
+    },
     Result {
         seq: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        client_seq: Option<u64>,
         #[serde(default)]
         answers: Option<Vec<Answer>>,
         #[serde(default)]
@@ -338,6 +355,7 @@ impl<'de> Deserialize<'de> for ServerMsg {
         #[derive(Deserialize)]
         struct ResultPayload {
             seq: u64,
+            client_seq: Option<u64>,
             #[serde(default)]
             answers: Option<Vec<Answer>>,
             #[serde(default)]
@@ -375,11 +393,23 @@ impl<'de> Deserialize<'de> for ServerMsg {
                     serde_json::from_value(value).map_err(serde::de::Error::custom)?;
                 Ok(Self::Ack { seq: p.seq })
             }
+            "dropped" => {
+                let count = obj.get("count").and_then(|n| n.as_u64()).filter(|&n| n > 0);
+                let reason = obj.get("reason").and_then(|r| r.as_str());
+                match (count, reason) {
+                    (Some(count), Some(reason)) => Ok(Self::Dropped {
+                        count,
+                        reason: reason.to_owned(),
+                    }),
+                    _ => Err(serde::de::Error::custom("invalid dropped notification")),
+                }
+            }
             "result" => {
                 let p: ResultPayload =
                     serde_json::from_value(value).map_err(serde::de::Error::custom)?;
                 Ok(Self::Result {
                     seq: p.seq,
+                    client_seq: p.client_seq,
                     answers: p.answers,
                     error: p.error,
                     latency_ms: p.latency_ms,
@@ -404,13 +434,15 @@ impl<'de> Deserialize<'de> for ServerMsg {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FrameResult {
     pub seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_seq: Option<u64>,
     pub t: f64,
     pub answers: Vec<Answer>,
     pub error: Option<String>,
     pub latency_ms: f64,
 }
 
-/// Canonical Span-03 v3 WebSocket close code policy shared across all six OpenWatch SDKs.
+/// Canonical Span-03 protocol v2 WebSocket close code policy shared across all six OpenWatch SDKs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CloseAction {
@@ -443,7 +475,7 @@ impl CloseAction {
     }
 }
 
-/// Classify a Span-03 v3 WebSocket close code into a [`CloseAction`].
+/// Classify a Span-03 protocol v2 WebSocket close code into a [`CloseAction`].
 pub const fn classify_close_code(code: u16) -> CloseAction {
     match code {
         1000 => CloseAction::CleanEnd,

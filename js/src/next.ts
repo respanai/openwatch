@@ -7,14 +7,14 @@
  *
  * ```ts
  * // app/api/span03/[...path]/route.ts
- * import { createSpan03Proxy } from "openwatch/next";
+ * import { createOpenWatchProxy } from "openwatch/next";
  *
- * export const { GET, POST, DELETE } = createSpan03Proxy({
+ * export const { GET, POST, DELETE } = createOpenWatchProxy({
  *   authorize: async (request) => Boolean(await getSession(request)),
  * });
  * ```
  *
- * In the browser: `new Span03({ baseUrl: "/api/span03" })`.
+ * In the browser: `new OpenWatch({ baseUrl: "/api/span03" })`.
  */
 
 import { DEFAULT_BASE_URL, env, resolveBaseUrl } from "./internal/gateway.js";
@@ -24,7 +24,7 @@ export const DEFAULT_UPSTREAM = DEFAULT_BASE_URL;
 /** Result of `authorize`: allow, deny (401), or a response to return as-is. */
 export type AuthorizeResult = boolean | Response | void | undefined;
 
-export interface Span03ProxyOptions {
+export interface OpenWatchProxyOptions {
   /** API key. Defaults to `process.env.RESPAN_API_KEY` (fallback: `OPENWATCH_API_KEY` / `SPAN03_API_KEY`), read on every request. */
   apiKey?: string | (() => string | undefined);
   /** Upstream API root. Defaults to `process.env.OPENWATCH_BASE_URL`, then the public gateway. */
@@ -48,13 +48,11 @@ export interface Span03ProxyOptions {
   param?: string;
   /**
    * Path prefix to strip when there is no route context, e.g. `/api/span03`.
-   * Without it the API path is found by its `/v1/` or `/health` suffix.
+   * Without it the API path is found by its `/v1/` or `/healthz` suffix.
    */
   prefix?: string;
-  /** Largest request body forwarded for frames/JSON, in bytes. Default 16 MiB. */
+  /** Largest request body forwarded for JSON, in bytes. Default 16 MiB. */
   maxBodyBytes?: number;
-  /** Largest request body forwarded for `POST /v1/watch_videos`, in bytes. Default 512 MiB. */
-  maxVideoBodyBytes?: number;
   /** Upstream connect/header timeout in seconds. Default 120. */
   timeout?: number;
   /** `fetch` used for upstream calls (defaults to the global one). */
@@ -68,12 +66,11 @@ export interface RouteContext {
 
 export type RouteHandler = (request: Request, context?: RouteContext) => Promise<Response>;
 
-export interface Span03Proxy {
+export interface OpenWatchProxy {
   GET: RouteHandler;
   POST: RouteHandler;
-  PUT: RouteHandler;
   DELETE: RouteHandler;
-  /** Handles any method; the same function as `GET`, `POST`, `PUT` and `DELETE`. */
+  /** Handles any method; the same function as `GET`, `POST`, and `DELETE`. */
   handle: RouteHandler;
 }
 
@@ -81,15 +78,9 @@ const STREAM_ID = "[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}";
 
 /** Endpoints the proxy forwards, with the methods each allows (Span-03 `/v1/streams` contract). */
 const ROUTES: readonly [RegExp, readonly string[]][] = [
-  [/^health$/, ["GET"]],
-  [/^v1\/models$/, ["GET"]],
+  [/^healthz$/, ["GET"]],
   [/^v1\/streams$/, ["POST"]],
   [new RegExp(`^v1/streams/${STREAM_ID}$`), ["GET", "DELETE"]],
-  [new RegExp(`^v1/streams/${STREAM_ID}/ws-token$`), ["POST"]],
-  [new RegExp(`^v1/streams/${STREAM_ID}/video$`), ["PUT"]],
-  [new RegExp(`^v1/streams/${STREAM_ID}/frames/[0-9]+$`), ["GET"]],
-  [new RegExp(`^v1/streams/${STREAM_ID}/frames$`), ["POST"]],
-  [new RegExp(`^v1/streams/${STREAM_ID}/ask$`), ["POST"]],
 ];
 
 /** Request headers forwarded upstream. Cookies and the host's auth never leave the app. */
@@ -107,7 +98,7 @@ function apiError(status: number, code: string, message: string): Response {
 async function routePath(
   request: Request,
   context: RouteContext | undefined,
-  options: Span03ProxyOptions,
+  options: OpenWatchProxyOptions,
 ): Promise<string | null> {
   const param = options.param ?? "path";
   const params = context?.params ? await context.params : undefined;
@@ -123,7 +114,7 @@ async function routePath(
   }
   const v1 = pathname.indexOf("/v1/");
   if (v1 >= 0) return pathname.slice(v1 + 1);
-  if (pathname.endsWith("/health")) return "health";
+  if (pathname.endsWith("/healthz")) return "healthz";
   return null;
 }
 
@@ -158,14 +149,13 @@ async function readBody(request: Request, limit: number): Promise<ArrayBuffer | 
 }
 
 /** Create route handlers that forward Span-03 requests with the server's API key. */
-export function createSpan03Proxy(options: Span03ProxyOptions): Span03Proxy {
+export function createOpenWatchProxy(options: OpenWatchProxyOptions): OpenWatchProxy {
   if (typeof options?.authorize !== "function") {
     throw new TypeError(
-      "createSpan03Proxy needs an authorize(request) function; use () => true to allow everyone",
+      "createOpenWatchProxy needs an authorize(request) function; use () => true to allow everyone",
     );
   }
   const maxBody = options.maxBodyBytes ?? 16 * 1024 * 1024;
-  const maxVideoBody = options.maxVideoBodyBytes ?? 512 * 1024 * 1024;
   const timeout = (options.timeout ?? 120) * 1000;
 
   const handle: RouteHandler = async (request, context) => {
@@ -210,32 +200,14 @@ export function createSpan03Proxy(options: Span03ProxyOptions): Span03Proxy {
     }
     headers.set("authorization", `Bearer ${key}`);
     let body: BodyInit | undefined;
-    let duplex: "half" | undefined;
-    const isVideoUpload = request.method === "PUT" && /^v1\/streams\/[^/]+\/video$/.test(path);
-    if (request.method === "POST" || request.method === "PUT") {
-      const limit = isVideoUpload ? maxVideoBody : maxBody;
+    if (request.method === "POST") {
+      const limit = maxBody;
       const declared = Number(request.headers.get("content-length") ?? "0");
       if (declared > limit)
         return apiError(413, "payload_too_large", `body exceeds ${limit} bytes`);
-      if (isVideoUpload && request.body) {
-        let seen = 0;
-        const limiter = new TransformStream<Uint8Array, Uint8Array>({
-          transform(chunk, controller) {
-            seen += chunk.byteLength;
-            if (seen > limit) {
-              controller.error(new Error(`body exceeds ${limit} bytes`));
-              return;
-            }
-            controller.enqueue(chunk);
-          },
-        });
-        body = request.body.pipeThrough(limiter);
-        duplex = "half";
-      } else {
-        const read = await readBody(request, limit);
-        if (read instanceof Response) return read;
-        body = read;
-      }
+      const read = await readBody(request, limit);
+      if (read instanceof Response) return read;
+      body = read;
     }
 
     const { baseUrl: base } = resolveBaseUrl(options.baseUrl);
@@ -248,13 +220,12 @@ export function createSpan03Proxy(options: Span03ProxyOptions): Span03Proxy {
     );
     let upstream: Response;
     try {
-      const init: RequestInit & { duplex?: "half" } = {
+      const init: RequestInit = {
         method: request.method,
         headers,
         body: body ?? null,
         signal: AbortSignal.any([request.signal, headerTimeout.signal]),
         cache: "no-store",
-        ...(duplex ? { duplex } : {}),
       };
       upstream = await doFetch(url, init);
       clearTimeout(timer);
@@ -286,9 +257,5 @@ export function createSpan03Proxy(options: Span03ProxyOptions): Span03Proxy {
     return new Response(await upstream.arrayBuffer(), { status: upstream.status, headers: out });
   };
 
-  return { GET: handle, POST: handle, PUT: handle, DELETE: handle, handle };
+  return { GET: handle, POST: handle, DELETE: handle, handle };
 }
-
-export const createOpenWatchProxy = createSpan03Proxy;
-export type OpenWatchProxy = Span03Proxy;
-export type OpenWatchProxyOptions = Span03ProxyOptions;

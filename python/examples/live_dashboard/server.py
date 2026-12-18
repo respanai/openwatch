@@ -1,10 +1,10 @@
 """A live page showing each answered frame together with its answers.
 
-Streams frames from a live camera into ``OpenWatch().live.connect(...)`` and
+Streams frames from a live camera into ``OpenWatch().connect(...)`` and
 serves http://localhost:8765 via Server-Sent Events.
 
     pip install -e ".[examples]"
-    RESPAN_API_KEY=... python examples/live_dashboard/server.py
+    RESPAN_API_KEY=... python -m examples.live_dashboard.server
 """
 
 from __future__ import annotations
@@ -19,8 +19,10 @@ from pathlib import Path
 from typing import Any
 
 from aiohttp import web
+from examples.image_loop import run_images
 
-from openwatch import LiveStream, OpenWatch, RingBuffer
+from openwatch import LiveStream, OpenWatch
+from openwatch.events import FrameAnswered
 from openwatch.watches import coerce_watches
 
 FREMONT_ST = "https://wzmedia.dot.ca.gov/D4/W80_at_Fremont_St_Ofr.stream/playlist.m3u8"
@@ -61,6 +63,8 @@ class Page:
         self.push({"type": "state", "state": self.state})
 
     def on_result(self, frame_bytes: bytes, t: float, model: str, answers: list[Any]) -> None:
+        if self.state != "open":
+            self.on_state("open")
         self.count += 1
         self.frames[self.count] = frame_bytes
         while len(self.frames) > KEEP_FRAMES:
@@ -136,27 +140,22 @@ def make_app(url: str, client: OpenWatch, minutes: float | None, out: Path) -> w
     app.add_routes(routes(page))
 
     async def runner() -> None:
-        ring = RingBuffer(seconds=15.0)
-        async with client.live.connect(
-            watches=WATCHES,
-            record=out / "answers.jsonl",
-            on_state=lambda s, _p, _r: page.on_state(s.value),
-        ) as conn:
+        def display(event: FrameAnswered) -> None:
+            if event.frame is not None:
+                page.on_result(event.frame.data, event.result.t, event.model, event.result.answers)
 
-            async def consume() -> None:
-                async for result in conn:
-                    matched = ring.at(result.t)
-                    if matched is not None:
-                        page.on_result(matched.data, result.t, conn.model, result.answers)
-
-            consumer = asyncio.create_task(consume())
-            try:
-                async for f in LiveStream(url).frames(fps=5.0):
-                    ring.add(f)
-                    await conn.send(f)
-            finally:
-                await conn.close()
-                await consumer
+        page.on_state("connecting")
+        try:
+            await run_images(
+                client,
+                LiveStream(url).frames(fps=5),
+                WATCHES,
+                {},
+                record=out / "answers.jsonl",
+                on_frame=display,
+            )
+        finally:
+            page.on_state("closed")
 
     async def lifecycle(app: web.Application) -> AsyncIterator[None]:
         task = asyncio.create_task(runner())

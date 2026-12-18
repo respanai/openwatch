@@ -1,7 +1,7 @@
 package dev.openwatch;
 
 /**
- * Canonical Span-03 v3 WebSocket close code classification policy.
+ * Canonical Span-03 v2 WebSocket close code classification policy.
  */
 public final class CloseCodes {
     private CloseCodes() {}
@@ -36,7 +36,7 @@ public final class CloseCodes {
     }
 
     /**
-     * Classify a WebSocket close status code per the Span-03 v3 protocol spec.
+     * Classify a WebSocket close status code per the Span-03 v2 protocol spec.
      */
     public static CloseAction classify(int code) {
         return switch (code) {

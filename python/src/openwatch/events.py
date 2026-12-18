@@ -13,7 +13,6 @@ import logging
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
-from enum import StrEnum
 from typing import Any, ClassVar, TypeVar
 
 from .client import FrameResult, Where
@@ -26,10 +25,8 @@ __all__ = [
     "EventHub",
     "FrameAnswered",
     "HandlerFailed",
-    "LeaseState",
     "SessionEnded",
     "SessionEvent",
-    "SessionStateChanged",
     "SignalEvent",
     "StateEnded",
     "StateStarted",
@@ -43,34 +40,12 @@ log = logging.getLogger("openwatch")
 E = TypeVar("E", bound="SessionEvent")
 
 
-class LeaseState(StrEnum):
-    """Lifecycle of the server-side stream behind a session."""
-
-    IDLE = "idle"
-    WARMING = "warming"  # 503 engine_starting: the GPU is cold-starting
-    WAITING_FOR_SLOT = "waiting_for_slot"  # 429: every stream slot is taken
-    LIVE = "live"
-    REOPENING = "reopening"  # replacing the stream (lost, idle-closed, weight change)
-    CLOSED = "closed"
-
-
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SessionEvent:
     kind: ClassVar[str] = "event"
 
     t: float | None = None
     at: float = field(default_factory=time.time)
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class SessionStateChanged(SessionEvent):
-    kind: ClassVar[str] = "state"
-
-    state: LeaseState
-    previous: LeaseState
-    reason: str
-    stream_id: str | None = None
-    model: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -112,7 +87,7 @@ class WeightChanged(SessionEvent):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Verification:
-    """A second opinion on a signal event, from a Span-03 ``ask`` or another model."""
+    """A second opinion on a signal event, from an application verifier."""
 
     passed: bool
     source: str  # who verified: "span-03-v14 ask", a vision LLM, ...

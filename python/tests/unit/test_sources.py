@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from fakes.span03 import PNG, jpeg
+from fakes.images import PNG, jpeg
 from openwatch.events import EventHub, FrameAnswered, SessionEnded, SessionEvent
 from openwatch.sources import Frame, FrameBus, Images, JpegSplitter, RingBuffer, image_size
 

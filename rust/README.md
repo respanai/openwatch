@@ -1,13 +1,13 @@
 # OpenWatch Rust SDK
 
-Async Rust SDK for streaming VP9 video to Span-03, Respan's real-time video understanding model. It handles the v3 WebSocket protocol, keyframe-aligned replay and reconnects, and turns answers into filtered events, current values and a timeline.
+Async Rust SDK for streaming VP9 video to Span-03, Respan's real-time video understanding model. It handles the v2 WebSocket protocol, keyframe-aligned replay and reconnects, and turns answers into filtered events, current values and a timeline.
 
-> **Status:** alpha pre-release (`0.1.0-alpha.6`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0-alpha.7`). The API is stabilizing.
 
 ## Install
 
 ```bash
-cargo add openwatch@0.1.0-alpha.6
+cargo add openwatch@0.1.0-alpha.7
 cargo add tokio --features full
 ```
 
@@ -28,7 +28,6 @@ async fn main() -> openwatch::Result<()> {
 
     let config = StreamConfig {
         model: "span-03".to_string(),
-        fps: 5,
         res: 640,
         questions: vec![
             Question {
@@ -42,8 +41,7 @@ async fn main() -> openwatch::Result<()> {
                 kind: Kind::Count,
             },
         ],
-        answers_per_s: 0,
-        metadata: BTreeMap::new(),
+        ..Default::default()
     };
 
     let mut filters = BTreeMap::new();

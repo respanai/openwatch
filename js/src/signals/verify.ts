@@ -2,8 +2,7 @@
  * Verifiers: second opinions on signal events.
  *
  * A cheap, always-on watch proposes an event and a verifier confirms it before
- * handlers see it. {@link AskVerifier} asks Span-03 a follow-up question from the
- * stream's memory; other models (vision LLMs) provide their own verifiers.
+ * handlers see it. {@link AskVerifier} calls the application-provided context.
  */
 
 import type { Answer } from "../client/types.js";
@@ -25,7 +24,7 @@ function defaultAccept(answer: Answer): boolean {
 }
 
 /**
- * Verify by asking Span-03 a follow-up question about the same moment.
+ * Verify using the application's follow-up question provider.
  *
  * By default a yes/no question passes on "yes". Pass `accept` for other answer
  * types, e.g. `accept: (a) => a.value === "visitor"`.
