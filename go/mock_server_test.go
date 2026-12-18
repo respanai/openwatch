@@ -159,6 +159,20 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		return cfg
 	}
 
+	t.Run("drop_during_drain", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		stream, err := newClient(t).Connect(ctx, scenarioCfg("drop_during_drain", nil), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			if err := stream.Close(ctx); err == nil || stream.State() != openwatch.StreamStateFailed {
+				t.Fatalf("close: %v, state: %v", err, stream.State())
+			}
+		}
+	})
+
 	t.Run("normal", func(t *testing.T) {
 		ms.reset(t)
 		client := newClient(t)

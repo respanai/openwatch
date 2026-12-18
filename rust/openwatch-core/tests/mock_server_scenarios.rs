@@ -599,3 +599,62 @@ async fn p11_close_during_reconnect_cancels_promptly() {
         "worker must not keep reattaching after close()"
     );
 }
+
+#[tokio::test]
+async fn failed_drain_reports_error_to_all_callers_and_finalizes_events() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    for scenario in ["drop_during_drain", "stall_during_drain"] {
+        let opts = openwatch::FilterOptions {
+            debounce: Some(openwatch::DebounceSpec::Scalar(0.0)),
+            ..Default::default()
+        };
+        let stream = client
+            .connect(
+                scenario_config(scenario, door_question(), vec![]),
+                BTreeMap::from([("door".into(), opts)]),
+            )
+            .await
+            .unwrap();
+        stream
+            .send_vp9(synthetic_vp9_keyframe(640, 480, &[1]))
+            .unwrap();
+        stream.send_vp9(synthetic_vp9_delta(&[2])).unwrap();
+        let wait = Some(Duration::from_secs(3));
+        assert!(matches!(
+            stream.receive_event(wait).await,
+            Some(openwatch::StreamEvent::StateStarted { .. })
+        ));
+        let (a, b) = tokio::join!(stream.close(), stream.close());
+        assert!(a.is_err() && b.is_err());
+        assert_eq!(stream.state(), StreamState::Failed);
+        assert!(matches!(
+            stream.receive_event(wait).await,
+            Some(openwatch::StreamEvent::StateEnded { .. })
+        ));
+        assert!(stream.receive_event(wait).await.is_none());
+    }
+}
+
+#[tokio::test]
+async fn frame_errors_are_plain_strings() {
+    let srv = SharedMockServer::start();
+    let stream = OpenWatchClient::new("test-key", Some(srv.url()))
+        .unwrap()
+        .connect(
+            scenario_config("frame_error", door_question(), vec![]),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    stream
+        .send_vp9(synthetic_vp9_keyframe(640, 480, &[1]))
+        .unwrap();
+    let result = stream
+        .receive_result(Some(Duration::from_secs(3)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.error.as_deref(), Some("decode failed"));
+    stream.close().await.unwrap();
+}

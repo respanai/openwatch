@@ -69,7 +69,14 @@ func (w *streamWorker) reconnect(closeCtx context.Context) bool {
 		if next != nil {
 			_ = next.Close()
 		}
-		s.transition(StreamStateClosed, nil)
+		s.mu.Lock()
+		pending := len(s.outbound) > 0 || s.replay.nextSeq > max(s.replay.ServerAck(), s.replay.ClientAck())
+		s.mu.Unlock()
+		if pending && closeCtx.Err() != nil {
+			s.transition(StreamStateFailed, fmt.Errorf("%w: closed with undelivered frames", ErrTransport))
+		} else {
+			s.transition(StreamStateClosed, nil)
+		}
 		return false
 	}
 	if err != nil {
@@ -95,30 +102,31 @@ func (w *streamWorker) reconnect(closeCtx context.Context) bool {
 	return true
 }
 
-func (w *streamWorker) write(cmd outboundCmd) error {
+func (w *streamWorker) write(cmd outboundCmd, deadline time.Time) error {
 	if cmd.seq != nil && w.hasReplayed && *cmd.seq <= w.replayedUpTo {
 		return nil
 	}
 	if cmd.seq == nil {
 		w.imageBase++
 	}
-	return writeWithDeadline(w.conn, websocket.BinaryMessage, cmd.encoded)
+	if deadline.IsZero() {
+		deadline = time.Now().Add(defaultWSWriteTimeout)
+	}
+	if err := w.conn.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	return w.conn.WriteMessage(websocket.BinaryMessage, cmd.encoded)
 }
 
-func (w *streamWorker) drain() error {
-	for len(w.outbound) > 0 {
-		if err := w.write(<-w.outbound); err != nil {
-			return fmt.Errorf("%w: failed to flush frames: %v", ErrTransport, err)
-		}
+func (w *streamWorker) sendEnd(deadline time.Time) error {
+	if err := w.conn.SetWriteDeadline(deadline); err != nil {
+		return err
 	}
 	payload, err := json.Marshal(newClientEnd())
 	if err != nil {
 		return err
 	}
-	if err = writeWithDeadline(w.conn, websocket.TextMessage, payload); err != nil {
-		return fmt.Errorf("%w: failed to send end: %v", ErrTransport, err)
-	}
-	return nil
+	return w.conn.WriteMessage(websocket.TextMessage, payload)
 }
 
 func (s *Stream) runLoop(initialConn *websocket.Conn) {
@@ -147,6 +155,7 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 	var lastSentAck uint64
 	var endTimer *time.Timer
 	var endTimerC <-chan time.Time
+	var drainDeadline time.Time
 	ackTicker := time.NewTicker(defaultAckInterval)
 	defer ackTicker.Stop()
 
@@ -174,19 +183,21 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 		if w.reconnecting && !w.reconnect(closeCtx) {
 			return
 		}
+		if endTimer != nil && outbound != nil && len(outbound) == 0 {
+			if err := w.sendEnd(drainDeadline); err != nil {
+				s.transition(StreamStateFailed, fmt.Errorf("%w: failed to send end: %v", ErrTransport, err))
+				return
+			}
+			outbound = nil
+		}
 		select {
 		case <-endCh:
 			endCh = nil
-			outbound = nil
-			s.transition(StreamStateClosing, nil)
-			if err := w.drain(); err != nil {
-				s.transition(StreamStateFailed, err)
-				return
-			}
-			endTimer = time.NewTimer(defaultEndDrainTimeout)
+			drainDeadline = s.drainDeadline
+			endTimer = time.NewTimer(time.Until(drainDeadline))
 			endTimerC = endTimer.C
 		case <-endTimerC:
-			s.transition(StreamStateClosed, nil)
+			s.transition(StreamStateFailed, fmt.Errorf("%w: drain timed out", ErrTransport))
 			return
 
 		case <-ackTicker.C:
@@ -216,7 +227,11 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 			}
 
 		case cmd := <-outbound:
-			if w.write(cmd) != nil {
+			if err := w.write(cmd, drainDeadline); err != nil {
+				if endTimer != nil {
+					s.transition(StreamStateFailed, fmt.Errorf("%w: failed to flush frame: %v", ErrTransport, err))
+					return
+				}
 				w.retry()
 			}
 		case ev, ok := <-w.readCh:
@@ -238,10 +253,6 @@ func (w *streamWorker) receive(ev wsReadEvent, ok, ending bool) bool {
 		return true
 	}
 	if ev.err != nil {
-		if ending && !websocket.IsCloseError(ev.err, websocket.CloseNormalClosure) {
-			s.transition(StreamStateFailed, fmt.Errorf("%w: connection lost during drain: %v", ErrTransport, ev.err))
-			return false
-		}
 		var ce *websocket.CloseError
 		if errors.As(ev.err, &ce) {
 			action := classifyCloseCode(ce.Code)
@@ -249,11 +260,17 @@ func (w *streamWorker) receive(ev wsReadEvent, ok, ending bool) bool {
 				s.transition(StreamStateClosed, nil)
 				return false
 			}
-			if action.Retryable() {
+			if action.Retryable() && !ending {
 				w.retry()
 				return true
 			}
-			s.transition(StreamStateFailed, closeErrorToAPIError(ce))
+			if !action.Retryable() {
+				s.transition(StreamStateFailed, closeErrorToAPIError(ce))
+				return false
+			}
+		}
+		if ending {
+			s.transition(StreamStateFailed, fmt.Errorf("%w: connection lost during drain: %v", ErrTransport, ev.err))
 			return false
 		}
 		w.retry()

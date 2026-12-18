@@ -52,10 +52,11 @@ impl ReconnectController {
         shared: &Mutex<SharedState>,
         image_base: u64,
     ) -> Result<Option<(WsStream, Option<u64>)>> {
-        let deadline = self.begin(
-            &mut shared.lock().unwrap(),
-            Duration::from_secs(created.hold_seconds.max(1)),
-        );
+        let duration = Duration::from_secs(created.hold_seconds.max(1));
+        if Instant::now().checked_add(duration).is_none() {
+            return Err(OpenWatchError::Protocol("hold_seconds out of range".into()));
+        }
+        let deadline = self.begin(&mut shared.lock().unwrap(), duration);
         let mut delay = Duration::from_millis(200);
         'retry: while Instant::now() < deadline {
             tokio::time::sleep(delay.min(deadline.saturating_duration_since(Instant::now()))).await;

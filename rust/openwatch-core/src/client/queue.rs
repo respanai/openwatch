@@ -31,6 +31,9 @@ impl<T> BoundedQueue<T> {
         F: Fn(&T) -> bool,
     {
         let mut inner = self.inner.lock().unwrap();
+        if inner.closed {
+            return;
+        }
         if inner.items.len() >= inner.capacity {
             if let Some(pos) = inner
                 .items
@@ -38,8 +41,10 @@ impl<T> BoundedQueue<T> {
                 .position(|existing| !is_critical(existing))
             {
                 inner.items.remove(pos);
-            } else {
+            } else if is_critical(&item) {
                 inner.items.pop_front();
+            } else {
+                return;
             }
         }
         inner.items.push_back(item);
@@ -71,4 +76,15 @@ impl<T> BoundedQueue<T> {
             notified.await;
         }
     }
+}
+
+#[tokio::test]
+async fn ordinary_items_cannot_evict_terminal_events() {
+    let q = BoundedQueue::new(1);
+    q.push_preserving("end", |x| *x == "end");
+    q.push_preserving("start", |x| *x == "end");
+    q.close();
+    assert_eq!(q.recv().await, Some("end"));
+    q.push_preserving("end", |x| *x == "end");
+    assert_eq!(q.recv().await, None);
 }

@@ -465,6 +465,11 @@ server.on("upgrade", (req, socket) => {
     return;
   }
 
+  const rec = streams.get(wsMatch[1]);
+  if (rec?.scenario === "reject_upgrade") {
+    socket.end("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+    return;
+  }
   const accept = crypto.createHash("sha1").update(key + WS_MAGIC).digest("base64");
   safeWrite(
     socket,
@@ -482,7 +487,6 @@ server.on("upgrade", (req, socket) => {
     ),
   );
 
-  const rec = streams.get(wsMatch[1]);
   const token = url.searchParams.get("token");
   const queryAckRaw = url.searchParams.get("ack");
   const queryAck = queryAckRaw !== null ? Number.parseInt(queryAckRaw, 10) : 0;
@@ -557,6 +561,11 @@ server.on("upgrade", (req, socket) => {
           if (msg.type === "ack" && typeof msg.seq === "number") {
             rec.clientAck = Math.max(rec.clientAck, msg.seq);
           } else if (msg.type === "end") {
+            if (rec.scenario === "drop_during_drain") {
+              socket.destroy();
+              return;
+            }
+            if (rec.scenario === "stall_during_drain") return;
             rec.status = "ended";
             sendWsText(socket, conn, {
               type: "ended",
@@ -636,6 +645,10 @@ server.on("upgrade", (req, socket) => {
 
           if (rec.scenario === "server_error") {
             sendWsText(socket, conn, { type: "error", code: "protocol_error", message: "invalid stream" });
+            return;
+          }
+          if (rec.scenario === "frame_error") {
+            sendWsText(socket, conn, { type: "result", seq, answers: [], error: "decode failed", latency_ms: 1 });
             return;
           }
           if (rec.scenario === "malformed_message" && seq === 0) {

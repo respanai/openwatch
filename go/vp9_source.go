@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -38,11 +39,14 @@ const (
 
 // stderrTail keeps the end of an encoder's stderr. Read it only after cmd.Wait.
 type stderrTail struct {
+	mu      sync.Mutex
 	buf     []byte
 	secrets []string
 }
 
 func (t *stderrTail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.buf = append(t.buf, p...)
 	if extra := len(t.buf) - maxEncoderStderrBytes; extra > 0 {
 		t.buf = append(t.buf[:0], t.buf[extra:]...)
@@ -52,6 +56,8 @@ func (t *stderrTail) Write(p []byte) (int, error) {
 
 // wrap adds the encoder's message to err.
 func (t *stderrTail) wrap(err error) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	msg := string(t.buf)
 	for _, secret := range t.secrets {
 		// The diagnostic tail may start in the middle of the URL.

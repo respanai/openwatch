@@ -60,6 +60,7 @@ struct LiveStream::Impl {
         WsEventKind kind = WsEventKind::Error;
         std::string text;
         int close_code = 1000;
+        int http_status = 0;
         std::string reason;
     };
 
@@ -233,7 +234,8 @@ struct LiveStream::Impl {
                     break;
                 case ix::WebSocketMessageType::Error:
                     ev.kind = WsEventKind::Error;
-                    ev.reason = msg->errorInfo.reason;
+                    // IXWebSocket reasons can include the attachment URL and its token.
+                    ev.http_status = msg->errorInfo.http_status;
                     break;
                 default:
                     return;
@@ -383,7 +385,8 @@ struct LiveStream::Impl {
                 throw make_ws_close_error(ev.close_code, ev.reason);
             }
             if (ev.kind == WsEventKind::Error) {
-                throw OpenWatchError(ErrorCode::Transport, "WebSocket connect failed: " + ev.reason);
+                if (ev.http_status >= 400) throw error_from_http(ev.http_status, "WebSocket upgrade rejected");
+                throw OpenWatchError(ErrorCode::Transport, "WebSocket connect failed");
             }
             try {
                 auto [type, msg] = detail::parse_message(ev.text);
@@ -574,8 +577,8 @@ struct LiveStream::Impl {
             if (ev.gen != owner.current_gen || ev.kind == WsEventKind::Open) return true;
             if (ev.kind == WsEventKind::Close) {
                 if (ev.close_code == 1000) return false;
-                if (ending) throw OpenWatchError(ErrorCode::Transport, "WebSocket closed during drain");
                 if (!is_retryable_close_code(ev.close_code)) throw owner.make_ws_close_error(ev.close_code, ev.reason);
+                if (ending) throw OpenWatchError(ErrorCode::Transport, "WebSocket closed during drain");
                 retry();
                 return true;
             }

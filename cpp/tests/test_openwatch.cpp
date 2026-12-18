@@ -924,6 +924,15 @@ void test_shared_mock_server_scenarios() {
     auto kf = fixtures::synthetic_vp9_keyframe(640, 480, {1, 2});
     auto delta = fixtures::synthetic_vp9_delta({3, 4});
 
+    try {
+        auto stream = client.connect(make_scenario_config("reject_upgrade").dump());
+        OW_CHECK(false);
+    } catch (const openwatch::OpenWatchError& e) {
+        OW_CHECK(e.http_status() == 401);
+        OW_CHECK(!e.retryable());
+        OW_CHECK(std::string(e.what()).find("token=") == std::string::npos);
+    }
+
     // 1. normal (+ max_fps never drops VP9, concurrent senders, flush on close)
     {
         auto stream = client.connect(make_scenario_config("normal").dump());

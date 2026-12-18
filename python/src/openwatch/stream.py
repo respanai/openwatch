@@ -175,7 +175,7 @@ class Stream:
         self._state: StreamState = "open"
         self._error: OpenWatchError | None = None
         self._closed = False
-        self._delete_requested = False
+        self._close_task: asyncio.Task[None] | None = None
         self._close_event = asyncio.Event()
         self._send_ready = asyncio.Event()
         self._cmd_queue: asyncio.Queue[_OutboundCmd] = asyncio.Queue(maxsize=MAX_OUTBOUND_QUEUE)
@@ -387,9 +387,11 @@ class Stream:
 
     async def close(self) -> None:
         """Gracefully send ``{"type": "end"}``, finalize states, and delete the remote stream."""
-        if self._delete_requested:
-            return
-        self._delete_requested = True
+        if self._close_task is None:
+            self._close_task = asyncio.create_task(self._drain_and_delete())
+        await asyncio.shield(self._close_task)
+
+    async def _drain_and_delete(self) -> None:
         if self._state not in ("closed", "failed"):
             self._state = "closing"
         self._closed = True
@@ -402,6 +404,7 @@ class Stream:
                         self._cmd_queue.put_nowait(_OutboundEnd())
                     await asyncio.shield(self._worker)
             except TimeoutError:
+                self._fail(OpenWatchError("stream drain timed out", code="transport"))
                 self._worker.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await self._worker
@@ -546,16 +549,32 @@ class Stream:
                 stream._event_queue.close(stream._error, stream._engine.finish("stream_ended"))
                 stream._result_queue.close(stream._error)
 
-        async def _read(self, task: asyncio.Task[str | bytes]) -> bool | None:
+        async def _read_socket(
+            self, ws: WebSocketConnection, inbox: asyncio.Queue[str | bytes | Exception]
+        ) -> None:
+            while True:
+                try:
+                    raw = await ws.recv()
+                except Exception as exc:
+                    await inbox.put(exc)
+                    return
+                await inbox.put(raw)
+
+        async def _deliver(self, inbox: asyncio.Queue[str | bytes | Exception]) -> bool:
+            while True:
+                outcome = await self._read(await inbox.get())
+                if outcome is not None:
+                    return outcome
+
+        async def _read(self, raw: str | bytes | Exception) -> bool | None:
             """Return True for retry, False for clean end, None for more messages."""
             stream = self.stream
-            try:
-                raw = task.result()
-            except WebSocketClosed as closed:
+            if isinstance(raw, WebSocketClosed):
+                closed = raw
                 disp = classify_close_code(closed.code)
                 if disp.action == "clean_end":
                     return False
-                if stream._closed:
+                if stream._closed and disp.retryable:
                     raise OpenWatchError(
                         f"WebSocket closed during drain ({closed.code})", code="transport"
                     ) from closed
@@ -563,7 +582,7 @@ class Stream:
                     return True
                 detail = closed.reason or f"WebSocket closed with code {closed.code}"
                 raise OpenWatchError(detail, code=disp.error_code) from closed
-            except Exception:
+            if isinstance(raw, Exception):
                 return True
             kind, payload = validate_server_message(raw, stream._engine.question_kinds)
             if kind == "ended":
@@ -583,20 +602,19 @@ class Stream:
 
         async def _pump(self, ws: WebSocketConnection) -> bool:
             """Run one attachment. Retain any dequeued command that lost a race with disconnect."""
-            read = asyncio.create_task(ws.recv())
+            inbox: asyncio.Queue[str | bytes | Exception] = asyncio.Queue(MAX_RESULT_QUEUE)
+            reader = asyncio.create_task(self._read_socket(ws, inbox))
+            delivery = asyncio.create_task(self._deliver(inbox))
             command: asyncio.Task[_OutboundCmd] | None = asyncio.create_task(self._next())
             tick = asyncio.create_task(asyncio.sleep(self.stream._ack_interval_s))
             try:
                 while True:
-                    pending: set[asyncio.Task[Any]] = {read, tick}
+                    pending: set[asyncio.Task[Any]] = {delivery, tick}
                     if command is not None:
                         pending.add(command)
                     done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                    if read in done:
-                        outcome = await self._read(read)
-                        if outcome is not None:
-                            return outcome
-                        read = asyncio.create_task(ws.recv())
+                    if delivery in done:
+                        return delivery.result()
                     if command is not None and command in done:
                         cmd = command.result()
                         command = None
@@ -628,7 +646,9 @@ class Stream:
             finally:
                 if command is not None and command.done() and not command.cancelled():
                     self.unsent = command.result()
-                tasks: list[asyncio.Task[Any]] = [t for t in (read, command, tick) if t is not None]
+                tasks: list[asyncio.Task[Any]] = [
+                    t for t in (reader, delivery, command, tick) if t is not None
+                ]
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)

@@ -2,6 +2,7 @@ package openwatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -12,6 +13,7 @@ import (
 // periodic bidirectional acks, keyframe-aligned VP9 replay buffer, reconnect/resume,
 // and an integrated 8-Filter Engine.
 type Stream struct {
+	drainDeadline time.Time
 	droppedFrames map[string]uint64
 	client        *Client
 	id            string
@@ -273,15 +275,21 @@ func (s *Stream) Close(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	isFirst := false
+	var alreadyFailed bool
 	s.closeOnce.Do(func() {
 		isFirst = true
 		s.mu.Lock()
-		if s.state != StreamStateClosed && s.state != StreamStateFailed {
+		alreadyFailed = s.state == StreamStateFailed
+		if s.state != StreamStateClosed && !alreadyFailed {
 			s.state = StreamStateClosing
 		}
 		s.closed = true
 		if !s.endReqClosed {
 			s.endReqClosed = true
+			s.drainDeadline = time.Now().Add(defaultEndDrainTimeout)
+			if deadline, ok := ctx.Deadline(); ok && deadline.Before(s.drainDeadline) {
+				s.drainDeadline = deadline
+			}
 			close(s.endReqCh)
 		}
 		s.mu.Unlock()
@@ -318,10 +326,10 @@ func (s *Stream) Close(ctx context.Context) error {
 	}
 	defer cancelDel()
 	delErr := s.client.deleteStreamOnce(delCtx, s.id)
-	if delErr != nil {
-		s.closeErr = delErr
-	} else {
-		s.closeErr = waitErr
+	var drainErr error
+	if !alreadyFailed {
+		drainErr = s.Err()
 	}
+	s.closeErr = errors.Join(drainErr, waitErr, delErr)
 	return s.closeErr
 }

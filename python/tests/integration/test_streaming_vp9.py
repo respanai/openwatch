@@ -58,6 +58,7 @@ class MockServerState:
     received_images: list[bytes] = field(default_factory=list)
     received_client_acks: list[int] = field(default_factory=list)
     deleted_streams: list[str] = field(default_factory=list)
+    third_frame: asyncio.Event = field(default_factory=asyncio.Event)
     last_seq_in: int = -1
     last_result_out: int = -1
     drop_event: asyncio.Event = field(default_factory=asyncio.Event)
@@ -172,6 +173,8 @@ async def run_mock_v2_server(
                     seq, _t_ms, _vp9 = decode_frame(raw)
                 conn_seqs.append(seq)
                 state.last_seq_in = max(state.last_seq_in, seq)
+                if seq == 2:
+                    state.third_frame.set()
 
                 if seq in state.close_code_on_seq:
                     code = state.close_code_on_seq[seq]
@@ -1132,3 +1135,41 @@ async def test_cancel_during_attach_deletes_stream() -> None:
             await asyncio.wait_for(task, 2)
         assert state.deleted_streams == ["str_mock_1"]
         assert not state.streams
+
+
+async def test_verification_does_not_block_writes_and_concurrent_close_waits() -> None:
+    from openwatch.events import Verification
+
+    state = MockServerState()
+    verifying, release = asyncio.Event(), asyncio.Event()
+
+    async def verify(event: Any, context: Any) -> Verification:
+        verifying.set()
+        await release.wait()
+        return Verification(passed=True, source="test")
+
+    async with (
+        run_mock_v2_server(state) as url,
+        OpenWatch(api_key="test-key", base_url=url) as client,
+    ):
+        stream = await client.connect(
+            questions=[{"id": "door", "text": "open?", "type": "yes_no"}],
+            filters={"door": {"debounce": 0}},
+        )
+        stream.signal("door").verify(verify)
+        await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
+        await stream.send_vp9(synthetic_vp9_delta())
+        async with asyncio.timeout(3):
+            await verifying.wait()
+            await stream.send_vp9(synthetic_vp9_delta())
+            await state.third_frame.wait()
+            assert stream.client_ack == 1
+            first = asyncio.create_task(stream.close())
+            await asyncio.sleep(0)
+            second = asyncio.create_task(stream.close())
+            await asyncio.sleep(0)
+            assert not second.done()
+            release.set()
+            await asyncio.gather(first, second)
+            assert stream.client_ack == 3
+            assert state.deleted_streams == [stream.stream_id]

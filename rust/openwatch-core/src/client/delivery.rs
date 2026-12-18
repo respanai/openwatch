@@ -18,13 +18,11 @@ impl Session {
             Some(Ok(Message::Text(txt))) => self.dispatch(&txt, reconnect),
             Some(Ok(Message::Close(frame))) => {
                 let code = frame.as_ref().map(|c| c.code.into()).unwrap_or(1005u16);
-                if draining && code != 1000 {
-                    return Err(OpenWatchError::Transport(format!(
-                        "WebSocket closed during drain ({code})"
-                    )));
-                }
                 match classify_close_code(code) {
                     CloseAction::CleanEnd => Ok(Action::End),
+                    CloseAction::Reconnect if draining => Err(OpenWatchError::Transport(format!(
+                        "WebSocket closed during drain ({code})"
+                    ))),
                     CloseAction::Reconnect => Ok(Action::Reconnect),
                     _ => Err(close_code_to_error(
                         code,
@@ -93,9 +91,12 @@ impl Session {
                 let frame = FrameResult {
                     seq,
                     client_seq,
-                    t: (t * 1e6).round() / 1e6,
+                    t,
                     answers,
-                    error: error.map(|e| e.to_string()),
+                    error: error.map(|e| match e {
+                        serde_json::Value::String(s) => s,
+                        other => other.to_string(),
+                    }),
                     latency_ms,
                 };
                 let emitted = self.engine.lock().unwrap().process_frame(&frame);

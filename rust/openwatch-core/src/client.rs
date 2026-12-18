@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{Sink, SinkExt, StreamExt};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 
@@ -254,7 +254,7 @@ impl OpenWatchClient {
 
 enum OutboundCmd {
     Frame { seq: Option<u64>, encoded: Vec<u8> },
-    End(oneshot::Sender<()>),
+    End,
 }
 
 struct SharedState {
@@ -268,6 +268,7 @@ struct SharedState {
     last_paced: Option<Instant>,
     state: StreamState,
     last_error: Option<OpenWatchError>,
+    drain_error: Option<OpenWatchError>,
 }
 
 impl SharedState {
@@ -372,6 +373,7 @@ impl LiveStream {
             last_paced: None,
             state: StreamState::Open,
             last_error: None,
+            drain_error: None,
         });
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<OutboundCmd>(MAX_OUTBOUND_QUEUE);
@@ -586,44 +588,59 @@ impl LiveStream {
         // Signal reconnect loop (if active) to abort immediately without blocking.
         let _ = self.close_tx.send(true);
 
-        if should_send_end {
-            let (done_tx, done_rx) = oneshot::channel();
-            if tokio::time::timeout(
-                Duration::from_secs(END_DRAIN_TIMEOUT_S),
-                self.cmd_tx.send(OutboundCmd::End(done_tx)),
-            )
-            .await
-            .is_ok()
-            {
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(END_DRAIN_TIMEOUT_S), done_rx).await;
-            }
-        }
-
         if let Some(h) = worker.as_mut() {
-            if tokio::time::timeout(Duration::from_secs(2), &mut *h)
-                .await
-                .is_err()
-            {
-                h.abort();
-                let _ = h.await;
+            let drain = async {
+                if should_send_end {
+                    let _ = self.cmd_tx.send(OutboundCmd::End).await;
+                }
+                (&mut *h).await
+            };
+            let failure =
+                match tokio::time::timeout(Duration::from_secs(END_DRAIN_TIMEOUT_S), drain).await {
+                    Ok(Ok(())) => None,
+                    Ok(Err(err)) => Some(format!("worker failed during drain: {err}")),
+                    Err(_) => {
+                        h.abort();
+                        let _ = h.await;
+                        Some("stream drain timed out".into())
+                    }
+                };
+            if let Some(reason) = failure {
+                mark_failed(
+                    &self.session.shared,
+                    &self.session.results,
+                    OpenWatchError::Transport(reason),
+                );
+                self.session.finish();
             }
         }
-
-        {
-            let mut st = self.session.shared.lock().unwrap();
-            if !st.state.is_terminal() {
-                st.state = StreamState::Closed;
-            }
-        }
-
-        self.session.results.close();
-        self.session.events.close();
         *worker = None;
         if !self.deleted.swap(true, Ordering::SeqCst) {
             self.client.delete_stream_best_effort(&self.stream_id).await;
         }
-        Ok(())
+        self.session
+            .shared
+            .lock()
+            .unwrap()
+            .drain_error
+            .clone()
+            .map_or(Ok(()), Err)
+    }
+}
+
+impl Session {
+    fn finish(&self) {
+        let mut st = self.shared.lock().unwrap();
+        if !st.state.is_terminal() {
+            st.state = StreamState::Closed;
+        }
+        drop(st);
+        for ev in self.engine.lock().unwrap().finish("stream_ended") {
+            self.events
+                .push_preserving(ev, |e| matches!(e, StreamEvent::StateEnded { .. }));
+        }
+        self.events.close();
+        self.results.close();
     }
 }
 
@@ -634,6 +651,9 @@ fn mark_failed(
 ) {
     {
         let mut st = shared.lock().unwrap();
+        if st.state == StreamState::Closing {
+            st.drain_error = Some(err.clone());
+        }
         st.state = StreamState::Failed;
         st.last_error = Some(err.clone());
     }
@@ -658,11 +678,7 @@ async fn run_ws_loop(
     mut close_rx: watch::Receiver<bool>,
 ) {
     let Session {
-        shared,
-        engine,
-        events,
-        results,
-        ..
+        shared, results, ..
     } = session.as_ref();
     let mut ack_interval = tokio::time::interval(Duration::from_secs(ACK_INTERVAL_S));
     ack_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -670,15 +686,14 @@ async fn run_ws_loop(
     let mut read_deadline = tokio::time::Instant::now() + READ_TIMEOUT;
     let mut last_sent_ack: u64 = 0;
     let mut image_base: u64 = 0;
-    let mut ending_tx: Option<oneshot::Sender<()>> = None;
-    let mut end_drain_deadline: Option<tokio::time::Instant> = None;
+    let mut ending = false;
     let mut reconnecting = false;
     let mut reconnect = ReconnectController::new();
     let mut replayed_up_to: Option<u64> = None;
 
     loop {
         if reconnecting {
-            if close_requested(&close_rx) || ending_tx.is_some() {
+            if close_requested(&close_rx) || ending {
                 break;
             }
 
@@ -704,25 +719,16 @@ async fn run_ws_loop(
         }
 
         tokio::select! {
-            _ = async {
-                if let Some(dl) = end_drain_deadline {
-                    tokio::time::sleep_until(dl).await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => {
-                break;
-            }
-            _ = tokio::time::sleep_until(read_deadline), if ending_tx.is_none() => {
+            _ = tokio::time::sleep_until(read_deadline), if !ending => {
                 reconnecting = true;
             }
-            _ = tokio::time::sleep_until(next_ping), if ending_tx.is_none() => {
+            _ = tokio::time::sleep_until(next_ping), if !ending => {
                 next_ping = tokio::time::Instant::now() + PING_INTERVAL;
                 if !send_message(&mut ws, Message::Ping(Default::default())).await {
                     reconnecting = true;
                 }
             }
-            _ = ack_interval.tick(), if ending_tx.is_none() => {
+            _ = ack_interval.tick(), if !ending => {
                 let cur_ack = shared.lock().unwrap().replay.client_ack();
                 if cur_ack > last_sent_ack {
                     if let Ok(txt) = serde_json::to_string(&ClientMsg::Ack { seq: cur_ack }) {
@@ -734,7 +740,7 @@ async fn run_ws_loop(
                     }
                 }
             }
-            cmd = cmd_rx.recv(), if ending_tx.is_none() => {
+            cmd = cmd_rx.recv(), if !ending => {
                 match cmd {
                     Some(OutboundCmd::Frame { seq, encoded }) => {
                         // skip queued frames already sent by reconnect replay.
@@ -748,11 +754,8 @@ async fn run_ws_loop(
                             reconnecting = true;
                         }
                     }
-                    Some(OutboundCmd::End(done)) => {
-                        ending_tx = Some(done);
-                        end_drain_deadline = Some(
-                            tokio::time::Instant::now() + Duration::from_secs(END_DRAIN_TIMEOUT_S)
-                        );
+                    Some(OutboundCmd::End) => {
+                        ending = true;
                         if let Ok(txt) = serde_json::to_string(&ClientMsg::End) {
                             if !send_message(&mut ws, Message::Text(txt.into())).await {
                                 mark_failed(shared, results, OpenWatchError::Transport("failed to send end".into()));
@@ -765,7 +768,7 @@ async fn run_ws_loop(
             }
             incoming = ws.next() => {
                 read_deadline = tokio::time::Instant::now() + READ_TIMEOUT;
-                match session.on_message(incoming, &mut ws, &mut reconnect, ending_tx.is_some()).await {
+                match session.on_message(incoming, &mut ws, &mut reconnect, ending || close_requested(&close_rx)).await {
                     Ok(delivery::Action::Continue) => {}
                     Ok(delivery::Action::End) => break,
                     Ok(delivery::Action::Reconnect) => reconnecting = true,
@@ -775,21 +778,21 @@ async fn run_ws_loop(
         }
     }
 
+    if !ending
+        && close_requested(&close_rx)
+        && !shared.lock().unwrap().state.is_terminal()
+        && (cmd_rx
+            .try_recv()
+            .is_ok_and(|cmd| matches!(cmd, OutboundCmd::Frame { .. }))
+            || (reconnecting && shared.lock().unwrap().replay.has_pending()))
     {
-        let mut st = shared.lock().unwrap();
-        if st.state != StreamState::Failed {
-            st.state = StreamState::Closed;
-        }
+        mark_failed(
+            shared,
+            results,
+            OpenWatchError::Transport("stream closed with undelivered frames".into()),
+        );
     }
-    let final_events = engine.lock().unwrap().finish("stream_ended");
-    for ev in final_events {
-        events.push_preserving(ev, |e| matches!(e, StreamEvent::StateEnded { .. }));
-    }
-    events.close();
-    results.close();
-    if let Some(done) = ending_tx {
-        let _ = done.send(());
-    }
+    session.finish();
 }
 
 #[cfg(test)]
