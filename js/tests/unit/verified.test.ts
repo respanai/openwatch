@@ -147,3 +147,31 @@ it("keeps off debounce after a required verification rejects an onset", async ()
   expect(calls).toEqual([0, 11.5]);
   expect(filters.timeline.events()).toEqual([]);
 });
+
+it("keeps the admitted choice if verification rejects the replacement", async () => {
+  const f = new FilterEngine(
+    [{ id: "light", text: "color?", type: { choice: ["green", "red"] } }],
+    { light: { debounce: 0 } },
+  );
+  f.getSignal("light")!.verify(
+    async (event) => ({
+      passed: event instanceof StateStarted && event.value === "green",
+      source: "local",
+    }),
+    { require: true },
+  );
+  for (const [t, choice] of ["green", "red", "red"].entries()) {
+    const events = await f.processVerified(
+      {
+        ...result("yes_no"),
+        t,
+        answers: [{ question: "light", value: { choice }, confidence: 1, heatmap: null }],
+      },
+      context,
+    );
+    expect(events).toHaveLength(t === 0 ? 1 : 0);
+    expect(f.values.light).toBe("green");
+  }
+  expect(f.finish()).toHaveLength(1);
+  expect(f.values.light).toBeNull();
+});

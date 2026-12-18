@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Hashable, Mapping, Sequence
 from typing import Any
 
 from ..events import SignalEvent, StateEnded, StateStarted
 from ..observations import Observation
-from .base import EventSelector, Signal
+from .base import EventSelector, Signal, checked_confidence
 
 __all__ = ["StateSignal"]
 
@@ -72,7 +73,9 @@ class StateSignal(Signal):
         if self.kind not in ("yes_no", "choice"):
             raise TypeError(f"{type(self).__name__} cannot handle {self.kind!r} questions")
         on_delay, off_delay = _pair(debounce, "debounce")
-        if on_delay < 0 or off_delay < 0:
+        if not math.isfinite(timeout) or timeout < 0:
+            raise ValueError("timeout must be finite and >= 0")
+        if not all(math.isfinite(x) and x >= 0 for x in (on_delay, off_delay)):
             raise ValueError("debounce times must be >= 0")
         bounds: tuple[float, float] | None = None
         if hysteresis is not None:
@@ -84,7 +87,7 @@ class StateSignal(Signal):
             bounds = (upper, lower)
         self.debounce = (on_delay, off_delay)
         self.hysteresis = bounds
-        self.min_conf = min_conf
+        self.min_conf = checked_confidence(min_conf)
         self.timeout = timeout
         self._count = 0
         self.reset()
@@ -125,6 +128,7 @@ class StateSignal(Signal):
     def reset(self) -> None:
         self.last = None
         self._unverified = False
+        self._proposed: Any = UNKNOWN
         self._current: Any = UNKNOWN
         self._state_id: str | None = None
         self._start_t = 0.0
@@ -151,7 +155,7 @@ class StateSignal(Signal):
         p_yes = observation.probs.get("yes")
         if p_yes is None:
             p_yes = conf if observation.value else 1.0 - conf
-        if self._current is True:
+        if self.active and self._current is True:
             return not p_yes <= lower
         return p_yes >= upper
 
@@ -188,7 +192,7 @@ class StateSignal(Signal):
         t = observation.t
         if self._last_t is not None and t - self._last_t > self.timeout:
             events += self._end(self._last_t, "stale", observation.source)
-            self._current, self._candidate = UNKNOWN, UNKNOWN
+            self._clear_state()
         self._last_t = t
         self.last = observation
 
@@ -196,6 +200,9 @@ class StateSignal(Signal):
         if value is UNKNOWN:
             return events
         conf = observation.conf or 0.0
+        if value == self._proposed:
+            return events
+        self._proposed = UNKNOWN
         if value == self._current:
             self._candidate = UNKNOWN
             if self.active:
@@ -209,6 +216,23 @@ class StateSignal(Signal):
             return events
 
         begin = self._candidate_since
+        if self.kind == "choice" and self.require_verification:
+            # Keep the admitted choice until its replacement passes verification.
+            self._proposed, self._candidate = value, UNKNOWN
+            self._count += 1
+            events.append(
+                StateStarted(
+                    t=begin,
+                    name=self.name,
+                    source=observation.source,
+                    id=f"{self.name}-{self._count}",
+                    value=value,
+                    previous=self.value,
+                    confirmed_t=t,
+                    conf=self._candidate_conf,
+                )
+            )
+            return events
         events += self._end(begin, "changed", observation.source)
         previous = self.value
         self._unverified = self.require_verification and self._tracked(value)
@@ -231,6 +255,12 @@ class StateSignal(Signal):
             )
         return events
 
+    def commit_choice(self, event: StateStarted) -> list[SignalEvent]:
+        ended = self._end(event.t, "changed", event.source)
+        self._current, self._proposed = event.value, UNKNOWN
+        self._state_id, self._start_t, self._peak = event.id, event.t, event.conf
+        return ended
+
     def admit(self, t: float) -> bool:
         self._unverified = False
         return True
@@ -238,7 +268,15 @@ class StateSignal(Signal):
     def finish(self, reason: str = "session_ended") -> list[SignalEvent]:
         source = self.last.source if self.last else ""
         end = self._last_t if self._last_t is not None else self._start_t
-        return self._end(end, reason, source)
+        events = self._end(end, reason, source)
+        self._clear_state()
+        return events
+
+    def _clear_state(self) -> None:
+        self._current, self._candidate, self._proposed = UNKNOWN, UNKNOWN, UNKNOWN
+        self._unverified = False
+        self._state_id = None
+        self._last_t = None
 
     def options(self) -> dict[str, Any]:
         return {

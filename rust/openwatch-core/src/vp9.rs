@@ -16,8 +16,8 @@ pub struct Vp9FrameInfo {
     pub profile: u8,
     pub is_keyframe: bool,
     pub show_frame: bool,
-    pub width: Option<u16>,
-    pub height: Option<u16>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
 }
 
 struct BitReader<'a> {
@@ -141,8 +141,8 @@ pub fn parse_vp9_header(bytes: &[u8]) -> Result<Vp9FrameInfo> {
     }
 
     // frame_size(): 16-bit (width - 1), 16-bit (height - 1).
-    let width = Some((r.read_bits(16).ok_vp9("truncated frame width")? + 1) as u16);
-    let height = Some((r.read_bits(16).ok_vp9("truncated frame height")? + 1) as u16);
+    let width = Some(r.read_bits(16).ok_vp9("truncated frame width")? + 1);
+    let height = Some(r.read_bits(16).ok_vp9("truncated frame height")? + 1);
 
     Ok(Vp9FrameInfo {
         profile,

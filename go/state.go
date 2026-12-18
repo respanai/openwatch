@@ -286,5 +286,7 @@ func (sm *stateFilter[T]) Finish(reason string) []StreamEvent {
 	if sm.hasLastT {
 		endT = sm.lastT
 	}
-	return sm.endState(endT, reason, sm.lastSource)
+	events := sm.endState(endT, reason, sm.lastSource)
+	sm.hasCurrent, sm.hasCandidate, sm.hasLastT = false, false, false
+	return events
 }

@@ -99,6 +99,12 @@ FilterOptions FilterOptions::from_json(const nlohmann::json& j) {
     read("deadband", out.deadband, number, "number");
     read("min_conf", out.min_conf, number, "number");
     if (!out.min_conf) read("minConf", out.min_conf, number, "number");
+    if (out.timeout && (!std::isfinite(*out.timeout) || *out.timeout < 0)) {
+        throw_invalid_config("timeout must be finite and >= 0");
+    }
+    if (out.min_conf && !(*out.min_conf >= 0 && *out.min_conf <= 1)) {
+        throw_invalid_config("min_conf must be between 0 and 1");
+    }
     read("integer", out.integer, boolean, "boolean");
     read("signal", out.signal, [](const auto& value) { return value.is_string(); }, "string");
     std::optional<bool> gate;
@@ -236,7 +242,7 @@ StateMachine::StateMachine(std::string name, bool is_yes_no, const FilterOptions
 }
 
 bool StateMachine::tracked(const std::optional<StateValue>& val) const noexcept {
-    if (!val.has_value()) {
+    if (!val.has_value() || std::holds_alternative<std::nullptr_t>(*val)) {
         return false;
     }
     if (is_yes_no_) {
@@ -399,7 +405,11 @@ std::vector<StreamEvent> StateMachine::update_obs(const Observation& obs) {
 
 std::vector<StreamEvent> StateMachine::finish(const std::string& reason) {
     double end_t = last_t_.value_or(start_t_);
-    return end_state(end_t, reason, last_source_);
+    auto events = end_state(end_t, reason, last_source_);
+    current_.reset();
+    candidate_.reset();
+    last_t_.reset();
+    return events;
 }
 
 // ============================================================================
@@ -663,70 +673,29 @@ void FilterCore::init_from_json(const nlohmann::json& questions, const nlohmann:
             throw_invalid_config("question '" + id + "' missing 'type'");
         }
         const auto& kind = q["type"];
-        std::string mapped_signal;
-        if (kind.is_string()) {
-            std::string ks = kind.get<std::string>();
-            if (ks == "yes_no") {
-                mapped_signal = "state";
-                if (opts.signal && *opts.signal != mapped_signal) {
-                    throw_invalid_config("signal '" + *opts.signal + "' incompatible with watch type '" + ks + "'");
-                }
-                machines_.emplace(id, StateMachine(id, true, opts));
-            } else if (ks == "count" || ks == "number") {
-                mapped_signal = "count";
-                if (opts.signal && *opts.signal != mapped_signal) {
-                    throw_invalid_config("signal '" + *opts.signal + "' incompatible with watch type '" + ks + "'");
-                }
-                machines_.emplace(id, CountMachine(id, opts));
-            } else if (ks == "moment") {
-                mapped_signal = "event";
-                if (opts.signal && *opts.signal != mapped_signal) {
-                    throw_invalid_config("signal '" + *opts.signal + "' incompatible with watch type '" + ks + "'");
-                }
-                machines_.emplace(id, EventMachine(id, opts));
-            } else if (ks == "points" || ks == "point") {
-                mapped_signal = "location";
-                if (opts.signal && *opts.signal != mapped_signal) {
-                    throw_invalid_config("signal '" + *opts.signal + "' incompatible with watch type '" + ks + "'");
-                }
-                machines_.emplace(id, LocationMachine(true, opts));
-            } else if (ks == "boxes" || ks == "box") {
-                mapped_signal = "location";
-                if (opts.signal && *opts.signal != mapped_signal) {
-                    throw_invalid_config("signal '" + *opts.signal + "' incompatible with watch type '" + ks + "'");
-                }
-                machines_.emplace(id, LocationMachine(false, opts));
-            } else if (ks == "choice") {
-                mapped_signal = "state";
-                if (opts.signal && *opts.signal != mapped_signal) {
-                    throw_invalid_config("signal '" + *opts.signal + "' incompatible with watch type '" + ks + "'");
-                }
-                machines_.emplace(id, StateMachine(id, false, opts));
-            } else {
-                throw_invalid_config("unknown question type '" + ks + "'");
+        std::string type;
+        if (kind.is_string()) type = kind.get<std::string>();
+        else if (kind.is_object() && kind.size() == 1) type = kind.begin().key();
+        if (type == "number") type = "count";
+        if (type == "point") type = "points";
+        if (type == "box") type = "boxes";
+        auto require_signal = [&](const char* signal) {
+            if (opts.signal && *opts.signal != signal) {
+                throw_invalid_config("signal '" + *opts.signal + "' incompatible with question type '" + type + "'");
             }
-        } else if (kind.is_object()) {
-            if (kind.contains("choice")) {
-                mapped_signal = "state";
-                if (opts.signal && *opts.signal != mapped_signal) {
-                    throw_invalid_config("signal '" + *opts.signal + "' incompatible with choice watch");
-                }
-                machines_.emplace(id, StateMachine(id, false, opts));
-            } else if (kind.contains("points")) {
-                mapped_signal = "location";
-                if (opts.signal && *opts.signal != mapped_signal) {
-                    throw_invalid_config("signal '" + *opts.signal + "' incompatible with points watch");
-                }
-                machines_.emplace(id, LocationMachine(true, opts));
-            } else if (kind.contains("boxes")) {
-                mapped_signal = "location";
-                if (opts.signal && *opts.signal != mapped_signal) {
-                    throw_invalid_config("signal '" + *opts.signal + "' incompatible with boxes watch");
-                }
-                machines_.emplace(id, LocationMachine(false, opts));
-            } else {
-                throw_invalid_config("unknown tagged question type for '" + id + "'");
-            }
+        };
+        if (type == "yes_no" || type == "choice") {
+            require_signal("state");
+            machines_.emplace(id, StateMachine(id, type == "yes_no", opts));
+        } else if (type == "points" || type == "boxes") {
+            require_signal("location");
+            machines_.emplace(id, LocationMachine(type == "points", opts));
+        } else if (type == "count") {
+            require_signal("count");
+            machines_.emplace(id, CountMachine(id, opts));
+        } else if (type == "moment") {
+            require_signal("event");
+            machines_.emplace(id, EventMachine(id, opts));
         } else {
             throw_invalid_config("invalid question type for '" + id + "'");
         }
@@ -787,13 +756,13 @@ std::vector<StreamEvent> FilterCore::process_answer(
     return std::visit([&](auto& machine) -> std::vector<StreamEvent> {
         using T = std::decay_t<decltype(machine)>;
         if constexpr (std::is_same_v<T, StateMachine>) {
-            if (val.is_object() && val.contains("yes_no")
+            if (machine.is_yes_no() && val.is_object() && val.contains("yes_no")
                 && (val["yes_no"].is_boolean() || val["yes_no"].is_null())) {
                 Observation obs = base_obs;
                 obs.value = val["yes_no"];
                 return machine.update_obs(obs);
             }
-            if (val.is_object() && val.contains("choice")
+            if (!machine.is_yes_no() && val.is_object() && val.contains("choice")
                 && (val["choice"].is_string() || val["choice"].is_null())) {
                 Observation obs = base_obs;
                 obs.value = val["choice"];

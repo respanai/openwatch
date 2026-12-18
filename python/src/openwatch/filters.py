@@ -7,7 +7,7 @@ from typing import Any, cast
 from .answer import observation_from_answer
 from .errors import OpenWatchError
 from .events import EventFired, SignalEvent, StateStarted, Verification
-from .signals import Signal, signal_for
+from .signals import Signal, StateSignal, signal_for
 from .signals.verify import VerifierContext
 from .timeline import Timeline
 
@@ -140,6 +140,15 @@ class FilterEngine:
                             ) from exc
                         if signal.require_verification and not verdict.passed:
                             continue
+                        if (
+                            isinstance(signal, StateSignal)
+                            and isinstance(event, StateStarted)
+                            and signal.kind == "choice"
+                            and signal.require_verification
+                        ):
+                            for ended in signal.commit_choice(event):
+                                self.timeline.add_event(ended)
+                                accepted.append(ended)
                         event = replace(event, verification=verdict)
                     if (self._gate_events or signal.require_verification) and not signal.admit(
                         event.t

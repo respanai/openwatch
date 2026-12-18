@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
 from ..events import EventFired, SignalEvent
 from ..observations import Observation
-from .base import EventSelector, Signal
+from .base import EventSelector, Signal, checked_confidence
 
 __all__ = ["EventSignal"]
 
@@ -32,10 +33,10 @@ class EventSignal(Signal):
         super().__init__(question)
         if self.kind != "moment":
             raise TypeError(f"{type(self).__name__} cannot handle {self.kind!r} questions")
-        if throttle < 0:
+        if not math.isfinite(throttle) or throttle < 0:
             raise ValueError("throttle must be >= 0")
         self.throttle = throttle
-        self.min_conf = min_conf
+        self.min_conf = checked_confidence(min_conf)
         self.last_fired: float | None = None
         self.count = 0
         self._last_delivered: float | None = None

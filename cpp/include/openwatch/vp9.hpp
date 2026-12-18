@@ -14,8 +14,8 @@ struct Vp9FrameInfo {
     uint8_t profile = 0;
     bool is_keyframe = false;
     bool show_frame = false;
-    std::optional<uint16_t> width;
-    std::optional<uint16_t> height;
+    std::optional<uint32_t> width;
+    std::optional<uint32_t> height;
 
     bool operator==(const Vp9FrameInfo& other) const noexcept {
         return profile == other.profile

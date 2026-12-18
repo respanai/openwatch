@@ -113,12 +113,24 @@ pub enum OpenWatchError {
 }
 
 impl OpenWatchError {
+    pub(crate) fn from_server(code: &str, message: String) -> Self {
+        match ErrorCode::from_api_code(code, None) {
+            ErrorCode::Protocol => Self::Protocol(message),
+            code => Self::Api {
+                status: None,
+                code,
+                message,
+            },
+        }
+    }
+
     /// Returns `true` when this error is transient and retryable (e.g. HTTP 429/5xx or transport).
     pub fn is_retryable(&self) -> bool {
         match self {
-            Self::Api { status, code, .. } => {
-                code.is_retryable() || matches!(status, Some(429 | 500 | 502 | 503 | 504))
-            }
+            Self::Api { status, code, .. } => match status {
+                Some(status) => matches!(status, 429 | 500 | 502 | 503 | 504),
+                None => code.is_retryable(),
+            },
             Self::Transport(_) => true,
             Self::InvalidVp9(_) | Self::InvalidConfig(_) | Self::Protocol(_) | Self::Closed => {
                 false

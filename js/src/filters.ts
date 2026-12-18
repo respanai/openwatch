@@ -3,7 +3,7 @@ import { OpenWatchError } from "./error.js";
 import { validateQuestion, type Question } from "./questions.js";
 import { type VerifierContext } from "./signals/base.js";
 import { observation, type Observation } from "./observations.js";
-import { signalFor, type Signal } from "./signals/index.js";
+import { signalFor, StateSignal, type Signal } from "./signals/index.js";
 import { Timeline } from "./timeline.js";
 import {
   type FilterOptions,
@@ -159,6 +159,17 @@ export class FilterEngine {
           }
           if (signal.requireVerification && !verdict.passed) {
             continue;
+          }
+          if (
+            signal instanceof StateSignal &&
+            event instanceof StateStarted &&
+            signal.kind === "choice" &&
+            signal.requireVerification
+          ) {
+            for (const ended of signal.commitChoice(event)) {
+              this.timeline.addEvent(ended);
+              accepted.push(ended);
+            }
           }
           event =
             event instanceof StateStarted

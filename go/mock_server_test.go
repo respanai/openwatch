@@ -159,6 +159,27 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		return cfg
 	}
 
+	t.Run("two_boxes", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		q := openwatch.Question{ID: "objects", Text: "where?", Kind: openwatch.KindBoxes(false)}
+		stream, err := newClient(t).Connect(ctx, scenarioCfg("two_boxes", nil, q), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stream.Close(ctx)
+		if _, err := stream.SendVP9(kf); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.ReceiveResult(ctx); err != nil {
+			t.Fatal(err)
+		}
+		boxes, ok := stream.Values()["objects"].([]openwatch.Rect)
+		if !ok || len(boxes) != 2 || boxes[1].X0 != 0.5 {
+			t.Fatalf("boxes: %v", boxes)
+		}
+	})
+
 	t.Run("drop_during_drain", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -941,4 +962,14 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func TestInvalidStateFilters(t *testing.T) {
+	q := openwatch.Question{ID: "door", Text: "Open?", Kind: openwatch.KindYesNo()}
+	neg := -1.
+	for _, opt := range []openwatch.FilterOptions{{Timeout: &neg}, {MinConf: &neg}} {
+		if _, err := openwatch.NewFilterEngine([]openwatch.Question{q}, map[string]openwatch.FilterOptions{"door": opt}); err == nil {
+			t.Fatalf("accepted %v", opt)
+		}
+	}
 }

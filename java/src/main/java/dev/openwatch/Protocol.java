@@ -87,6 +87,11 @@ public final class Protocol {
             cells = cells != null ? cells.clone() : new byte[0];
         }
 
+        @Override
+        public byte[] cells() {
+            return cells.clone();
+        }
+
         public Map<String, Object> toMap() {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("w", w);
@@ -443,6 +448,10 @@ public final class Protocol {
         }
 
         public static StreamConfig fromMap(Map<String, Object> map) {
+            if ((map.containsKey("model") && !(map.get("model") instanceof String))
+                    || (map.containsKey("res") && !(map.get("res") instanceof Number))) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "invalid model or res");
+            }
             String model = Json.asString(map.get("model"));
             if (model == null) model = DEFAULT_MODEL;
             Integer res = Json.asInt(map.get("res"));

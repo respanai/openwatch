@@ -64,7 +64,7 @@ func ClassifyHTTPError(status int, bodyCode string) (ErrorType, bool) {
 		return ErrorTypeServerError, true
 	}
 	if status >= 500 && status <= 599 {
-		return ErrorTypeServerError, true
+		return ErrorTypeServerError, false
 	}
 	switch bodyCode {
 	case "invalid_request", "validation_error", "bad_request":

@@ -167,6 +167,7 @@ export class Vp9ReplayBuffer {
     }
     const seq = this.nextSeq;
     this.nextSeq += 1;
+    if (!info.isKeyframe && this.frames.length === 0) return seq;
     this.frames.push({ seq, tMs, vp9: new Uint8Array(vp9), isKeyframe: info.isKeyframe });
     this.totalBytes += vp9.length;
     this.enforceBounds();

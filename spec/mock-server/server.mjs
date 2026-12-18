@@ -228,6 +228,17 @@ function buildAnswers(questions, seq, scenario) {
       };
     }
     if (kind && typeof kind === "object" && kind.boxes) {
+      if (scenario === "two_boxes") {
+        return {
+          question: q.id,
+          value: { boxes: [
+            { x0: 0, y0: 0, x1: 0.5, y1: 0.5, score: 0.9 },
+            { x0: 0.5, y0: 0.5, x1: 1, y1: 1, score: 0.8 },
+          ] },
+          confidence: 0.9,
+          heatmap: null,
+        };
+      }
       return {
         question: q.id,
         value: { boxes: [{ x0: 0.1, y0: 0.1, x1: 0.6, y1: 0.6, score: 0.9 }] },

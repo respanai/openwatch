@@ -100,6 +100,26 @@ type FilterOptions struct {
 	MinConf    *float64      `json:"min_conf,omitempty"`
 }
 
+func (o FilterOptions) validate(kind KindType) error {
+	for _, v := range []*float64{o.Throttle, o.Timeout, o.Window, o.Deadband, o.MinConf} {
+		if v != nil && (math.IsNaN(*v) || math.IsInf(*v, 0) || *v < 0) {
+			return fmt.Errorf("%w: filter values must be finite and >= 0", ErrInvalidConfig)
+		}
+	}
+	if o.MinConf != nil && *o.MinConf > 1 {
+		return fmt.Errorf("%w: min_conf must be <= 1", ErrInvalidConfig)
+	}
+	if d := o.Debounce; d != nil && (math.IsNaN(d.On) || math.IsNaN(d.Off) || math.IsInf(d.On, 0) || math.IsInf(d.Off, 0)) {
+		return fmt.Errorf("%w: debounce must be finite", ErrInvalidConfig)
+	}
+	if (kind != KindTypeCount && (o.Window != nil || o.Deadband != nil || o.Integer != nil)) ||
+		(kind != KindTypeMoment && o.Throttle != nil) ||
+		(kind != KindTypeYesNo && kind != KindTypeChoice && (o.Timeout != nil || o.Debounce != nil || o.Hysteresis != nil)) {
+		return fmt.Errorf("%w: incompatible filter for %s", ErrInvalidConfig, kind)
+	}
+	return nil
+}
+
 // WhereLoc holds optional spatial coordinates attached to an observation or event.
 type WhereLoc struct {
 	Point *[2]float64 `json:"point"`
@@ -609,6 +629,9 @@ type FilterEngine struct {
 func NewFilterEngine(questions []Question, filters map[string]FilterOptions) (*FilterEngine, error) {
 	known := make(map[string]struct{}, len(questions))
 	for _, q := range questions {
+		if _, exists := known[q.ID]; exists {
+			return nil, fmt.Errorf("%w: duplicate question id %q", ErrInvalidConfig, q.ID)
+		}
 		known[q.ID] = struct{}{}
 	}
 	for key := range filters {
@@ -621,6 +644,9 @@ func NewFilterEngine(questions []Question, filters map[string]FilterOptions) (*F
 	machines := make(map[string]registeredFilter, len(questions))
 	for _, q := range questions {
 		opts := filters[q.ID]
+		if err := opts.validate(q.Kind.Type); err != nil {
+			return nil, err
+		}
 		slot := registeredFilter{kind: q.Kind.Type}
 		switch q.Kind.Type {
 		case KindTypeYesNo:

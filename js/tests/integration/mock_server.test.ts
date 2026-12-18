@@ -10,7 +10,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { StateEnded, StateStarted } from "../../src/index.js";
+import { StateEnded, StateStarted, LocationSignal, FilterEngine } from "../../src/index.js";
 import { OpenWatch } from "../../src/api.js";
 import { OpenWatchError } from "../../src/error.js";
 import { LIMITS } from "../../src/protocol.js";
@@ -337,6 +337,31 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     expect(await stream.receiveEvent(1000)).toBeNull();
 
     await stream.close();
+  });
+
+  it("keeps all boxes in values and exposes the first center", async () => {
+    const client = new OpenWatch({ apiKey: "test-key", baseUrl });
+    const stream = await client.connect({
+      questions: [{ id: "objects", text: "where?", type: { boxes: { heatmap: false } } }],
+      metadata: { scenario: "two_boxes" },
+    });
+    try {
+      stream.sendVp9(kf);
+      expect(await stream.receive(3000)).toBeTruthy();
+      expect(stream.values.objects).toMatchObject([{ x0: 0 }, { x0: 0.5 }]);
+      const signal = stream.signal("objects");
+      expect(signal instanceof LocationSignal && signal.point).toEqual([0.25, 0.25]);
+    } finally {
+      await stream.close();
+    }
+  });
+
+  it("rejects invalid state filter bounds", () => {
+    for (const opt of [{ timeout: -1 }, { debounce: NaN }, { minConf: 1.1 }]) {
+      expect(
+        () => new FilterEngine([{ id: "door", text: "Open?", type: "yes_no" }], { door: opt }),
+      ).toThrow();
+    }
   });
 
   it("scenario: bad_answer — rejects wrongly typed answer values with fatal_protocol", async () => {

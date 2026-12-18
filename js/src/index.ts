@@ -11,7 +11,7 @@ export {
   EventFired,
   StateStarted,
   StateEnded,
-  type SignalEvent,
+  SignalEvent,
   type Verification,
 } from "./events.js";
 export { OpenWatchError } from "./error.js";

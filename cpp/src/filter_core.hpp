@@ -49,6 +49,7 @@ class StateMachine {
 public:
     StateMachine(std::string name, bool is_yes_no, const FilterOptions& opts);
 
+    bool is_yes_no() const noexcept { return is_yes_no_; }
     bool active() const noexcept;
     std::optional<double> since() const noexcept;
     nlohmann::json current_value() const;

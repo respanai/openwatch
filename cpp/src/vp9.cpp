@@ -157,8 +157,8 @@ Vp9FrameInfo parse_vp9_header(const uint8_t* data, size_t len) {
     if (!w || !h) {
         throw_invalid_vp9("truncated keyframe frame_size");
     }
-    std::optional<uint16_t> width = static_cast<uint16_t>(*w + 1);
-    std::optional<uint16_t> height = static_cast<uint16_t>(*h + 1);
+    std::optional<uint32_t> width = static_cast<uint32_t>(*w + 1);
+    std::optional<uint32_t> height = static_cast<uint32_t>(*h + 1);
 
     return Vp9FrameInfo{profile, true, show_frame, width, height};
 }

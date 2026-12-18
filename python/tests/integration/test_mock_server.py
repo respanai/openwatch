@@ -636,3 +636,18 @@ async def test_stream_ids_are_single_path_segments() -> None:
         with pytest.raises(OpenWatchError):
             await client.delete_stream("..")
     assert seen == [b"/prefix/v1/streams/a%2F..%2Fb%3F%23"] * 3
+
+
+async def test_two_boxes(mock_server_url: str) -> None:
+    async with (
+        OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
+        await client.connect(
+            questions=[{"id": "objects", "text": "where?", "type": {"boxes": {"heatmap": False}}}],
+            metadata={"scenario": "two_boxes"},
+        ) as stream,
+    ):
+        await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
+        assert await stream.receive(wait_s=3) is not None
+        boxes = stream.values["objects"]
+        assert len(boxes) == 2
+        assert boxes[1]["x0"] == 0.5

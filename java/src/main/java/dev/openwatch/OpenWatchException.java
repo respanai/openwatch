@@ -153,6 +153,11 @@ public class OpenWatchException extends RuntimeException {
         return new OpenWatchException(mapped, null, closeCode, action.isRetryable(), detail, null);
     }
 
+    static OpenWatchException fromServer(String code, String detail) {
+        ErrorCode kind = code == null || code.equals("protocol_error") ? ErrorCode.PROTOCOL : mapApiCode(code, 0);
+        return new OpenWatchException(kind, null, null, false, detail, null);
+    }
+
     private static ErrorCode mapApiCode(String apiCode, int status) {
         if (apiCode != null && !apiCode.isEmpty()) {
             switch (apiCode) {

@@ -320,6 +320,7 @@ pub enum ClientMsg {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
     Error {
+        code: String,
         message: String,
     },
     Ack {
@@ -395,6 +396,11 @@ impl<'de> Deserialize<'de> for ServerMsg {
 
         match msg_type {
             "error" => Ok(Self::Error {
+                code: obj
+                    .get("code")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("protocol_error")
+                    .to_owned(),
                 message: obj
                     .get("message")
                     .and_then(|v| v.as_str())

@@ -712,8 +712,8 @@ public final class OpenWatchStream implements AutoCloseable {
                 if (detail == null) {
                     detail = Json.asString(msg.get("error"));
                 }
-                throw new OpenWatchException(
-                        OpenWatchException.ErrorCode.PROTOCOL,
+                throw OpenWatchException.fromServer(
+                        Json.asString(msg.get("code")),
                         detail != null ? detail : "server error message"
                 );
             }

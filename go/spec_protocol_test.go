@@ -69,8 +69,8 @@ func runSpecVP9(t *testing.T, raw []byte) {
 			Profile     uint8   `json:"profile"`
 			IsKeyframe  bool    `json:"is_keyframe"`
 			ShowFrame   bool    `json:"show_frame"`
-			Width       *uint16 `json:"width"`
-			Height      *uint16 `json:"height"`
+			Width       *uint32 `json:"width"`
+			Height      *uint32 `json:"height"`
 		} `json:"parse_cases"`
 		FramingCases []struct {
 			TMS         uint64 `json:"t_ms"`

@@ -40,6 +40,18 @@ public final class FilterEngine {
 
         public FilterOptions() {}
 
+        private void validate() {
+            for (Double value : new Double[] {debounceOn, debounceOff, throttle, timeout, window, deadband, minConf}) {
+                if (value != null && (!Double.isFinite(value) || value < 0)) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                            "filter values must be finite and >= 0");
+                }
+            }
+            if (minConf != null && minConf > 1) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "min_conf must be <= 1");
+            }
+        }
+
         public static FilterOptions defaults() {
             return new FilterOptions();
         }
@@ -603,7 +615,11 @@ public final class FilterEngine {
 
         public List<StreamEvent> finish(String reason) {
             double endT = lastT != null ? lastT : startT;
-            return endState(endT, reason, lastSource);
+            var events = endState(endT, reason, lastSource);
+            current = null;
+            candidate = null;
+            lastT = null;
+            return events;
         }
     }
 
@@ -899,7 +915,9 @@ public final class FilterEngine {
         Set<String> known = new HashSet<>();
         for (Protocol.Question q : questions) {
             q.validate();
-            known.add(q.id());
+            if (!known.add(q.id())) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "duplicate question id " + q.id());
+            }
         }
         for (String key : filterMap.keySet()) {
             if (!known.contains(key)) {
@@ -909,6 +927,7 @@ public final class FilterEngine {
         }
         for (Protocol.Question q : questions) {
             FilterOptions opts = filterMap.getOrDefault(q.id(), FilterOptions.defaults());
+            opts.validate();
             SignalMachine machine = switch (q.kind()) {
                 case YES_NO -> new StateMachine(q.id(), true, opts);
                 case CHOICE -> new StateMachine(q.id(), false, opts);

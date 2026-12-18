@@ -372,6 +372,28 @@ class MockServerIntegrationTest {
     }
 
     @Test
+    void keepsBothBoxesInStreamValues() {
+        var config = Protocol.StreamConfig.of(Protocol.Question.boxes("objects", "where?"))
+                .withMetadata(Map.of("scenario", "two_boxes"));
+        try (var client = new OpenWatchClient("test-key", baseUrl);
+             var stream = client.connect(config)) {
+            stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
+            assertTrue(stream.receiveResult(5000).isPresent());
+            assertEquals(2, ((List<?>) stream.values().get("objects")).size());
+        }
+    }
+
+    @Test
+    void rejectsDuplicateQuestionsAndInvalidFilters() {
+        var door = Protocol.Question.yesNo("door", "open?");
+        assertThrows(OpenWatchException.class, () -> new FilterEngine(List.of(door, door), Map.of()));
+        for (double timeout : new double[]{-1, Double.NaN, Double.POSITIVE_INFINITY}) {
+            var opts = new FilterEngine.FilterOptions().timeout(timeout);
+            assertThrows(OpenWatchException.class, () -> new FilterEngine(List.of(door), Map.of("door", opts)));
+        }
+    }
+
+    @Test
     void scenarioMalformedMessageFailsStreamWithProtocolErrorP2() throws Exception {
         for (String scenario : List.of("malformed_message", "server_error")) {
             Protocol.StreamConfig config = Protocol.StreamConfig.of(

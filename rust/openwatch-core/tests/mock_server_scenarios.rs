@@ -658,3 +658,46 @@ async fn frame_errors_are_plain_strings() {
     assert_eq!(result.error.as_deref(), Some("decode failed"));
     stream.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn full_box_list_reaches_stream_values() {
+    let srv = SharedMockServer::start();
+    let qs = vec![Question {
+        id: "objects".into(),
+        text: "where?".into(),
+        kind: Kind::Boxes { heatmap: false },
+    }];
+    let stream = OpenWatchClient::new("test-key", Some(srv.url()))
+        .unwrap()
+        .connect(scenario_config("two_boxes", qs, vec![]), BTreeMap::new())
+        .await
+        .unwrap();
+    stream
+        .send_vp9(synthetic_vp9_keyframe(640, 480, &[1]))
+        .unwrap();
+    stream
+        .receive_result(Some(Duration::from_secs(3)))
+        .await
+        .unwrap()
+        .unwrap();
+    let values = stream.values();
+    let boxes = values["objects"].as_array().unwrap();
+    assert_eq!(boxes.len(), 2);
+    assert_eq!(boxes[1]["x0"], 0.5);
+    stream.close().await.unwrap();
+}
+
+#[test]
+fn rejects_invalid_filter_bounds() {
+    for timeout in [-1.0, f64::NAN, f64::INFINITY] {
+        let opts = openwatch::FilterOptions {
+            timeout: Some(timeout),
+            ..Default::default()
+        };
+        assert!(openwatch::FilterEngine::new(
+            &door_question(),
+            &BTreeMap::from([("door".into(), opts)])
+        )
+        .is_err());
+    }
+}

@@ -17,8 +17,8 @@ type Vp9FrameInfo struct {
 	Profile    uint8   `json:"profile"`
 	IsKeyframe bool    `json:"is_keyframe"`
 	ShowFrame  bool    `json:"show_frame"`
-	Width      *uint16 `json:"width"`
-	Height     *uint16 `json:"height"`
+	Width      *uint32 `json:"width"`
+	Height     *uint32 `json:"height"`
 }
 
 type bitReader struct {
@@ -181,8 +181,8 @@ func ParseVP9Header(data []byte) (Vp9FrameInfo, error) {
 	if !ok {
 		return Vp9FrameInfo{}, fmt.Errorf("%w: truncated frame height", ErrInvalidVP9)
 	}
-	wv := uint16(w + 1)
-	hv := uint16(h + 1)
+	wv := uint32(w + 1)
+	hv := uint32(h + 1)
 	widthPtr := &wv
 	heightPtr := &hv
 	r.byteAlign()

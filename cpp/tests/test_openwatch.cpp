@@ -933,6 +933,28 @@ void test_shared_mock_server_scenarios() {
         OW_CHECK(std::string(e.what()).find("token=") == std::string::npos);
     }
 
+    {
+        auto cfg = make_scenario_config("two_boxes");
+        cfg["questions"] = nlohmann::json::parse(R"([{"id":"objects","type":{"boxes":{"heatmap":false}},"text":"where?"}])");
+        auto stream = client.connect(cfg.dump());
+        stream.send_vp9(kf);
+        OW_CHECK(stream.receive_result(3000).has_value());
+        const auto values = stream.values();
+        OW_CHECK(std::get<std::vector<openwatch::Location>>(values.at("objects")).size() == 2);
+        stream.close();
+    }
+    {
+        const auto questions = R"([{"id":"door","text":"open?","type":"yes_no"}])";
+        try {
+            openwatch::FilterEngine engine(questions, R"({"door":{"timeout":-1}})");
+            OW_CHECK(false);
+        } catch (const openwatch::OpenWatchError& e) {
+            OW_CHECK(e.code() == openwatch::ErrorCode::InvalidConfig);
+        }
+        openwatch::FilterEngine engine(questions, R"({"door":{"debounce":0}})");
+        OW_CHECK(engine.process_frame(R"({"seq":0,"t":0,"answers":[{"question":"door","value":{"choice":"no"},"confidence":1}]})").empty());
+    }
+
     // 1. normal (+ max_fps never drops VP9, concurrent senders, flush on close)
     {
         auto stream = client.connect(make_scenario_config("normal").dump());

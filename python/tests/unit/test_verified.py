@@ -132,3 +132,37 @@ async def test_required_rejection_preserves_off_debounce() -> None:
         )
     assert calls == [0.0, 11.5]
     assert not filters.timeline.events()
+
+
+@pytest.mark.parametrize(
+    "options", [{"timeout": -1}, {"debounce": float("nan")}, {"min_conf": 1.1}]
+)
+def test_invalid_state_filter(options: dict[str, float]) -> None:
+    with pytest.raises(OpenWatchError):
+        FilterEngine([{"id": "door", "text": "Open?", "type": "yes_no"}], {"door": options})
+
+
+async def test_rejected_choice_preserves_admitted_state() -> None:
+    f = FilterEngine(
+        [{"id": "light", "text": "color?", "type": {"choice": ["green", "red"]}}],
+        {"light": {"debounce": 0}},
+    )
+
+    async def check(event: SignalEvent, context: VerifierContext) -> Verification:
+        return Verification(
+            passed=isinstance(event, StateStarted) and event.value == "green", source="local"
+        )
+
+    f.signal("light").verify(check, require=True)
+    for t, color in enumerate(["green", "red", "red"]):
+        events = await f.process_verified(
+            {
+                "t": t,
+                "answers": [{"question": "light", "value": {"choice": color}, "confidence": 1}],
+            },
+            Context(),
+        )
+        assert len(events) == (1 if t == 0 else 0)
+        assert f.values["light"] == "green"
+    assert len(f.finish()) == 1
+    assert f.values["light"] is None

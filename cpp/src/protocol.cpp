@@ -239,8 +239,7 @@ static void validate_fields(const nlohmann::json& config) {
     if (config.contains("res") && !config["res"].is_number_integer()) {
         throw OpenWatchError(ErrorCode::InvalidConfig, "res must be an integer > 0");
     }
-    int res = config.contains("res") ? config["res"].get<int>() : 640;
-    if (res <= 0 || res > 65535) {
+    if (config.contains("res") && (config["res"] <= 0 || config["res"] > 65535)) {
         throw OpenWatchError(ErrorCode::InvalidConfig, "res must be > 0");
     }
     if (!config.contains("questions") || !config["questions"].is_array() || config["questions"].empty()) {

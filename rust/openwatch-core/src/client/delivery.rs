@@ -106,7 +106,9 @@ impl Session {
                 }
                 self.results.push_preserving(Ok(frame), Result::is_err);
             }
-            ServerMsg::Error { message } => return Err(OpenWatchError::Protocol(message)),
+            ServerMsg::Error { code, message } => {
+                return Err(OpenWatchError::from_server(&code, message))
+            }
             ServerMsg::Ended { .. } => return Ok(Action::End),
             ServerMsg::Unknown { .. } => {}
         }

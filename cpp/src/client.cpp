@@ -600,8 +600,9 @@ struct LiveStream::Impl {
             } else if (type == "result") {
                 deliver(detail::parse_result(std::move(msg)));
             } else if (type == "error") {
-                const auto code = msg.value("code", std::string("protocol_error"));
-                throw OpenWatchError(error_code_from_api(code), msg.value("message", code),
+                const auto code = msg["code"].is_string() ? msg["code"].get<std::string>() : "protocol_error";
+                const auto message = msg["message"].is_string() ? msg["message"].get<std::string>() : code;
+                throw OpenWatchError(error_code_from_api(code), message,
                                      std::nullopt, std::nullopt, code, false);
             } else if (type == "ended") {
                 return false;

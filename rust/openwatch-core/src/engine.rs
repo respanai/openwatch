@@ -158,7 +158,11 @@ impl StateMachine {
             .debounce
             .map(DebounceSpec::as_pair)
             .unwrap_or((0.6, 1.0));
-        if debounce_on < 0.0 || debounce_off < 0.0 {
+        if !debounce_on.is_finite()
+            || !debounce_off.is_finite()
+            || debounce_on < 0.0
+            || debounce_off < 0.0
+        {
             return Err(OpenWatchError::InvalidConfig(
                 "debounce times must be >= 0".to_string(),
             ));
@@ -351,7 +355,11 @@ impl StateMachine {
     pub fn finish(&mut self, reason: &str) -> Vec<StreamEvent> {
         let end_t = self.last_t.unwrap_or(self.start_t);
         let source = self.last_source.clone();
-        self.end_state(end_t, reason, &source)
+        let events = self.end_state(end_t, reason, &source);
+        self.current = None;
+        self.candidate = None;
+        self.last_t = None;
+        events
     }
 }
 
@@ -598,7 +606,12 @@ impl FilterEngine {
     pub fn new(questions: &[Question], filters: &BTreeMap<String, FilterOptions>) -> Result<Self> {
         let mut known = std::collections::HashSet::new();
         for q in questions {
-            known.insert(q.id.as_str());
+            if !known.insert(q.id.as_str()) {
+                return Err(OpenWatchError::InvalidConfig(format!(
+                    "duplicate question id '{}'",
+                    q.id
+                )));
+            }
         }
         for key in filters.keys() {
             if !known.contains(key.as_str()) {
@@ -612,6 +625,22 @@ impl FilterEngine {
         let mut machines = BTreeMap::new();
         for q in questions {
             let opts = filters.get(&q.id).cloned().unwrap_or_default();
+            if [
+                opts.throttle,
+                opts.timeout,
+                opts.window,
+                opts.deadband,
+                opts.min_conf,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|v| !v.is_finite() || v < 0.0)
+                || opts.min_conf.is_some_and(|c| c > 1.0)
+            {
+                return Err(OpenWatchError::InvalidConfig(
+                    "invalid filter bounds".into(),
+                ));
+            }
             let m = match q.kind {
                 Kind::YesNo => Machine::State(StateMachine::new(q.id.clone(), true, &opts)?),
                 Kind::Choice(_) => Machine::State(StateMachine::new(q.id.clone(), false, &opts)?),
