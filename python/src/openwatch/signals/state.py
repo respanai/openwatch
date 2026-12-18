@@ -17,7 +17,7 @@ _EPSILON = 1e-6
 def _pair(
     value: float | Sequence[float], name: str, *, allow_scalar: bool = True
 ) -> tuple[float, float]:
-    """Accept ``x`` (when allowed) or ``(a, b)``; recordings store pairs as JSON lists."""
+    """Accept ``x`` (when allowed) or ``(a, b)`` or a JSON list of two values."""
     if isinstance(value, int | float):
         if not allow_scalar:
             raise ValueError(f"{name} needs two values, e.g. (0.7, 0.4)")

@@ -17,7 +17,7 @@ source: a change to an SDK updates its pages in the same pull request.
 ## Working with video
 
 - [Capture and encode frames](guides/sources-and-formats.md) or [stream a video file](guides/vp9-source.md).
-- [Verify detections and replay recordings](concepts/features.md).
+- [Verify detections and inspect timelines](concepts/features.md).
 - [Connect a browser through your application server](guides/browser-proxy.md).
 
 ## SDKs

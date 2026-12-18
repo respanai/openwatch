@@ -51,8 +51,7 @@ class Signal(ABC):
     """Turns one question's observations into lifecycle events.
 
     Signals are pure and synchronous: feed observations in time order through
-    :meth:`update`, call :meth:`finish` at the end. The same signal code runs
-    live in a session and offline in :func:`openwatch.recording.replay`.
+    :meth:`update`, call :meth:`finish` at the end.
     """
 
     def __init__(self, question: Mapping[str, Any]) -> None:
@@ -116,7 +115,7 @@ class Signal(ABC):
         """Consume one observation and return the events it caused."""
 
     def finish(self, reason: str = "session_ended") -> list[SignalEvent]:
-        """Close any open state (end of session or recording)."""
+        """Close any open state when the stream ends."""
         return []
 
     @abstractmethod
@@ -124,7 +123,7 @@ class Signal(ABC):
         """Forget all state (e.g. after the model's memory restarted)."""
 
     def options(self) -> dict[str, Any]:
-        """Configuration, for recordings and reprs."""
+        """Configuration used by the signal representation."""
         return {}
 
     def __repr__(self) -> str:

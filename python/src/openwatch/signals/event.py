@@ -23,8 +23,7 @@ class EventSignal(Signal):
             default, notifies every occurrence). It is applied when an event is
             delivered, after any verification, so a fire that verification
             rejects does not hold back the next real one.
-        min_conf: ignore fires below this confidence (uncalibrated; tune it per
-            weight from recordings).
+        min_conf: ignore fires below this confidence. Tune it for each model build.
     """
 
     def __init__(

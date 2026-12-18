@@ -5,7 +5,6 @@ export type { Where } from "./client/types.js";
 export { imageBytes, sniffImageType, type FrameData, type ImageType } from "./client/image.js";
 export { observation, type Observation } from "./observations.js";
 export * from "./signals/index.js";
-export * from "./sources/index.js";
 export { Timeline, type Segment } from "./timeline.js";
 export {
   CountChanged,

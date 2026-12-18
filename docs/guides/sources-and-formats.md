@@ -11,16 +11,15 @@ Choose one input format per stream. Use a separate stream to change between imag
 
 ## Send encoded images
 
-The gateway must support image transcoding. In Python, `OpenCVSource` can read from a webcam or a file. It yields encoded frames.
+The gateway must support image transcoding. Use your own capture loop to supply JPEG, PNG or WebP bytes. For example, to send one image from disk in Python, use the following code inside an open stream.
 
 ```python
-from openwatch import OpenCVSource
+from pathlib import Path
 
-async for frame in OpenCVSource(0).frames(fps=5):
-    await stream.send_image(frame.data)
+seq = await stream.send_image(Path("door.jpg").read_bytes())
 ```
 
-Match answers to inputs with [client_seq](../reference/spec.md#matching-results-to-input-images). The [OpenCV example](../../python/examples/cv2_pipeline.py) applies a crop before encoding.
+Match answers to inputs with [client_seq](../reference/spec.md#matching-results-to-input-images).
 
 ## Send VP9 directly
 

@@ -1,4 +1,4 @@
-# Verification, timelines and replay
+# Verification and timelines
 
 ## Verify an event
 
@@ -32,26 +32,3 @@ On the development branch, pass a [question](watches.md) to `verify`. The provid
 ## Inspect the timeline
 
 Use `stream.timeline.to_text()` in Python or `stream.timeline.toText()` in TypeScript to summarize changes. Use `stream.timeline.events()` to inspect admitted events.
-
-## Replay a recording in Python
-
-On the development branch, record the dictionaries yielded by `stream.results()`. The version 2 JSONL file keeps the original sequence numbers, answers and model errors. Offline replay applies the recorded filters and any overrides. It never calls the model or a verifier.
-
-```python
-from openwatch import Recorder, replay
-
-with Recorder("run.jsonl", questions=questions, filters=filters) as recorder:
-    async for result in stream.results():
-        recorder.write(result)
-
-timeline = replay("run.jsonl").timeline
-```
-
-The [robot example](../../python/examples/robot_success.py) can record answers as JSONL. Run the following from the Python directory to compare debounce settings without sending the video again.
-
-```sh
-python examples/robot_success.py clip.mp4 --record runs/robot.jsonl
-python examples/replay_tuning.py runs/robot.jsonl --watch inside --debounce 0.2 0.6 1.5
-```
-
-This local analysis is separate from [VP9 replay during reconnect](../reference/spec.md).

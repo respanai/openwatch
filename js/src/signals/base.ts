@@ -125,7 +125,7 @@ export abstract class Signal {
   /** Consume one observation and return the events it caused. */
   abstract update(observation: Observation): SignalEvent[];
 
-  /** Close any open state (end of session or recording). */
+  /** Close any open state when the stream ends. */
   finish(_reason = "session_ended"): SignalEvent[] {
     return [];
   }

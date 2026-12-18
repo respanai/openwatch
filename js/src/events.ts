@@ -1,6 +1,5 @@
 import { formatG, repr } from "./internal/py.js";
 import type { Where } from "./client/types.js";
-import { now } from "./internal/async.js";
 
 /** A second opinion on a signal event, from an application verifier. */
 export interface Verification {
@@ -33,7 +32,7 @@ export class SignalEvent {
 
   constructor(init: SignalEventInit) {
     this.t = init.t;
-    this.at = init.at ?? now();
+    this.at = init.at ?? Date.now() / 1000;
     this.name = init.name;
     this.source = init.source;
     this.verification = init.verification ?? null;
