@@ -23,7 +23,7 @@ stream.signal("arrival").verify(
 );
 ```
 
-With required verification, a rejection suppresses the onset and its matching state ending. Otherwise events carry the verdict in `verification`. Verifier errors fail the stream. Use a timeout on external checks. Raw answers and current values remain available independently of event admission.
+With required verification, a rejection suppresses the onset and its matching state ending. Otherwise events carry the verdict in `verification`. Verifier errors fail the stream. Use a timeout on external checks. Raw answers remain available. Required verification keeps pending or rejected states out of the current values and only updates the latest moment after acceptance.
 
 For question-based checks, supply an application context with `ask` through `verifier_context` or `verifierContext` when connecting. Protocol v2 has no built-in follow-up endpoint.
 

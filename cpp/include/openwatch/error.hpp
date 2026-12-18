@@ -71,6 +71,7 @@ inline ErrorCode error_code_from_api(const std::string& code, std::optional<int>
     if (code == "unknown_model") return ErrorCode::UnknownModel;
     if (code == "out_of_credits") return ErrorCode::OutOfCredits;
     if (code == "already_attached" || code == "conflict") return ErrorCode::AlreadyAttached;
+    if (code == "protocol_error") return ErrorCode::Protocol;
     if (code == "bad_frame" || code == "seq_gap") return ErrorCode::BadFrame;
     if (code == "bad_request" || code == "invalid_request" || code == "validation_error") {
         return ErrorCode::BadRequest;

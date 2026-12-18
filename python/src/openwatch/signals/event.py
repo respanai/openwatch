@@ -56,8 +56,9 @@ class EventSignal(Signal):
         if self.min_conf is not None and conf < self.min_conf:
             return []
         onset = float(observation.meta.get("onset", observation.t))
-        self.last_fired = onset
-        self.count += 1
+        if not self.require_verification:
+            self.last_fired = onset
+            self.count += 1
         return [
             EventFired(
                 t=onset,
@@ -80,12 +81,16 @@ class EventSignal(Signal):
         """Commit the throttle only for a delivered fire."""
         if not self.can_deliver(t):
             return False
+        if self.require_verification:
+            self.last_fired = t
+            self.count += 1
         self._last_delivered = t
         return True
 
     def reset(self) -> None:
         self.last = None
         self.last_fired = None
+        self.count = 0
         self._last_delivered = None
 
     def options(self) -> dict[str, Any]:

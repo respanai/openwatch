@@ -72,11 +72,11 @@ func TestN1ReplayBufferMidGOPCaughtUpAckRetainsDeltas(t *testing.T) {
 		}
 
 		if buf.Len() != 2 {
-			t.Fatalf("N1 violation: expected 2 buffered deltas after caught-up ack, got %d", buf.Len())
+			t.Fatalf("expected 2 buffered deltas after caught-up ack, got %d", buf.Len())
 		}
 		frames := buf.FramesFrom(3)
 		if len(frames) != 2 || frames[0].Seq != 3 || frames[1].Seq != 4 {
-			t.Fatalf("N1 violation: FramesFrom(3) = %+v, want seqs [3, 4]", frames)
+			t.Fatalf("FramesFrom(3) = %+v, want seqs [3, 4]", frames)
 		}
 	})
 
@@ -146,7 +146,7 @@ func TestN1ReplayBufferMidGOPCaughtUpAckRetainsDeltas(t *testing.T) {
 	})
 }
 
-// TestN1IntegrationDeltasReplayedAfterCaughtUpAck reproduces N1 end-to-end:
+// TestN1IntegrationDeltasReplayedAfterCaughtUpAck checks this end-to-end:
 // server receives frames 0..2, sends ack=3 (emptying client's replay buffer mid-GOP),
 // drops connection when client sends delta 3, and on reattach with ack=3 verifies
 // deltas 3 and 4 are replayed and answered.
@@ -299,7 +299,7 @@ func TestN1IntegrationDeltasReplayedAfterCaughtUpAck(t *testing.T) {
 	for _, want := range []uint64{3, 4} {
 		r, err := stream.ReceiveResult(ctx)
 		if err != nil || r.Seq != want {
-			t.Fatalf("N1 violation: ReceiveResult(%d) = (%+v, %v)", want, r, err)
+			t.Fatalf("ReceiveResult(%d) = (%+v, %v)", want, r, err)
 		}
 	}
 
@@ -307,7 +307,7 @@ func TestN1IntegrationDeltasReplayedAfterCaughtUpAck(t *testing.T) {
 	gotReplayed := append([]uint64(nil), reattachSeq...)
 	mu.Unlock()
 	if len(gotReplayed) != 2 || gotReplayed[0] != 3 || gotReplayed[1] != 4 {
-		t.Fatalf("N1 violation: expected server to receive replayed seqs [3, 4], got %v", gotReplayed)
+		t.Fatalf("expected server to receive replayed seqs [3, 4], got %v", gotReplayed)
 	}
 }
 
@@ -405,7 +405,7 @@ func TestN3CreateStreamIdempotencyAndSafeRetries(t *testing.T) {
 				t.Fatalf("expected APIError(%d), got %v", status, err)
 			}
 			if got := attempts.Load(); got != 1 {
-				t.Fatalf("N3 violation: POST /v1/streams retried HTTP %d (%d attempts, want 1)", status, got)
+				t.Fatalf("POST /v1/streams retried HTTP %d (%d attempts, want 1)", status, got)
 			}
 		})
 	}
@@ -426,7 +426,7 @@ func TestN3CreateStreamIdempotencyAndSafeRetries(t *testing.T) {
 			t.Fatalf("expected ErrTransport, got %v", err)
 		}
 		if got := attempts.Load(); got != 1 {
-			t.Fatalf("N3 violation: POST /v1/streams retried transport timeout (%d attempts, want 1)", got)
+			t.Fatalf("POST /v1/streams retried transport timeout (%d attempts, want 1)", got)
 		}
 	})
 }
@@ -501,10 +501,10 @@ func TestN12CloseDeleteIsSingleFastBestEffort(t *testing.T) {
 	elapsed := time.Since(start)
 
 	if deleteCalls.Load() != 1 {
-		t.Fatalf("N12 violation: expected 1 DELETE call on Close(), got %d", deleteCalls.Load())
+		t.Fatalf("expected 1 DELETE call on Close(), got %d", deleteCalls.Load())
 	}
 	if elapsed > 2*time.Second {
-		t.Fatalf("N12 violation: Close() took %v on 503 DELETE (should not retry)", elapsed)
+		t.Fatalf("Close() took %v on 503 DELETE (should not retry)", elapsed)
 	}
 	var apiErr *openwatch.APIError
 	if !errors.As(closeErr, &apiErr) || apiErr.Status != http.StatusServiceUnavailable {
@@ -513,10 +513,10 @@ func TestN12CloseDeleteIsSingleFastBestEffort(t *testing.T) {
 }
 
 // TestN4IdleStreamSecondDropGetsFreshBudgetAndP3StillFails verifies BOTH:
-// (a) ack_then_drop_loop still fails at hold_seconds (P3).
+// (a) ack_then_drop_loop still fails at hold_seconds.
 // (b) an idle stream that stays open > hold_seconds after reattach still retries
 //
-//	cleanly on a second drop (N4).
+//	cleanly on a second drop.
 func TestN4IdleStreamSecondDropGetsFreshBudgetAndP3StillFails(t *testing.T) {
 	t.Run("p3_ack_then_drop_loop_still_fails_at_hold_seconds", func(t *testing.T) {
 		upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
@@ -570,10 +570,10 @@ func TestN4IdleStreamSecondDropGetsFreshBudgetAndP3StillFails(t *testing.T) {
 		_, err = stream.ReceiveResult(ctx)
 		elapsed := time.Since(start)
 		if !errors.Is(err, openwatch.ErrTransport) {
-			t.Fatalf("P3: expected ErrTransport, got %v", err)
+			t.Fatalf("expected ErrTransport, got %v", err)
 		}
 		if elapsed > 3*time.Second {
-			t.Fatalf("P3 violation: took %v with hold_seconds=1", elapsed)
+			t.Fatalf("took %v with hold_seconds=1", elapsed)
 		}
 		if stream.State() != openwatch.StreamStateFailed {
 			t.Fatalf("expected failed state, got %q", stream.State())
@@ -688,7 +688,7 @@ func TestN4IdleStreamSecondDropGetsFreshBudgetAndP3StillFails(t *testing.T) {
 		select {
 		case <-thirdAttached:
 		case <-time.After(4 * time.Second):
-			t.Fatalf("N4 violation: idle stream did not reconnect on second drop (state=%q err=%v attaches=%d)",
+			t.Fatalf("idle stream did not reconnect on second drop (state=%q err=%v attaches=%d)",
 				stream.State(), stream.Err(), attachCount.Load())
 		}
 
@@ -706,7 +706,7 @@ func TestN4IdleStreamSecondDropGetsFreshBudgetAndP3StillFails(t *testing.T) {
 
 // TestN7ForwardCompatibleUnknownServerMsg verifies unknown string server message
 // types (e.g. {"type":"stats","gpu_ms":4.2}) are ignored cleanly without killing
-// the stream, while malformed messages still return ErrProtocol (P2).
+// the stream, while malformed messages still return ErrProtocol.
 func TestN7ForwardCompatibleUnknownServerMsg(t *testing.T) {
 	t.Run("parse_unknown_vs_malformed", func(t *testing.T) {
 		for _, raw := range []string{
@@ -740,7 +740,7 @@ func TestN7ForwardCompatibleUnknownServerMsg(t *testing.T) {
 		for _, raw := range invalidPayloads {
 			msg, err := openwatch.ParseServerMsg([]byte(raw))
 			if !errors.Is(err, openwatch.ErrProtocol) {
-				t.Fatalf("P2 violation: ParseServerMsg(%s) = (%+v, %v), want ErrProtocol", raw, msg, err)
+				t.Fatalf("ParseServerMsg(%s) = (%+v, %v), want ErrProtocol", raw, msg, err)
 			}
 		}
 	})
@@ -828,10 +828,10 @@ func TestN7ForwardCompatibleUnknownServerMsg(t *testing.T) {
 		}
 		res, err := stream.ReceiveResult(ctx)
 		if err != nil || res.Seq != 0 {
-			t.Fatalf("N7 violation: ReceiveResult(0) = (%+v, %v)", res, err)
+			t.Fatalf("ReceiveResult(0) = (%+v, %v)", res, err)
 		}
 		if stream.State() != openwatch.StreamStateOpen || stream.Err() != nil {
-			t.Fatalf("N7 violation: expected open/nil, got State=%q Err=%v", stream.State(), stream.Err())
+			t.Fatalf("expected open/nil, got State=%q Err=%v", stream.State(), stream.Err())
 		}
 		if err := stream.Close(ctx); err != nil {
 			t.Fatalf("Close: %v", err)
@@ -921,9 +921,9 @@ func TestN16CloseDuringReconnectStopsCleanly(t *testing.T) {
 		t.Fatalf("Close during reconnect: %v", err)
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("N16 violation: Close() during stalled reconnect took %v", elapsed)
+		t.Fatalf("Close() during stalled reconnect took %v", elapsed)
 	}
 	if stream.State() != openwatch.StreamStateClosed {
-		t.Fatalf("N16 violation: State() after Close = %q, want closed", stream.State())
+		t.Fatalf("State() after Close = %q, want closed", stream.State())
 	}
 }

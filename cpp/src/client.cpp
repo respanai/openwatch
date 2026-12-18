@@ -26,23 +26,6 @@ namespace openwatch {
 
 namespace {
 
-std::string url_encode_param(const std::string& value) {
-    static const char* hex = "0123456789ABCDEF";
-    std::string out;
-    out.reserve(value.size());
-    for (unsigned char c : value) {
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-            || c == '-' || c == '_' || c == '.' || c == '~') {
-            out.push_back(static_cast<char>(c));
-        } else {
-            out.push_back('%');
-            out.push_back(hex[(c >> 4) & 0x0F]);
-            out.push_back(hex[c & 0x0F]);
-        }
-    }
-    return out;
-}
-
 std::string build_ws_attach_url(const std::string& ws_url, const std::string& token, uint64_t ack) {
     if (ws_url.rfind("ws://", 0) != 0 && ws_url.rfind("wss://", 0) != 0) {
         throw OpenWatchError(
@@ -51,13 +34,11 @@ std::string build_ws_attach_url(const std::string& ws_url, const std::string& to
         );
     }
     char sep = (ws_url.find('?') == std::string::npos) ? '?' : '&';
-    return ws_url + sep + "token=" + url_encode_param(token) + "&ack=" + std::to_string(ack);
+    return ws_url + sep + "token=" + detail::url_encode_param(token) + "&ack=" + std::to_string(ack);
 }
 
 } // namespace
 
-using detail::is_finite_number;
-using detail::validate_result_answers;
 using detail::ensure_net_system;
 using detail::default_tls_options;
 
@@ -92,7 +73,7 @@ struct LiveStream::Impl {
     OpenWatchClient client;
     CreateStreamResponse created;
 
-    // Serializes close() and ~Impl() (CP2)
+    // Serializes close() and ~Impl()
     std::mutex close_mu;
     bool delete_sent = false;
 
@@ -133,13 +114,13 @@ struct LiveStream::Impl {
     bool worker_done = false;
     std::condition_variable done_cv;
 
-    // Protected by result_mu: incoming FrameResults or fatal errors + closed flag (P13)
+    // Protected by result_mu: incoming FrameResults or fatal errors + closed flag
     std::mutex result_mu;
     std::condition_variable result_cv;
     std::deque<ResultItem> result_queue;
     bool result_closed = false;
 
-    // Protected by event_mu: emitted semantic StreamEvents + closed flag (P13)
+    // Protected by event_mu: emitted semantic StreamEvents + closed flag
     std::mutex event_mu;
     std::condition_variable event_cv;
     std::deque<StreamEvent> event_queue;
@@ -215,7 +196,7 @@ struct LiveStream::Impl {
 
     void set_state(StreamState st) {
         std::lock_guard<std::mutex> slk(shared_mu);
-        if (stream_state == StreamState::Failed || stream_state == StreamState::Closed) {
+        if (stream_state == StreamState::Failed || stream_state == StreamState::Closed || stream_state == StreamState::Closing) {
             return;
         }
         stream_state = st;
@@ -258,37 +239,14 @@ struct LiveStream::Impl {
     void push_result(ResultItem item) {
         {
             std::lock_guard<std::mutex> lk(result_mu);
-            const bool is_err = std::holds_alternative<OpenWatchError>(item);
-            if (is_err) {
-                // Never drop a terminal error; evict oldest non-error result if at cap.
-                while (result_queue.size() >= MAX_RESULT_QUEUE) {
-                    auto it = std::find_if(
-                        result_queue.begin(),
-                        result_queue.end(),
-                        [](const ResultItem& r) { return !std::holds_alternative<OpenWatchError>(r); }
-                    );
-                    if (it != result_queue.end()) {
-                        result_queue.erase(it);
-                    } else {
-                        break;
-                    }
-                }
-                result_queue.push_back(std::move(item));
-            } else {
-                while (result_queue.size() >= MAX_RESULT_QUEUE) {
-                    auto it = std::find_if(
-                        result_queue.begin(),
-                        result_queue.end(),
-                        [](const ResultItem& r) { return !std::holds_alternative<OpenWatchError>(r); }
-                    );
-                    if (it != result_queue.end()) {
-                        result_queue.erase(it);
-                    } else {
-                        break;
-                    }
-                }
-                result_queue.push_back(std::move(item));
+            while (result_queue.size() >= MAX_RESULT_QUEUE) {
+                auto it = std::find_if(result_queue.begin(), result_queue.end(), [](const ResultItem& r) {
+                    return !std::holds_alternative<OpenWatchError>(r);
+                });
+                if (it == result_queue.end()) break;
+                result_queue.erase(it);
             }
+            result_queue.push_back(std::move(item));
         }
         result_cv.notify_all();
     }
@@ -337,7 +295,7 @@ struct LiveStream::Impl {
         );
     }
 
-    /// P5: Wait for BOTH WebSocket Open AND initial server `{"type":"ack","seq":N}` before returning.
+    /// Wait for BOTH WebSocket Open AND initial server `{"type":"ack","seq":N}` before returning.
 
     using Clock = std::chrono::steady_clock;
 
@@ -407,7 +365,7 @@ struct LiveStream::Impl {
 
     bool resume(Clock::time_point deadline, uint64_t image_base,
                 std::optional<uint64_t>& replayed_up_to, uint64_t& ack) {
-        auto delay = std::chrono::milliseconds(150);
+        auto delay = std::chrono::milliseconds(200);
         while (Clock::now() < deadline) {
             {
                 std::unique_lock<std::mutex> lock(loop_mu);
@@ -446,7 +404,7 @@ struct LiveStream::Impl {
             }
             bool sent = true;
             for (const auto& frame : frames) {
-                auto encoded = encode_v2_frame(frame.seq, frame.vp9, frame.t_ms);
+                auto encoded = detail::pack_frame(frame.seq, frame.vp9.data(), frame.vp9.size(), frame.t_ms);
                 const std::string bytes(reinterpret_cast<const char*>(encoded.data()), encoded.size());
                 if (!ws->sendBinary(bytes).success) {
                     sent = false;
@@ -487,13 +445,13 @@ struct LiveStream::Impl {
         };
 
         auto enter_reconnect = [&]() -> bool {
-            // N4: Reset stale deadline if the stream stayed attached and healthy
+            // Reset stale deadline if the stream stayed attached and healthy
             // for at least hold_seconds, so an idle stream gets a fresh budget.
             if (reconnect_deadline.has_value()
                 && (clock::now() - last_attached_at) >= std::chrono::seconds(hold_secs)) {
                 reconnect_deadline.reset();
             }
-            // P3: Establish persistent deadline once; do NOT reset until forward progress
+            // Establish persistent deadline once; do NOT reset until forward progress
             // or a full healthy hold_seconds window has elapsed.
             if (!reconnect_deadline.has_value()) {
                 reconnect_deadline = clock::now() + std::chrono::seconds(hold_secs);
@@ -560,7 +518,7 @@ struct LiveStream::Impl {
                 } else {
                     local_inbox.swap(inbox);
                     if (!ending && end_requested) {
-                        // P11: Flush ALL accepted outbound frames BEFORE sending {"type":"end"}!
+                        // Flush ALL accepted outbound frames BEFORE sending {"type":"end"}!
                         local_outbound.swap(outbound);
                         trigger_end = true;
                         ending = true;
@@ -605,124 +563,44 @@ struct LiveStream::Impl {
                             std::lock_guard<std::mutex> slk(shared_mu);
                             dropped_frames[msg["reason"].get<std::string>()] += msg["count"].get<uint64_t>();
                         } else if (mtype == "result") {
-                            if (!msg.contains("seq") || !msg["seq"].is_number_unsigned()) {
-                                fail_stream(OpenWatchError(
-                                    ErrorCode::Protocol,
-                                    "malformed server result: missing non-negative integer 'seq'",
-                                    std::nullopt,
-                                    std::nullopt,
-                                    "protocol_error",
-                                    false
-                                ));
-                                fatal_done = true;
-                                break;
-                            }
-                            if (msg.contains("latency_ms") && !msg["latency_ms"].is_null()
-                                && !is_finite_number(msg["latency_ms"])) {
-                                fail_stream(OpenWatchError(
-                                    ErrorCode::Protocol,
-                                    "malformed server result: latency_ms must be a number",
-                                    std::nullopt,
-                                    std::nullopt,
-                                    "protocol_error",
-                                    false
-                                ));
-                                fatal_done = true;
-                                break;
-                            }
-                            nlohmann::json err_val = nullptr;
-                            if (msg.contains("error") && !msg["error"].is_null()) {
-                                err_val = msg["error"].is_string()
-                                    ? msg["error"]
-                                    : nlohmann::json(msg["error"].dump());
-                            }
-                            nlohmann::json answers = nlohmann::json::array();
-                            if (msg.contains("answers")) {
-                                std::string ans_err;
-                                if (!validate_result_answers(msg["answers"], ans_err)) {
-                                    fail_stream(OpenWatchError(
-                                        ErrorCode::Protocol,
-                                        "malformed server result: " + ans_err,
-                                        std::nullopt,
-                                        std::nullopt,
-                                        "protocol_error",
-                                        false
-                                    ));
-                                    fatal_done = true;
-                                    break;
-                                }
-                                answers = msg["answers"];
-                            } else if (err_val.is_null()) {
-                                fail_stream(OpenWatchError(
-                                    ErrorCode::Protocol,
-                                    "malformed server result: missing 'answers'",
-                                    std::nullopt,
-                                    std::nullopt,
-                                    "protocol_error",
-                                    false
-                                ));
-                                fatal_done = true;
-                                break;
-                            }
-
-                            uint64_t seq = msg["seq"].get<uint64_t>();
-                            double latency_ms = (msg.contains("latency_ms") && msg["latency_ms"].is_number())
-                                ? msg["latency_ms"].get<double>()
-                                : 0.0;
-
-                            nlohmann::json fr{
-                                {"seq", seq},
-                                {"answers", std::move(answers)},
-                                {"error", std::move(err_val)},
-                                {"latency_ms", latency_ms},
-                            };
-
-                            if (msg.contains("client_seq")) {
-                                if (!msg["client_seq"].is_number_unsigned()) {
-                                    fail_stream(OpenWatchError(ErrorCode::Protocol, "invalid client_seq"));
-                                    fatal_done = true;
-                                    break;
-                                }
-                                fr["client_seq"] = msg["client_seq"];
-                            }
-
-                            // P4: Drop any result with seq < client_ack BEFORE delivery and BEFORE filter evaluation!
-                            bool is_duplicate = false;
+                            auto fr = detail::parse_result(std::move(msg));
+                            const auto seq = fr.at("seq").get<uint64_t>();
                             std::vector<StreamEvent> emitted;
                             {
                                 std::lock_guard<std::mutex> slk(shared_mu);
-                                if (seq < replay.client_ack()) {
-                                    is_duplicate = true;
-                                } else {
-                                    const auto input = fr.value("client_seq", seq);
-                                    const auto it = timestamps.find(input);
-                                    fr["t"] = static_cast<double>(it == timestamps.end() ? elapsed_ms() : it->second) / 1000.0;
-                                    replay.record_result_received(seq);
-                                }
-                            }
-                            if (is_duplicate) {
-                                continue;
+                                if (seq < replay.client_ack()) continue;
+                                const auto input = fr.value("client_seq", seq);
+                                const auto it = timestamps.find(input);
+                                const auto ms = it == timestamps.end() ? elapsed_ms() : it->second;
+                                fr["t"] = static_cast<double>(ms) / 1000.0;
+                                replay.record_result_received(seq);
                             }
                             {
                                 std::lock_guard<std::mutex> lock(engine_mu);
                                 emitted = engine.process_frame(fr);
                             }
-                            // P3: Genuine new frame result advances client_ack -> forward progress made.
+                            // Genuine new frame result advances client_ack -> forward progress made.
                             if (reconnect_deadline.has_value() && (seq + 1) > pre_drop_client_ack) {
                                 reconnect_deadline.reset();
                             }
                             push_events(emitted);
                             push_result(std::move(fr));
+                        } else if (mtype == "error") {
+                            const auto code = msg.value("code", std::string("protocol_error"));
+                            fail_stream(OpenWatchError(error_code_from_api(code), msg.value("message", code),
+                                std::nullopt, std::nullopt, code, false));
+                            fatal_done = true;
+                            break;
                         } else if (mtype == "ended") {
                             finish_clean();
                             clean_done = true;
                             break;
                         } else {
-                            // N7: Ignore unrecognized server message types (e.g. "stats") for forward compatibility.
+                            // Ignore unrecognized server message types (e.g. "stats") for forward compatibility.
                             continue;
                         }
                     } catch (const std::exception& e) {
-                        // P2: Never let nlohmann::json::exception or any exception terminate the worker!
+                        // Never let nlohmann::json::exception or any exception terminate the worker!
                         fail_stream(OpenWatchError(
                             ErrorCode::Protocol,
                             std::string("malformed server message: ") + e.what(),
@@ -783,11 +661,11 @@ struct LiveStream::Impl {
                 continue;
             }
 
-            // 2. Send outbound frames (with H4 reconnect deduplication, P8 tx buffer guard, P11 flush before end).
+            // 2. Send outbound frames (with reconnect deduplication, tx buffer guard, flush before end).
             if (ws && !local_outbound.empty()) {
                 bool send_failed = false;
                 while (!local_outbound.empty()) {
-                    // P8: Guard IXWebSocket tx buffer growth during normal operation.
+                    // Guard IXWebSocket tx buffer growth during normal operation.
                     if (!trigger_end && ws->bufferedAmount() > MAX_WS_TX_BUFFER_BYTES) {
                         std::lock_guard<std::mutex> lk(loop_mu);
                         while (!local_outbound.empty()) {
@@ -831,7 +709,7 @@ struct LiveStream::Impl {
                 }
             }
 
-            // P11: Send {"type":"end"} AFTER flushing all accepted outbound frames.
+            // Send {"type":"end"} AFTER flushing all accepted outbound frames.
             if (trigger_end && ws && !ws->sendText(R"({"type":"end"})").success) {
                 fail_stream(OpenWatchError(ErrorCode::Transport, "failed to send end"));
                 break;
@@ -884,10 +762,10 @@ struct LiveStream::Impl {
             std::lock_guard<std::mutex> lock(engine_mu);
             final_events = engine.finish("stream_ended");
         }
-        // P8: Preserve terminal state_ended events even if event_queue was full!
+        // Preserve terminal state_ended events even if event_queue was full!
         push_events(final_events, /*preserve_terminal=*/true);
 
-        // P13: Update closed flags UNDER result_mu and event_mu before notifying condvars!
+        // Update closed flags UNDER result_mu and event_mu before notifying condvars!
         {
             std::lock_guard<std::mutex> lk(loop_mu);
             worker_done = true;
@@ -908,7 +786,7 @@ struct LiveStream::Impl {
     }
 
     void close_stream() {
-        // CP2: Serialize concurrent close() and ~Impl() calls so worker_thread is always joined safely.
+        // Serialize concurrent close() and ~Impl() calls so worker_thread is always joined safely.
         std::lock_guard<std::mutex> close_lk(close_mu);
 
         bool already_deleted = false;
@@ -968,7 +846,7 @@ struct LiveStream::Impl {
         if (!delete_sent) {
             delete_sent = true;
             try {
-                // N12/N15: Single best-effort DELETE with short timeout (<= 5s, no retry loop).
+                // Single best-effort DELETE with short timeout (<= 5s, no retry loop).
                 client.delete_stream_with_timeout(created.id, END_DRAIN_TIMEOUT_S, false);
             } catch (...) {
                 // Best-effort cleanup on close.
@@ -1061,9 +939,9 @@ std::optional<uint64_t> LiveStream::send_vp9(const std::vector<uint8_t>& vp9_byt
     }
     uint64_t seq = 0;
     {
-        // P10: Assign seq AND enqueue outbound frame atomically under the same lock pair!
+        // Assign seq AND enqueue outbound frame atomically under the same lock pair!
         std::scoped_lock lk(impl->shared_mu, impl->loop_mu);
-        // P1: Reject immediately once closing/closed/failed/worker_done.
+        // Reject immediately once closing/closed/failed/worker_done.
         if (impl->closed || impl->worker_done
             || impl->stream_state == StreamState::Closing
             || impl->stream_state == StreamState::Closed
@@ -1080,11 +958,11 @@ std::optional<uint64_t> LiveStream::send_vp9(const std::vector<uint8_t>& vp9_byt
             }
             throw OpenWatchError(ErrorCode::Closed, "stream closed");
         }
-        // P8: Bounded outbound queue (1024).
+        // Bounded outbound queue (1024).
         if (impl->outbound.size() >= MAX_OUTBOUND_QUEUE) {
             throw OpenWatchError(ErrorCode::Transport, "outbound frame queue full (max 1024)");
         }
-        // P6: NEVER silently drop already-encoded VP9 frames due to max_fps!
+        // NEVER silently drop already-encoded VP9 frames due to max_fps!
         const bool first = impl->timestamps.empty();
         const auto t_ms = timestamp.value_or(first ? impl->elapsed_ms()
                                                   : std::max(impl->elapsed_ms(), impl->last_ms + 1));
@@ -1093,7 +971,7 @@ std::optional<uint64_t> LiveStream::send_vp9(const std::vector<uint8_t>& vp9_byt
         }
         seq = impl->replay.push(vp9_bytes, t_ms);
         impl->record_time(seq, t_ms);
-        std::vector<uint8_t> encoded = encode_v2_frame(seq, vp9_bytes, t_ms);
+        std::vector<uint8_t> encoded = detail::pack_frame(seq, vp9_bytes.data(), vp9_bytes.size(), t_ms);
         impl->last_paced = std::chrono::steady_clock::now();
         impl->outbound.push_back(Impl::OutboundFrame{seq, std::move(encoded)});
     }
@@ -1122,9 +1000,9 @@ std::optional<uint64_t> LiveStream::send_image(const std::vector<uint8_t>& image
     }
     uint64_t seq = 0;
     {
-        // P10: Assign seq AND enqueue outbound frame atomically under the same lock pair!
+        // Assign seq AND enqueue outbound frame atomically under the same lock pair!
         std::scoped_lock lk(impl->shared_mu, impl->loop_mu);
-        // P1: Reject immediately once closing/closed/failed/worker_done.
+        // Reject immediately once closing/closed/failed/worker_done.
         if (impl->closed || impl->worker_done
             || impl->stream_state == StreamState::Closing
             || impl->stream_state == StreamState::Closed
@@ -1149,7 +1027,7 @@ std::optional<uint64_t> LiveStream::send_image(const std::vector<uint8_t>& image
                 return std::nullopt;
             }
         }
-        // P8: Bounded outbound queue (1024).
+        // Bounded outbound queue (1024).
         if (impl->outbound.size() >= MAX_OUTBOUND_QUEUE) {
             throw OpenWatchError(ErrorCode::Transport, "outbound frame queue full (max 1024)");
         }
@@ -1317,7 +1195,7 @@ LiveStream OpenWatchClient::connect(
     try {
         impl->attach_initial();
     } catch (...) {
-        // N15: Cleanup through close_stream() so DELETE is sent at most once (even when ~Impl() runs).
+        // Cleanup through close_stream() so DELETE is sent at most once (even when ~Impl() runs).
         try {
             impl->close_stream();
         } catch (...) {

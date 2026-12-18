@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, StreamExt};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
@@ -17,13 +17,27 @@ use crate::protocol::{
     classify_close_code, ClientMsg, CloseAction, CreateStreamResponse, FrameResult, Kind,
     ServerMsg, StreamConfig, StreamState, StreamStatus, ACK_INTERVAL_S, DEFAULT_BASE_URL,
     END_DRAIN_TIMEOUT_S, HTTP_REQUEST_TIMEOUT_S, HTTP_RETRY_STATUSES, MAX_EVENT_QUEUE,
-    MAX_OUTBOUND_QUEUE, MAX_RESULT_QUEUE, WS_CONNECT_TIMEOUT_S,
+    MAX_OUTBOUND_QUEUE, MAX_RESULT_QUEUE, WS_CONNECT_TIMEOUT_S, WS_PING_INTERVAL_S,
+    WS_READ_TIMEOUT_S, WS_WRITE_TIMEOUT_S,
 };
 use crate::replay_buffer::ReplayBuffer;
-use crate::vp9::{encode_v2_frame_at, parse_vp9_header};
+use crate::vp9::pack_vp9;
 
-const PING_INTERVAL: Duration = Duration::from_secs(15);
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const PING_INTERVAL: Duration = Duration::from_secs(WS_PING_INTERVAL_S);
+const READ_TIMEOUT: Duration = Duration::from_secs(WS_READ_TIMEOUT_S);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(WS_WRITE_TIMEOUT_S);
+
+/// Send one message, reporting whether it was written within [`WRITE_TIMEOUT`].
+/// The budget is the write's own: a quiet server must not shorten it.
+async fn send_message<S>(ws: &mut S, message: Message) -> bool
+where
+    S: Sink<Message> + Unpin,
+{
+    matches!(
+        tokio::time::timeout(WRITE_TIMEOUT, ws.send(message)).await,
+        Ok(Ok(()))
+    )
+}
 
 mod delivery;
 mod queue;
@@ -145,10 +159,24 @@ impl OpenWatchClient {
         ))
     }
 
+    fn stream_url(&self, id: &str) -> Result<String> {
+        if matches!(id, "" | "." | "..") {
+            return Err(OpenWatchError::InvalidConfig("invalid stream id".into()));
+        }
+        let mut url = Url::parse(&format!("{}/v1/streams", self.base_url))
+            .map_err(|e| OpenWatchError::InvalidConfig(e.to_string()))?;
+        url.path_segments_mut()
+            .map_err(|_| OpenWatchError::InvalidConfig("invalid base URL".into()))?
+            .push(id);
+        Ok(url.into())
+    }
+
     /// Best-effort single-attempt `DELETE /v1/streams/{id}` with a short timeout (`<= 5s`)
     /// used during `close()` and failed-attach cleanup so teardown never stalls on retries.
     async fn delete_stream_best_effort(&self, stream_id: &str) {
-        let url = format!("{}/v1/streams/{stream_id}", self.base_url);
+        let Ok(url) = self.stream_url(stream_id) else {
+            return;
+        };
         let timeout = Duration::from_secs(DELETE_CLEANUP_TIMEOUT_S);
         let mut req = self.http.delete(&url).timeout(timeout);
         if !self.api_key.is_empty() {
@@ -179,7 +207,7 @@ impl OpenWatchClient {
 
     /// `GET /v1/streams/{id}` — inspect stream status, last seq in/out, and delay.
     pub async fn get_stream(&self, stream_id: &str) -> Result<StreamStatus> {
-        let url = format!("{}/v1/streams/{stream_id}", self.base_url);
+        let url = self.stream_url(stream_id)?;
         let (status, text) = self
             .send_http_with_policy(HTTP_RETRY_STATUSES, true, || self.http.get(&url))
             .await?;
@@ -192,7 +220,7 @@ impl OpenWatchClient {
 
     /// `DELETE /v1/streams/{id}` — end the stream.
     pub async fn delete_stream(&self, stream_id: &str) -> Result<()> {
-        let url = format!("{}/v1/streams/{stream_id}", self.base_url);
+        let url = self.stream_url(stream_id)?;
         let (status, text) = self
             .send_http_with_policy(HTTP_RETRY_STATUSES, true, || self.http.delete(&url))
             .await?;
@@ -267,7 +295,7 @@ pub struct LiveStream {
     close_tx: watch::Sender<bool>,
     results: Arc<BoundedQueue<Result<FrameResult>>>,
     events: Arc<BoundedQueue<StreamEvent>>,
-    worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    worker: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     deleted: AtomicBool,
 }
 
@@ -281,9 +309,12 @@ impl LiveStream {
         let initial_url = build_ws_attach_url(&created.ws_url, &created.token, 0)?;
         let connect_deadline = Instant::now() + Duration::from_secs(WS_CONNECT_TIMEOUT_S);
 
-        let (ws, initial_ack) = connect_and_await_ack(&initial_url, connect_deadline, false)
-            .await?
-            .ok_or_else(|| OpenWatchError::Protocol("stream ended before initial ack".into()))?;
+        let (ws, initial_ack) =
+            connect_and_await_ack(initial_url.as_str(), connect_deadline, false)
+                .await?
+                .ok_or_else(|| {
+                    OpenWatchError::Protocol("stream ended before initial ack".into())
+                })?;
         let mut replay = ReplayBuffer::with_defaults();
         replay.apply_server_ack(initial_ack);
 
@@ -342,7 +373,7 @@ impl LiveStream {
             close_tx,
             results,
             events,
-            worker: Mutex::new(Some(handle)),
+            worker: tokio::sync::Mutex::new(Some(handle)),
             deleted: AtomicBool::new(false),
         })
     }
@@ -411,13 +442,6 @@ impl LiveStream {
             StreamState::Connecting | StreamState::Open | StreamState::Reconnecting => {}
         }
 
-        let info = parse_vp9_header(&vp9_bytes)?;
-        if st.replay.next_seq() == 0 && !info.is_keyframe {
-            return Err(OpenWatchError::InvalidVp9(
-                "the first VP9 frame (seq=0) must be a keyframe".to_string(),
-            ));
-        }
-
         let permit = self.cmd_tx.try_reserve().map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => {
                 OpenWatchError::Transport(format!("outbound queue full ({MAX_OUTBOUND_QUEUE})"))
@@ -440,7 +464,7 @@ impl LiveStream {
         }
         let seq = st.replay.push_at(vp9_bytes.clone(), t_ms)?;
         st.record_time(seq, t_ms);
-        let encoded = encode_v2_frame_at(seq, &vp9_bytes, t_ms)?;
+        let encoded = pack_vp9(seq, &vp9_bytes, t_ms);
         st.last_paced = Some(Instant::now());
         permit.send(OutboundCmd::Frame {
             seq: Some(seq),
@@ -549,6 +573,8 @@ impl LiveStream {
     /// Gracefully flush accepted frames, send `{"type":"end"}`, drain `ended`, cancel any active
     /// reconnect promptly, finalize active states, and delete the stream.
     pub async fn close(&self) -> Result<()> {
+        // Serialize the entire drain, join and delete sequence, including concurrent callers.
+        let mut worker = self.worker.lock().await;
         let should_send_end = {
             let mut st = self.shared.lock().unwrap();
             match st.state {
@@ -578,13 +604,13 @@ impl LiveStream {
             }
         }
 
-        let handle = self.worker.lock().unwrap().take();
-        if let Some(mut h) = handle {
-            if tokio::time::timeout(Duration::from_secs(2), &mut h)
+        if let Some(h) = worker.as_mut() {
+            if tokio::time::timeout(Duration::from_secs(2), &mut *h)
                 .await
                 .is_err()
             {
                 h.abort();
+                let _ = h.await;
             }
         }
 
@@ -595,6 +621,9 @@ impl LiveStream {
             }
         }
 
+        self.results.close();
+        self.events.close();
+        *worker = None;
         if !self.deleted.swap(true, Ordering::SeqCst) {
             self.client.delete_stream_best_effort(&self.stream_id).await;
         }
@@ -662,6 +691,7 @@ async fn run_ws_loop(
                 break;
             }
 
+            drop(ws); // Release the previous attachment before opening the next one.
             let resumed = tokio::select! {
                 _ = wait_for_close(&mut close_rx) => break,
                 res = reconnect.resume(&created, &shared, image_base) => res,
@@ -697,7 +727,7 @@ async fn run_ws_loop(
             }
             _ = tokio::time::sleep_until(next_ping), if ending_tx.is_none() => {
                 next_ping = tokio::time::Instant::now() + PING_INTERVAL;
-                if !matches!(tokio::time::timeout_at(read_deadline, ws.send(Message::Ping(Default::default()))).await, Ok(Ok(()))) {
+                if !send_message(&mut ws, Message::Ping(Default::default())).await {
                     reconnecting = true;
                 }
             }
@@ -705,7 +735,7 @@ async fn run_ws_loop(
                 let cur_ack = shared.lock().unwrap().replay.client_ack();
                 if cur_ack > last_sent_ack {
                     if let Ok(txt) = serde_json::to_string(&ClientMsg::Ack { seq: cur_ack }) {
-                        if matches!(tokio::time::timeout_at(read_deadline, ws.send(Message::Text(txt.into()))).await, Ok(Ok(()))) {
+                        if send_message(&mut ws, Message::Text(txt.into())).await {
                             last_sent_ack = cur_ack;
                         } else {
                             reconnecting = true;
@@ -716,14 +746,14 @@ async fn run_ws_loop(
             cmd = cmd_rx.recv(), if ending_tx.is_none() => {
                 match cmd {
                     Some(OutboundCmd::Frame { seq, encoded }) => {
-                        // H4: skip queued frames already sent by reconnect replay.
+                        // skip queued frames already sent by reconnect replay.
                         if let (Some(s), Some(max_replayed)) = (seq, replayed_up_to) {
                             if s <= max_replayed {
                                 continue;
                             }
                         }
                         if seq.is_none() { image_base += 1; }
-                        if !matches!(tokio::time::timeout_at(read_deadline, ws.send(Message::Binary(encoded.into()))).await, Ok(Ok(()))) {
+                        if !send_message(&mut ws, Message::Binary(encoded.into())).await {
                             reconnecting = true;
                         }
                     }
@@ -733,7 +763,7 @@ async fn run_ws_loop(
                             tokio::time::Instant::now() + Duration::from_secs(END_DRAIN_TIMEOUT_S)
                         );
                         if let Ok(txt) = serde_json::to_string(&ClientMsg::End) {
-                            if !matches!(tokio::time::timeout_at(read_deadline, ws.send(Message::Text(txt.into()))).await, Ok(Ok(()))) {
+                            if !send_message(&mut ws, Message::Text(txt.into())).await {
                                 mark_failed(&shared, &results, OpenWatchError::Transport("failed to send end".into()));
                                 break;
                             }
@@ -778,7 +808,7 @@ async fn run_ws_loop(
                         }
                     }
                     Some(Ok(Message::Ping(p))) => {
-                        let _ = ws.send(Message::Pong(p)).await;
+                        if !send_message(&mut ws, Message::Pong(p)).await { reconnecting = true; }
                     }
                     Some(Ok(_)) => {}
                     Some(Err(_)) | None => {
@@ -827,6 +857,30 @@ mod tests {
                 drop(tx);
             }
             assert!(futures_util::poll!(&mut cancel).is_ready());
+        }
+    }
+    use futures_util::sink;
+    #[test]
+    fn stream_url_escapes_path_segments() {
+        let client = OpenWatchClient::new("key", Some("https://example.com/prefix")).unwrap();
+        assert_eq!(
+            client.stream_url("a/../b?#").unwrap(),
+            "https://example.com/prefix/v1/streams/a%2F..%2Fb%3F%23"
+        );
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_write_gets_its_full_budget_and_no_more() {
+        for (write, sent) in [
+            (WRITE_TIMEOUT - Duration::from_secs(1), true),
+            (Duration::MAX, false),
+        ] {
+            let mut ws = Box::pin(sink::unfold((), |(), _: Message| async move {
+                tokio::time::sleep(write).await;
+                Ok::<_, std::convert::Infallible>(())
+            }));
+            let started = tokio::time::Instant::now();
+            assert_eq!(send_message(&mut ws, Message::Text("x".into())).await, sent);
+            assert!(started.elapsed() <= WRITE_TIMEOUT + Duration::from_millis(10));
         }
     }
 }

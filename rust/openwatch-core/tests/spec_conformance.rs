@@ -366,3 +366,29 @@ fn v2_filter_engine_answer_decoding_and_question_mapping() {
     assert_eq!(engine.values()["mode"], json!("ajar"));
     assert_eq!(engine.values()["people"], json!(3.0));
 }
+
+#[test]
+fn round_half_to_even_matches_python() {
+    for (x, want) in [
+        (0.5, 0.0),
+        (1.5, 2.0),
+        (2.5, 2.0),
+        (-2.5, -2.0),
+        (-0.3, 0.0),
+        // Close to a tie is not a tie.
+        (1.4999999999999, 1.0),
+        (2.5000000000001, 3.0),
+    ] {
+        let got = openwatch::engine::round_half_to_even(x);
+        assert_eq!(got, want, "{x}");
+        assert_eq!(got.is_sign_negative(), want < 0.0, "{x}");
+    }
+}
+
+#[test]
+fn event_location_roundtrip() {
+    let value = serde_json::json!({"type":"event_fired","t":1.0,"name":"car","source":"camera","conf":0.9,
+        "where":{"point":[0.2,0.3],"box":[0.1,0.2,0.3,0.4]}});
+    let event: openwatch::StreamEvent = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(event).unwrap(), value);
+}

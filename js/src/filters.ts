@@ -1,10 +1,4 @@
-import {
-  EventFired,
-  StateStarted,
-  StateEnded,
-  withVerification,
-  type SignalEvent,
-} from "./events.js";
+import { EventFired, StateStarted, withVerification, type SignalEvent } from "./events.js";
 import { OpenWatchError } from "./error.js";
 import { validateQuestion, type Question } from "./questions.js";
 import { type VerifierContext } from "./signals/base.js";
@@ -213,20 +207,11 @@ export class FilterEngine {
     );
   }
 
-  private readonly suppressed = new Set<string>();
-
-  private hiddenEnd(event: SignalEvent): boolean {
-    return (
-      event instanceof StateEnded && this.suppressed.delete(JSON.stringify([event.name, event.id]))
-    );
-  }
-
   async processVerified(result: FrameResult, context: VerifierContext): Promise<SignalEvent[]> {
     const accepted: SignalEvent[] = [];
     for (const answer of result.answers ?? []) {
       const observation = answerToObservation(result.t, answer);
       for (let event of this.observe(observation, { gate: false })) {
-        if (this.hiddenEnd(event)) continue;
         const signal = this.signals.get(event.name);
         if (signal && !signal.canDeliver(event.t)) continue;
         if (signal?.verifier && (event instanceof StateStarted || event instanceof EventFired)) {
@@ -242,13 +227,16 @@ export class FilterEngine {
             );
           }
           if (signal.requireVerification && !verdict.passed) {
-            if (event instanceof StateStarted)
-              this.suppressed.add(JSON.stringify([event.name, event.id]));
             continue;
           }
           event = withVerification(event, verdict);
         }
-        if (signal && !signal.admit(event.t)) continue;
+        if (
+          (event instanceof StateStarted || event instanceof EventFired) &&
+          signal &&
+          !signal.admit(event.t)
+        )
+          continue;
         this.timeline.addEvent(event);
         accepted.push(event);
       }
@@ -297,7 +285,6 @@ export class FilterEngine {
     const emitted: SignalEvent[] = [];
     for (const signal of this.signals.values()) {
       for (const ev of signal.finish(reason)) {
-        if (this.hiddenEnd(ev)) continue;
         this.timeline.addEvent(ev);
         emitted.push(ev);
       }

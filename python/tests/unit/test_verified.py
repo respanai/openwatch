@@ -35,6 +35,7 @@ async def test_required_verifier_blocks_publication(kind: str) -> None:
 
     filters.signal("door").verify(reject, require=True)
     assert not await filters.process_verified(result(kind), Context())
+    assert filters.values["door"] is None
     assert called == [("door", "test")]
     assert not await filters.process_verified(result(kind, False, 2), Context())
     assert not filters.finish()
@@ -82,6 +83,8 @@ async def test_throttle_counts_only_published_moments(require: bool) -> None:
     for t in [1, 2, 3, 4, 7]:
         await filters.process_verified(result("moment", bool(t % 2), t), Context())
     assert calls == ([1, 3] if require else [1, 7])
+    if require:
+        assert filters.values["door"] == 3
     assert [event.t for event in filters.timeline.events()] == ([3] if require else [1, 7])
 
 

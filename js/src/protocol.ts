@@ -213,7 +213,7 @@ export function validateAndParseAnswer(
   if (typeof ans.question !== "string" || ans.question.length === 0) {
     throw new OpenWatchError("malformed server answer: missing question id", "fatal_protocol");
   }
-  // N19: default missing confidence to 0.0 so min_conf filters are never bypassed.
+  // default missing confidence to 0.0 so min_conf filters are never bypassed.
   let confidence = 0.0;
   if (ans.confidence !== undefined && ans.confidence !== null) {
     if (typeof ans.confidence !== "number" || !Number.isFinite(ans.confidence)) {

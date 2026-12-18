@@ -24,7 +24,6 @@ DEFAULT_HOLD_SECONDS = 60.0
 MAX_RESULT_QUEUE = 1024
 MAX_EVENT_QUEUE = 1024
 MAX_OUTBOUND_QUEUE = 1024
-EVENT_QUEUE_CAPACITY = MAX_EVENT_QUEUE
 
 HTTP_RETRY_STATUSES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
 POST_CREATE_RETRY_STATUSES: frozenset[int] = frozenset({429, 503})
@@ -36,7 +35,7 @@ def build_ws_attach_url(
     parts = urlsplit(ws_url)
     if parts.scheme not in ("ws", "wss"):
         raise OpenWatchError(f"invalid ws_url {ws_url!r}", code="invalid_config")
-    # PY2: replace any existing token/ack query params rather than duplicating them.
+    # replace any existing token/ack query params rather than duplicating them.
     existing = [
         (k, v)
         for k, v in parse_qsl(parts.query, keep_blank_values=True)

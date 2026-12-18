@@ -17,6 +17,9 @@ pub const MAX_CHOICE_OPTIONS: usize = 32;
 // Canonical timeouts, queue limits, and HTTP retry statuses from `spec/protocol/state_machine.json`.
 pub const HTTP_REQUEST_TIMEOUT_S: u64 = 30;
 pub const WS_CONNECT_TIMEOUT_S: u64 = 15;
+pub const WS_PING_INTERVAL_S: u64 = 15;
+pub const WS_READ_TIMEOUT_S: u64 = 30;
+pub const WS_WRITE_TIMEOUT_S: u64 = 10;
 pub const END_DRAIN_TIMEOUT_S: u64 = 5;
 pub const ACK_INTERVAL_S: u64 = 1;
 pub const DEFAULT_HOLD_SECONDS: u64 = 60;

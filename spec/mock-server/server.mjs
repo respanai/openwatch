@@ -631,6 +631,10 @@ server.on("upgrade", (req, socket) => {
             return;
           }
 
+          if (rec.scenario === "server_error") {
+            sendWsText(socket, conn, { type: "error", code: "protocol_error", message: "invalid stream" });
+            return;
+          }
           if (rec.scenario === "malformed_message" && seq === 0) {
             sendWsText(socket, conn, {
               type: "result",

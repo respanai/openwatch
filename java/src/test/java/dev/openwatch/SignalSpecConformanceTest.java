@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Runs all 50 shared signal conformance cases in {@code spec/signals/*.json} through the v2
- * {@link FilterEngine} (S3), exercising question-to-watch mapping, filter-option parsing,
+ * {@link FilterEngine}, exercising question-to-watch mapping, filter-option parsing,
  * answer decoding, and signal-kind validation in SDK code with zero test-harness shortcuts.
  */
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
@@ -94,6 +94,20 @@ class SignalSpecConformanceTest {
         assertEquals(FilterEngine.MAX_TIMELINE_EVENTS, engine.events().size());
         assertEquals(5.0, engine.events().get(0).t(), 1e-6);
         assertTrue(engine.eventsJson().startsWith("["));
+    }
+
+    @Test
+    void processAnswerRecordsEachEventOnce() {
+        List<Protocol.Question> qs = List.of(Protocol.Question.moment("ping", "ping?"));
+        Protocol.Answer fired = Protocol.Answer.moment("ping", true, 0.9);
+
+        FilterEngine single = new FilterEngine(qs, Map.of());
+        assertEquals(1, single.processAnswer(1.0, fired).size());
+        assertEquals(1, single.events().size());
+
+        FilterEngine frame = new FilterEngine(qs, Map.of());
+        frame.processFrame(new Protocol.FrameResult(0, 1.0, List.of(fired), null, 1.0));
+        assertEquals(1, frame.events().size());
     }
 
     private record CaseOutcome(Map<String, Object> result, boolean usedV2JsonDecode) {}

@@ -105,7 +105,7 @@ public final class Vp9Source implements AutoCloseable {
         input.readLong(); // timestamp
         byte[] frame = new byte[size];
         input.readFully(frame);
-        if (!Vp9.parseHeader(frame).isKeyframe() && first) {
+        if (first && !Vp9.parseHeader(frame).isKeyframe()) {
             throw new IOException("Expected initial VP9 keyframe");
         }
         return frame;

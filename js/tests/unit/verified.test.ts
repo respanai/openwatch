@@ -34,6 +34,7 @@ it.each(["moment", "yes_no"] as const)("suppresses rejected %s lifecycles", asyn
   const check = vi.fn(async () => ({ passed: false, source: "check" }));
   filters.getSignal("door")!.verify(check, { require: true });
   expect(await filters.processVerified(result(kind), context)).toEqual([]);
+  expect(filters.values["door"]).toBeNull();
   expect(check).toHaveBeenCalledOnce();
   expect(await filters.processVerified(result(kind, false, 2), context)).toEqual([]);
   expect(filters.finish()).toEqual([]);
@@ -110,6 +111,7 @@ it.each([true, false])("throttles delivered moments only (require=%s)", async (r
     await filters.processVerified(result("moment", Boolean(t % 2), t), context);
   }
   expect(calls).toEqual(require ? [1, 3] : [1, 7]);
+  if (require) expect(filters.values["door"]).toBe(3);
   expect(filters.timeline.events().map((e) => e.t)).toEqual(require ? [3] : [1, 7]);
 });
 

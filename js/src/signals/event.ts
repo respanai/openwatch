@@ -58,8 +58,10 @@ export class EventSignal extends Signal {
     const conf = observation.conf ?? 0;
     if (this.minConf !== null && conf < this.minConf) return [];
     const onset = Number(observation.meta.onset ?? observation.t);
-    this.lastFired = onset;
-    this.count += 1;
+    if (!this.requireVerification) {
+      this.lastFired = onset;
+      this.count += 1;
+    }
     return [
       new EventFired({
         t: onset,
@@ -80,6 +82,10 @@ export class EventSignal extends Signal {
   /** Commit the throttle only for a delivered fire. */
   override admit(t: number): boolean {
     if (!this.canDeliver(t)) return false;
+    if (this.requireVerification) {
+      this.lastFired = t;
+      this.count += 1;
+    }
     this.lastDelivered = t;
     return true;
   }
@@ -87,6 +93,7 @@ export class EventSignal extends Signal {
   reset(): void {
     this.last = null;
     this.lastFired = null;
+    this.count = 0;
     this.lastDelivered = null;
   }
 

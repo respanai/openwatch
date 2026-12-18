@@ -710,7 +710,7 @@ async fn n4_n7_n12_idle_second_drop_unknown_server_msgs_and_single_delete() {
                         return;
                     };
                     let attach_num = attaches.fetch_add(1, Ordering::SeqCst) + 1;
-                    // N7: also send an unknown server message before initial ack on attach 1.
+                    // also send an unknown server message before initial ack on attach 1.
                     if attach_num == 1 {
                         let _ = ws
                             .send(Message::Text(r#"{"type":"status","state":"ready"}"#.into()))
@@ -800,7 +800,7 @@ async fn n4_n7_n12_idle_second_drop_unknown_server_msgs_and_single_delete() {
                         let _ = socket.write_all(resp.as_bytes()).await;
                     } else if first_line.starts_with("DELETE /v1/streams/") {
                         deletes.fetch_add(1, Ordering::SeqCst);
-                        // N12: return 503 on DELETE to verify close() makes only ONE best-effort attempt.
+                        // return 503 on DELETE to verify close() makes only ONE best-effort attempt.
                         let body = r#"{"error":"unavailable","message":"busy"}"#;
                         let resp = format!(
                             "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -836,7 +836,7 @@ async fn n4_n7_n12_idle_second_drop_unknown_server_msgs_and_single_delete() {
     assert_eq!(
         ws_attaches.load(Ordering::SeqCst),
         3,
-        "N4: idle stream must recover on second drop after staying healthy >= hold_seconds"
+        "idle stream must recover on second drop after staying healthy >= hold_seconds"
     );
 
     // Send a keyframe after attach 3 (which also sent an unknown "stats" message) and verify result arrives.
@@ -845,7 +845,7 @@ async fn n4_n7_n12_idle_second_drop_unknown_server_msgs_and_single_delete() {
     let res = stream
         .receive_result(Some(Duration::from_secs(3)))
         .await
-        .expect("N7/N4: unknown stats message and second idle drop must not fail stream")
+        .expect("unknown stats message and second idle drop must not fail stream")
         .expect("expected frame result 0");
     assert_eq!(res.seq, 0);
 
@@ -853,7 +853,7 @@ async fn n4_n7_n12_idle_second_drop_unknown_server_msgs_and_single_delete() {
     assert_eq!(
         delete_count.load(Ordering::SeqCst),
         1,
-        "N12: close() DELETE must be single best-effort attempt with no retry loop"
+        "close() DELETE must be single best-effort attempt with no retry loop"
     );
     srv_handle.abort();
 }

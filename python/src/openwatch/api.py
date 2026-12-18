@@ -6,6 +6,7 @@ import os
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
+from urllib.parse import quote
 
 import httpx
 
@@ -22,7 +23,7 @@ from .protocol import (
     DEFAULT_MODEL,
     build_stream_config,
     classify_close_code,
-    error_from_http,
+    classify_http_error,
     parse_retry_after,
 )
 from .signals.verify import VerifierContext
@@ -113,7 +114,7 @@ class OpenWatch:
         allow_retry: bool = True,
         request_timeout_s: float | None = None,
     ) -> httpx.Response:
-        """Execute an HTTP request with retry/backoff on allowed retryable statuses (P9/N3)."""
+        """Execute an HTTP request with retry/backoff on allowed retryable statuses."""
         attempts = (self._max_http_retries + 1) if allow_retry else 1
         allowed_statuses = retry_statuses if retry_statuses is not None else HTTP_RETRY_STATUSES
         headers = self._headers()
@@ -143,7 +144,7 @@ class OpenWatch:
                 return resp
 
             retry_after = parse_retry_after(resp.headers)
-            err = error_from_http(resp.status_code, resp.text, retry_after=retry_after)
+            err = classify_http_error(resp.status_code, resp.text, retry_after=retry_after)
             if allow_retry and resp.status_code in allowed_statuses and attempt + 1 < attempts:
                 delay = (
                     min(retry_after, 5.0)
@@ -179,7 +180,7 @@ class OpenWatch:
         return await self._post_stream(payload)
 
     async def _post_stream(self, payload: dict[str, Any]) -> dict[str, Any]:
-        # N3: attach UUID4 Idempotency-Key and only retry HTTP 429/503 (never 500/502/504/timeout).
+        # attach UUID4 Idempotency-Key and only retry HTTP 429/503 (never 500/502/504/timeout).
         resp = await self._request_with_retry(
             "POST",
             f"{self.base_url}/v1/streams",
@@ -196,10 +197,15 @@ class OpenWatch:
             raise OpenWatchError("invalid create_stream response payload", code="transport")
         return dict(cast("dict[str, Any]", data))
 
+    def _stream_url(self, stream_id: str) -> str:
+        if stream_id in ("", ".", ".."):
+            raise OpenWatchError("invalid stream id", code="invalid_config")
+        return f"{self.base_url}/v1/streams/{quote(stream_id, safe='')}"
+
     async def get_stream(self, stream_id: str) -> dict[str, Any]:
         """``GET /v1/streams/{id}`` — inspect stream status, seq counters, and delay."""
         self._require_open()
-        resp = await self._request_with_retry("GET", f"{self.base_url}/v1/streams/{stream_id}")
+        resp = await self._request_with_retry("GET", self._stream_url(stream_id))
         try:
             data = resp.json()
         except ValueError as exc:
@@ -213,7 +219,7 @@ class OpenWatch:
         self._require_open()
         await self._request_with_retry(
             "DELETE",
-            f"{self.base_url}/v1/streams/{stream_id}",
+            self._stream_url(stream_id),
             ignore_404=True,
         )
 
@@ -223,7 +229,7 @@ class OpenWatch:
         if not self._closed:
             await self._request_with_retry(
                 "DELETE",
-                f"{self.base_url}/v1/streams/{stream_id}",
+                self._stream_url(stream_id),
                 ignore_404=True,
                 allow_retry=False,
                 request_timeout_s=short_timeout,
@@ -231,11 +237,11 @@ class OpenWatch:
             return
         async with httpx.AsyncClient(timeout=short_timeout) as fallback:
             resp = await fallback.delete(
-                f"{self.base_url}/v1/streams/{stream_id}",
+                self._stream_url(stream_id),
                 headers=self._headers(),
             )
             if resp.status_code >= 400 and resp.status_code != 404:
-                raise error_from_http(resp.status_code, resp.text)
+                raise classify_http_error(resp.status_code, resp.text)
 
     async def connect(
         self,

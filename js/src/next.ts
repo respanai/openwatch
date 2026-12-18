@@ -201,11 +201,7 @@ export function createOpenWatchProxy(options: OpenWatchProxyOptions): OpenWatchP
     headers.set("authorization", `Bearer ${key}`);
     let body: BodyInit | undefined;
     if (request.method === "POST") {
-      const limit = maxBody;
-      const declared = Number(request.headers.get("content-length") ?? "0");
-      if (declared > limit)
-        return apiError(413, "payload_too_large", `body exceeds ${limit} bytes`);
-      const read = await readBody(request, limit);
+      const read = await readBody(request, maxBody);
       if (read instanceof Response) return read;
       body = read;
     }
@@ -231,9 +227,6 @@ export function createOpenWatchProxy(options: OpenWatchProxyOptions): OpenWatchP
       clearTimeout(timer);
     } catch (error) {
       clearTimeout(timer);
-      if (error instanceof Error && error.message.startsWith("body exceeds ")) {
-        return apiError(413, "payload_too_large", error.message);
-      }
       const timedOut = error instanceof Error && error.name === "TimeoutError";
       return apiError(
         timedOut ? 504 : 502,
@@ -246,10 +239,6 @@ export function createOpenWatchProxy(options: OpenWatchProxyOptions): OpenWatchP
     for (const name of FORWARD_RESPONSE) {
       const value = upstream.headers.get(name);
       if (value) out.set(name, value);
-    }
-    const ctype = (upstream.headers.get("content-type") ?? "").toLowerCase();
-    if (ctype.includes("ndjson") && upstream.body) {
-      return new Response(upstream.body, { status: upstream.status, headers: out });
     }
     if (upstream.status === 204) {
       return new Response(null, { status: 204, headers: out });

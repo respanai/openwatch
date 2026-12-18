@@ -14,19 +14,17 @@ export {
   type SignalEvent,
   type Verification,
 } from "./events.js";
+export { OpenWatchError } from "./error.js";
+export { type Question, type QuestionKind } from "./questions.js";
 export {
-  FilterEngine,
-  OpenWatch,
-  OpenWatchError,
-  Stream,
-  WebCodecsVp9Encoder,
-  type OpenWatchOptions,
-  type StreamConfig,
+  type Answer,
   type FrameResult,
-  type Question,
-  type QuestionKind,
+  type StreamConfig,
+  type CreateStreamResponse,
   type FilterOptions,
   type StreamState,
-  type Answer,
-  type CreateStreamResponse,
-} from "./streaming.js";
+} from "./protocol.js";
+export { OpenWatch, type OpenWatchOptions } from "./api.js";
+export { FilterEngine } from "./filters.js";
+export { Stream } from "./stream.js";
+export { WebCodecsVp9Encoder } from "./webcodecs.js";

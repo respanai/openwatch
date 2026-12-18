@@ -75,7 +75,7 @@ _STATE_MACHINE_SPEC = _ALL_SPECS["state_machine.json"]
 
 
 def test_all_protocol_spec_files_are_discovered_and_handled() -> None:
-    """S2: Fail loudly if a new spec/protocol/*.json file is added without a test handler."""
+    """Fail loudly if a new spec/protocol/*.json file is added without a test handler."""
     assert set(_ALL_SPECS.keys()) == HANDLED_SPEC_FILES
 
 
@@ -177,7 +177,7 @@ def test_replay_buffer_spec(case: dict[str, Any]) -> None:
 
 
 def test_replay_buffer_single_gop_exceeding_cap_never_leaves_delta_at_head_p7() -> None:
-    """P7: Single GOP exceeding max_frames/max_bytes clears cleanly; head is always keyframe."""
+    """Single GOP exceeding max_frames/max_bytes clears cleanly; head is always keyframe."""
     buf = ReplayBuffer(max_bytes=1024 * 1024, max_frames=3)
     kf = synthetic_vp9_keyframe(320, 240)
     delta = synthetic_vp9_delta()
@@ -219,7 +219,7 @@ def test_close_codes_spec(case: dict[str, Any]) -> None:
     [pytest.param(c, id=f"http-{c['status']}-{c['body_code']}") for c in _HTTP_SPEC["cases"]],
 )
 def test_http_errors_spec(case: dict[str, Any]) -> None:
-    """S2 + P9: Verify HTTP status/body classification matches spec/protocol/http_errors.json."""
+    """Verify HTTP status/body classification matches spec/protocol/http_errors.json."""
     body = json.dumps({"error": case["body_code"], "message": f"test {case['status']}"})
     err = classify_http_error(int(case["status"]), body)
     assert err.status == case["status"]
@@ -232,7 +232,7 @@ def test_http_errors_spec(case: dict[str, Any]) -> None:
     [pytest.param(c, id=c["description"]) for c in _QUESTIONS_SPEC["valid_cases"]],
 )
 def test_questions_valid_spec(case: dict[str, Any]) -> None:
-    """S2: Valid questions from spec/protocol/questions.json pass config & FilterEngine."""
+    """Valid questions from spec/protocol/questions.json pass config & FilterEngine."""
     q = case["question"]
     cfg = build_stream_config(
         None,
@@ -252,7 +252,7 @@ def test_questions_valid_spec(case: dict[str, Any]) -> None:
     [pytest.param(c, id=c["description"]) for c in _QUESTIONS_SPEC["invalid_cases"]],
 )
 def test_questions_invalid_spec(case: dict[str, Any]) -> None:
-    """S2: Invalid questions from spec/protocol/questions.json are rejected with OpenWatchError."""
+    """Invalid questions from spec/protocol/questions.json are rejected with OpenWatchError."""
     q = case["question"]
     with pytest.raises(OpenWatchError) as exc_info:
         build_stream_config(
@@ -269,7 +269,7 @@ def test_questions_invalid_spec(case: dict[str, Any]) -> None:
 
 
 def test_state_machine_spec_constants_and_states() -> None:
-    """S2 + P17: SDK timeouts, queue limits, retry statuses, and states match state_machine.json."""
+    """SDK timeouts, queue limits, retry statuses, and states match state_machine.json."""
     assert set(get_args(StreamState)) == set(_STATE_MACHINE_SPEC["states"])
 
     timeouts = _STATE_MACHINE_SPEC["timeouts_s"]
@@ -288,7 +288,7 @@ def test_state_machine_spec_constants_and_states() -> None:
 
 
 def test_handshake_503_and_429_are_retryable_in_v2_py1() -> None:
-    """PY1: HTTP 429 and 503 on WS upgrade map to retryable close dispositions in v2."""
+    """HTTP 429 and 503 on WS upgrade map to retryable close dispositions in v2."""
 
     class _Resp:
         def __init__(self, status_code: int) -> None:
@@ -299,6 +299,10 @@ def test_handshake_503_and_429_are_retryable_in_v2_py1() -> None:
         def __init__(self, status_code: int) -> None:
             self.response = _Resp(status_code)
 
+    forbidden = _ws_closed_from_handshake_exc(_Exc(403))
+    assert forbidden is not None
+    assert forbidden.http_status == 403
+    assert classify_close_code(forbidden.code).error_code == "unauthorized"
     for status in (429, 503, 502, 504, 500):
         closed = _ws_closed_from_handshake_exc(_Exc(status))
         assert closed is not None
@@ -309,7 +313,7 @@ def test_handshake_503_and_429_are_retryable_in_v2_py1() -> None:
 
 
 def test_ws_attach_url_replaces_existing_token_and_ack_py2() -> None:
-    """PY2: build_ws_attach_url replaces token and ack instead of duplicating query params."""
+    """build_ws_attach_url replaces token and ack instead of duplicating query params."""
     url = build_ws_attach_url(
         "wss://example.com/v1/streams/s1/ws?foo=1&token=old&ack=99&bar=2",
         "new_tok",
@@ -334,7 +338,7 @@ def test_ws_attach_url_replaces_existing_token_and_ack_py2() -> None:
         json.dumps({"type": 5}),
         json.dumps({"type": "ack"}),
         json.dumps({"type": "ack", "seq": True}),
-        json.dumps({"type": "result", "answers": []}),  # PY2: missing seq
+        json.dumps({"type": "result", "answers": []}),  # missing seq
         json.dumps({"type": "result", "seq": 0, "answers": "bad"}),
         json.dumps({"type": "result", "seq": 0, "answers": [{"question": "door", "value": None}]}),
         json.dumps(
@@ -388,7 +392,7 @@ def test_ws_attach_url_replaces_existing_token_and_ack_py2() -> None:
     ],
 )
 def test_validate_server_message_rejects_malformed_p2_py2(raw: str | bytes) -> None:
-    """P2 + PY2: Strict validation rejects malformed JSON, missing seq, and bad answer types."""
+    """Strict validation rejects malformed JSON, missing seq, and bad answer types."""
     kinds = {"door": "yes_no", "people": "count"}
     with pytest.raises(OpenWatchError) as exc_info:
         validate_server_message(raw, kinds)
@@ -396,7 +400,7 @@ def test_validate_server_message_rejects_malformed_p2_py2(raw: str | bytes) -> N
 
 
 def test_validate_server_message_ignores_unknown_type_n7() -> None:
-    """N7: Forward-compatible unknown server message types are ignored without protocol_error."""
+    """Forward-compatible unknown server message types are ignored without protocol_error."""
     kinds = {"door": "yes_no"}
     mtype, payload = validate_server_message(
         json.dumps({"type": "stats", "fps": 5, "dropped": 0}),
@@ -470,3 +474,8 @@ def test_ivf_rejects_truncated_tail() -> None:
     for partial in [b"\x02", b"\x02" + bytes(11) + b"x"]:
         with pytest.raises(OpenWatchError, match="truncated"):
             parse_ivf_frames(header + partial)
+
+
+def test_unknown_filter_name_is_rejected() -> None:
+    with pytest.raises(OpenWatchError, match="debouce"):
+        FilterEngine([{"id": "door", "type": "yes_no", "text": "Open?"}], {"door": {"debouce": 1}})

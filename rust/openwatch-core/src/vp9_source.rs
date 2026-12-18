@@ -153,9 +153,11 @@ impl Vp9Source {
         }
         let mut frame = vec![0; size];
         reader.read_exact(&mut frame).await?;
-        let info =
-            parse_vp9_header(&frame).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
-        if first && !info.is_keyframe {
+        if first
+            && !parse_vp9_header(&frame)
+                .map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?
+                .is_keyframe
+        {
             return Err(invalid("expected initial VP9 keyframe"));
         }
         Ok(frame)

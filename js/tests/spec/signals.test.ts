@@ -230,7 +230,7 @@ for (const file of files) {
     }
   });
 
-  describe(`v2 FilterEngine (S3): ${file}`, () => {
+  describe(`v2 FilterEngine: ${file}`, () => {
     for (const c of cases) {
       it(c.description, () => {
         if (c.raises) {

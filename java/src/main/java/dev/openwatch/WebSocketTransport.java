@@ -27,28 +27,24 @@ final class WebSocketTransport {
     record WsClosed(WebSocket ws, int code, String reason) implements LoopEvent {}
     record WsError(WebSocket ws, Throwable error) implements LoopEvent {}
 
-    static boolean sendBinarySync(WebSocket ws, byte[] data) {
+    private static boolean send(java.util.function.Supplier<CompletableFuture<WebSocket>> action) {
         try {
-            ws.sendBinary(ByteBuffer.wrap(data), true).get(10, TimeUnit.SECONDS);
+            action.get().get(10, TimeUnit.SECONDS);
             return true;
-        } catch (Exception e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (Exception failed) {
             return false;
         }
     }
 
+    static boolean sendBinarySync(WebSocket ws, byte[] data) {
+        return send(() -> ws.sendBinary(ByteBuffer.wrap(data), true));
+    }
+
     static boolean sendTextSync(WebSocket ws, String text) {
-        try {
-            ws.sendText(text, true).get(10, TimeUnit.SECONDS);
-            return true;
-        } catch (Exception e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            return false;
-        }
+        return send(() -> ws.sendText(text, true));
     }
 
     static void closeQuietly(WebSocket ws) {
@@ -58,6 +54,7 @@ final class WebSocketTransport {
                 ws.sendClose(WebSocket.NORMAL_CLOSURE, "").get(1, TimeUnit.SECONDS);
             }
         } catch (Exception ignored) {
+            if (ignored instanceof InterruptedException) Thread.currentThread().interrupt();
             try {
                 ws.abort();
             } catch (Exception ignored2) {
@@ -186,6 +183,17 @@ final class WebSocketTransport {
     }
 
     static final class StreamListener implements WebSocket.Listener {
+        // Listener callbacks update read activity even when the delivery queue is busy.
+        private volatile long lastRead = System.nanoTime();
+        private long lastPing = lastRead;
+
+        boolean heartbeat(WebSocket socket, long now) {
+            if (now - lastRead >= TimeUnit.SECONDS.toNanos(30)) return false;
+            if (now - lastPing < TimeUnit.SECONDS.toNanos(15)) return true;
+            lastPing = now;
+            return send(() -> socket.sendPing(ByteBuffer.allocate(0)));
+        }
+
         private final StringBuilder textBuf = new StringBuilder();
         private final LinkedBlockingQueue<LoopEvent> staging = new LinkedBlockingQueue<>();
         private LinkedBlockingQueue<LoopEvent> target = staging;
@@ -213,6 +221,7 @@ final class WebSocketTransport {
 
         @Override
         public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+            lastRead = System.nanoTime();
             textBuf.append(data);
             if (last) {
                 String complete = textBuf.toString();
@@ -225,18 +234,21 @@ final class WebSocketTransport {
 
         @Override
         public CompletionStage<?> onBinary(WebSocket webSocket, ByteBuffer data, boolean last) {
+            lastRead = System.nanoTime();
             webSocket.request(1);
             return null;
         }
 
         @Override
         public CompletionStage<?> onPing(WebSocket webSocket, ByteBuffer message) {
+            lastRead = System.nanoTime();
             webSocket.request(1);
             return null;
         }
 
         @Override
         public CompletionStage<?> onPong(WebSocket webSocket, ByteBuffer message) {
+            lastRead = System.nanoTime();
             webSocket.request(1);
             return null;
         }

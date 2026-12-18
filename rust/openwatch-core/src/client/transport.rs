@@ -8,12 +8,17 @@ fn handshake_error(error: tokio_tungstenite::tungstenite::Error) -> OpenWatchErr
     OpenWatchError::Transport(format!("WebSocket connect failed: {error}"))
 }
 
-pub(super) fn build_ws_attach_url(ws_url: &str, token: &str, ack: u64) -> Result<String> {
+pub(super) fn build_ws_attach_url(ws_url: &str, token: &str, ack: u64) -> Result<Url> {
     let mut url = Url::parse(ws_url)
         .map_err(|e| OpenWatchError::InvalidConfig(format!("invalid ws_url '{ws_url}': {e}")))?;
     let existing: Vec<(String, String)> = url
         .query_pairs()
-        .filter(|(k, _)| k != "token" && k != "ack")
+        .filter(|(k, _)| {
+            !matches!(
+                k.as_ref(),
+                "token" | "ack" | "image_base" | "image_elapsed_ms"
+            )
+        })
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
     {
@@ -26,7 +31,7 @@ pub(super) fn build_ws_attach_url(ws_url: &str, token: &str, ack: u64) -> Result
             .append_pair("token", token)
             .append_pair("ack", &ack.to_string());
     }
-    Ok(url.to_string())
+    Ok(url)
 }
 
 pub(super) fn close_code_to_error(code: u16, reason: String) -> OpenWatchError {
@@ -81,7 +86,9 @@ async fn await_ack(ws: &mut WsStream, deadline: Instant, resuming: bool) -> Resu
                 }
             },
             Some(Ok(Message::Ping(p))) => {
-                let _ = ws.send(Message::Pong(p)).await;
+                if !send_message(ws, Message::Pong(p)).await {
+                    return Err(OpenWatchError::Transport("failed to send pong".into()));
+                }
             }
             Some(Ok(Message::Pong(_))) => {}
             Some(Ok(Message::Close(frame))) => {

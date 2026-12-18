@@ -23,4 +23,4 @@ async function consume(stream: import("openwatch").Stream) {
 | `EventFired` | A moment passed the configured thresholds. |
 | `CountChanged` | The smoothed count changed enough to pass the deadband. |
 
-`stream.values` reports filtered observations. For actions that require confirmation, consume [verified events](features.md). Event and result queues are bounded. Read them promptly, including while closing the stream.
+`stream.values` reports filtered observations. For actions that require confirmation, consume [verified events](features.md). In Python and TypeScript, both the event and result readers raise the terminal stream error after queued items drain. Event and result queues are bounded. Read them promptly, including while closing the stream.

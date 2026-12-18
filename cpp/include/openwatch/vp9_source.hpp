@@ -22,6 +22,10 @@ class Vp9Source {
 public:
     explicit Vp9Source(const std::string& source, Vp9SourceOptions options = {});
     ~Vp9Source();
+    Vp9Source(Vp9Source&&) noexcept;
+    Vp9Source& operator=(Vp9Source&&) noexcept;
+    Vp9Source(const Vp9Source&) = delete;
+    Vp9Source& operator=(const Vp9Source&) = delete;
     Vp9Backend backend() const noexcept;
     /// Returns nullopt on clean EOF. Throws on a broken stream.
     std::optional<std::vector<uint8_t>> next_frame();

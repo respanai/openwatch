@@ -3,8 +3,8 @@
 Covers VP9 header parsing & framing, GStreamer source settings, FFmpeg VP9 encoding,
 the pure Python 8-filter :class:`FilterEngine`, and live async HTTP + WebSocket
 streaming against an in-process ``aiohttp.web`` mock server (normal VP9 flow,
-filter events/values/timeline, ``send_image``, H4 reconnect replay without duplicates,
-and H5 fail-fast on non-retryable close codes + persistent ``hold_seconds`` deadline).
+filter events/values/timeline, ``send_image``, reconnect replay without duplicates,
+and fail-fast on non-retryable close codes + persistent ``hold_seconds`` deadline).
 """
 
 from __future__ import annotations
@@ -670,7 +670,7 @@ async def test_abnormal_drain_preserves_queued_results_and_error() -> None:
 
 @pytest.mark.asyncio
 async def test_v2_reconnect_h4_no_duplicate_frames_queued_during_reconnect() -> None:
-    """H4: frames sent while reconnecting are replayed once and never duplicated from cmd queue."""
+    """frames sent while reconnecting are replayed once and never duplicated from cmd queue."""
     resume_gate = asyncio.Event()
     state = MockServerState(
         drop_once_after_seq=1,
@@ -703,7 +703,7 @@ async def test_v2_reconnect_h4_no_duplicate_frames_queued_during_reconnect() -> 
             # Now let connection #1 complete its initial ack + replay.
             resume_gate.set()
 
-            # Server replays results for [0, 1, 2] on connection #1, but P4 drops duplicate seq=0.
+            # The server replays results [0, 1, 2] on connection #1; the client drops seq=0.
             seen_after_drop: list[int] = []
             for _ in range(2):
                 res = await stream.receive(wait_s=3.0)
@@ -725,7 +725,7 @@ async def test_v2_reconnect_h4_no_duplicate_frames_queued_during_reconnect() -> 
 
 @pytest.mark.asyncio
 async def test_v2_close_code_4001_fail_fast_h5() -> None:
-    """H5: non-retryable close code (4001) fails immediately instead of waiting hold_seconds."""
+    """non-retryable close code (4001) fails immediately instead of waiting hold_seconds."""
     state = MockServerState(
         drop_once_after_seq=0,
         close_code_on_reconnect=4001,
@@ -751,7 +751,7 @@ async def test_v2_close_code_4001_fail_fast_h5() -> None:
 
 @pytest.mark.asyncio
 async def test_v2_active_close_code_4004_fail_fast_h5() -> None:
-    """H5: non-retryable close code (4004) on active WS fails immediately without reconnecting."""
+    """non-retryable close code (4004) on active WS fails immediately without reconnecting."""
     state = MockServerState(
         close_code_on_seq={0: 4004},
         hold_seconds=60.0,
@@ -776,7 +776,7 @@ async def test_v2_active_close_code_4004_fail_fast_h5() -> None:
 
 @pytest.mark.asyncio
 async def test_v2_hold_seconds_deadline_persists_h5() -> None:
-    """H5: repeated retryable 1011 drops expire cleanly once hold_seconds elapses."""
+    """repeated retryable 1011 drops expire cleanly once hold_seconds elapses."""
     state = MockServerState(always_drop_with=1011, hold_seconds=0.35)
     async with run_mock_v2_server(state) as base_url:
         start = time.monotonic()
@@ -796,7 +796,7 @@ async def test_v2_hold_seconds_deadline_persists_h5() -> None:
 
 @pytest.mark.asyncio
 async def test_v2_post_create_idempotency_and_safe_retries_n3_n12() -> None:
-    """N3 & N12: POST /v1/streams sends Idempotency-Key, retries 429/503 only; DELETE no retry."""
+    """POST /v1/streams sends Idempotency-Key, retries 429/503 only; DELETE no retry."""
     import uuid
 
     post_calls: list[dict[str, Any]] = []
@@ -859,7 +859,7 @@ async def test_v2_post_create_idempotency_and_safe_retries_n3_n12() -> None:
                 assert exc_info.value.status == status
                 assert len(post_calls) == 1
 
-            # N12: delete_stream_best_effort makes a single attempt (no retry loop on 500).
+            # delete_stream_best_effort makes a single attempt (no retry loop on 500).
             delete_calls = 0
             with pytest.raises(OpenWatchError):
                 await client.delete_stream_best_effort("str_n3_2")
@@ -870,9 +870,10 @@ async def test_v2_post_create_idempotency_and_safe_retries_n3_n12() -> None:
 
 @pytest.mark.asyncio
 async def test_v2_idle_stream_stale_reconnect_deadline_n4_and_unknown_type_n7() -> None:
-    """N4 + N7: idle stream resets stale reconnect_deadline and ignores unknown server types."""
+    """idle stream resets stale reconnect_deadline and ignores unknown server types."""
     ws_connections = 0
-    drop_first_done = asyncio.Event()
+    reattached = asyncio.Event()
+    resumed = asyncio.Event()
     drop_second_ready = asyncio.Event()
     base_url_holder: list[str] = []
 
@@ -883,7 +884,7 @@ async def test_v2_idle_stream_stale_reconnect_deadline_n4_and_unknown_type_n7() 
                 "id": "str_n4",
                 "ws_url": f"{ws_base}/v1/streams/str_n4/ws",
                 "token": "tok_n4",
-                "hold_seconds": 0.25,
+                "hold_seconds": 0.5,
             },
             status=201,
         )
@@ -898,7 +899,7 @@ async def test_v2_idle_stream_stale_reconnect_deadline_n4_and_unknown_type_n7() 
         conn_idx = ws_connections
         ws_connections += 1
 
-        # N7: send unknown forward-compatible message before initial ack.
+        # send unknown forward-compatible message before initial ack.
         await ws.send_json({"type": "stats", "fps": 5})
         await ws.send_json({"type": "ack", "seq": 0})
         await ws.send_json({"type": "telemetry", "gpu": 0.2})
@@ -907,14 +908,14 @@ async def test_v2_idle_stream_stale_reconnect_deadline_n4_and_unknown_type_n7() 
             # Drop immediately while idle (server_ack == 0).
             await asyncio.sleep(0.02)
             await ws.close(code=1011, message=b"first idle drop")
-            drop_first_done.set()
             return ws
         if conn_idx == 1:
-            # Stay attached & idle for longer than hold_seconds (0.25s), then drop again!
+            reattached.set()
             await drop_second_ready.wait()
             await ws.close(code=1011, message=b"second drop after idle hold")
             return ws
 
+        resumed.set()
         # Third connection: answer frames normally.
         async for msg in ws:
             if msg.type == WSMsgType.BINARY:
@@ -956,14 +957,13 @@ async def test_v2_idle_stream_stale_reconnect_deadline_n4_and_unknown_type_n7() 
                 questions=[{"id": "door", "text": "is the door open?", "type": "yes_no"}],
             ) as stream,
         ):
-            await asyncio.wait_for(drop_first_done.wait(), timeout=2.0)
-            # Wait for reconnect #1 to attach and stay idle past hold_seconds (0.25s).
-            await asyncio.sleep(0.45)
+            await asyncio.wait_for(reattached.wait(), timeout=2)
+            # Measure the idle window from reattachment, independent of retry backoff.
+            await asyncio.sleep(0.6)
             assert stream.state == "open"
             drop_second_ready.set()
-            await asyncio.sleep(0.3)
-            # N4: stream must reconnect cleanly instead of failing with stale deadline.
-            assert stream.state == "open"
+            await asyncio.wait_for(resumed.wait(), timeout=2)
+            # A successful round trip proves the new attachment is usable.
             assert await stream.send_vp9(synthetic_vp9_keyframe(320, 240)) == 0
             res = await stream.receive(wait_s=3.0)
             assert res is not None
@@ -975,7 +975,7 @@ async def test_v2_idle_stream_stale_reconnect_deadline_n4_and_unknown_type_n7() 
 
 @pytest.mark.asyncio
 async def test_v2_bad_probs_protocol_error_before_ack_and_concurrent_waiters_p2_n18() -> None:
-    """P2 & N18: bad probs fails with protocol_error before ack; concurrent waiters all wake."""
+    """bad probs fails with protocol_error before ack; concurrent waiters all wake."""
     base_url_holder: list[str] = []
     send_bad_probs = True
 
@@ -1050,11 +1050,10 @@ async def test_v2_bad_probs_protocol_error_before_ack_and_concurrent_waiters_p2_
                 await asyncio.sleep(0.02)
                 await stream.send_vp9(synthetic_vp9_keyframe(320, 240))
                 res_list = await asyncio.gather(w1, w2, return_exceptions=True)
-                ev_list = await asyncio.gather(e1, e2)
-                for r in res_list:
+                ev_list = await asyncio.gather(e1, e2, return_exceptions=True)
+                for r in [*res_list, *ev_list]:
                     assert isinstance(r, OpenWatchError)
                     assert r.code == "protocol_error"
-                assert ev_list == [None, None]
                 assert stream.client_ack == 0
 
             # Part 2: clean close wakes all concurrent receive/receive_event waiters with None.

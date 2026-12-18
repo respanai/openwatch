@@ -68,10 +68,8 @@ func (s *Stream) replayFrames(ctx context.Context, conn *websocket.Conn, seq uin
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		encoded, err := EncodeV2FrameAt(frame.Seq, frame.VP9, frame.TMS)
-		if err != nil {
-			return nil, fmt.Errorf("cannot replay VP9 frame %d: %w", frame.Seq, err)
-		}
+		encoded := packFrame(frame.Seq, frame.VP9, frame.TMS)
+		var err error
 		writeDeadline := time.Now().Add(DefaultWSWriteTimeout)
 		if deadline.Before(writeDeadline) {
 			writeDeadline = deadline

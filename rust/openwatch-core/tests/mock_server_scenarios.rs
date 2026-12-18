@@ -1,5 +1,5 @@
 //! Shared out-of-process `spec/mock-server/server.mjs` integration tests covering
-//! all Span-03 v2 scenarios and P1–P16 invariants.
+//! all Span-03 v2 scenarios.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
@@ -228,10 +228,7 @@ async fn mock_scenario_replay_duplicate_result_dedupes_p4() {
         .await
         .unwrap()
         .expect("expected seq 2");
-    assert_eq!(
-        r1.seq, 1,
-        "P4: duplicate seq=0 must be dropped before delivery"
-    );
+    assert_eq!(r1.seq, 1, "duplicate seq=0 must be dropped before delivery");
     assert_eq!(r2.seq, 2);
 
     stream.close().await.unwrap();
@@ -258,11 +255,11 @@ async fn mock_scenario_ack_then_drop_loop_respects_persistent_hold_deadline_p3()
     let res = stream.receive_result(Some(Duration::from_secs(5))).await;
     assert!(
         res.is_err(),
-        "P3: ack_then_drop_loop must fail after hold_seconds, got {res:?}"
+        "ack_then_drop_loop must fail after hold_seconds, got {res:?}"
     );
     assert!(
         start.elapsed() < Duration::from_secs(4),
-        "P3: took too long ({:?})",
+        "took too long ({:?})",
         start.elapsed()
     );
     assert_eq!(stream.state(), StreamState::Failed);
@@ -282,7 +279,7 @@ async fn mock_scenario_fatal_on_connect_4001_fails_connect_and_deletes_p5() {
         )
         .await
         .err()
-        .expect("P5: fatal_on_connect_4001 must fail connect()");
+        .expect("fatal_on_connect_4001 must fail connect()");
     assert!(
         matches!(
             err,
@@ -299,7 +296,7 @@ async fn mock_scenario_fatal_on_connect_4001_fails_connect_and_deletes_p5() {
     assert_eq!(
         inspected["deleted"],
         json!(true),
-        "P5: failed connect() must DELETE the created stream"
+        "failed connect() must DELETE the created stream"
     );
 }
 
@@ -348,10 +345,10 @@ async fn mock_scenario_clean_close_1000_rejects_further_sends_p1_p14() {
     assert_eq!(stream.state(), StreamState::Closed);
     assert!(stream.last_error().is_none());
 
-    // P1: send_vp9 after clean server end MUST fail immediately.
+    // send_vp9 after clean server end MUST fail immediately.
     assert!(
         stream.send_vp9(delta).is_err(),
-        "P1: send_vp9 must fail after stream ends"
+        "send_vp9 must fail after stream ends"
     );
 
     stream.close().await.unwrap();
@@ -375,7 +372,7 @@ async fn mock_scenario_bad_answer_fails_with_protocol_error_p2() {
     let err = stream
         .receive_result(Some(Duration::from_secs(3)))
         .await
-        .expect_err("P2: bad_answer must fail stream with protocol error");
+        .expect_err("bad_answer must fail stream with protocol error");
     assert!(
         matches!(err, OpenWatchError::Protocol(_)),
         "expected Protocol error, got {err:?}"
@@ -385,7 +382,7 @@ async fn mock_scenario_bad_answer_fails_with_protocol_error_p2() {
     assert_eq!(
         stream.client_ack(),
         0,
-        "P2: client_ack must NOT advance past a malformed message"
+        "client_ack must NOT advance past a malformed message"
     );
 
     stream.close().await.unwrap();
@@ -409,7 +406,7 @@ async fn mock_scenario_malformed_message_fails_with_protocol_error_p2() {
     let err = stream
         .receive_result(Some(Duration::from_secs(3)))
         .await
-        .expect_err("P2: malformed_message must fail stream with protocol error");
+        .expect_err("malformed_message must fail stream with protocol error");
     assert!(
         matches!(err, OpenWatchError::Protocol(_)),
         "expected Protocol error, got {err:?}"
@@ -435,7 +432,7 @@ async fn mock_scenario_cold_start_429_retries_and_succeeds_p9() {
             BTreeMap::new(),
         )
         .await
-        .expect("P9: connect() must retry HTTP 429 and succeed");
+        .expect("connect() must retry HTTP 429 and succeed");
 
     let kf = synthetic_vp9_keyframe(640, 480, &[1]);
     stream.send_vp9(kf).unwrap();
@@ -556,7 +553,7 @@ async fn p10_concurrent_send_vp9_preserves_wire_order() {
     assert_eq!(
         inspected["out_of_order_seqs"],
         json!([]),
-        "P10: concurrent senders must never put frames on the wire out of order"
+        "concurrent senders must never put frames on the wire out of order"
     );
     assert_eq!(inspected["vp9_errors"], json!([]));
 
@@ -588,7 +585,7 @@ async fn p11_close_during_reconnect_cancels_promptly() {
     let elapsed = close_start.elapsed();
     assert!(
         elapsed < Duration::from_secs(2),
-        "P11: close() during reconnect took {elapsed:?} (expected < 2s)"
+        "close() during reconnect took {elapsed:?} (expected < 2s)"
     );
     assert_eq!(stream.state(), StreamState::Closed);
 
@@ -597,6 +594,6 @@ async fn p11_close_during_reconnect_cancels_promptly() {
     let attaches_later = srv.inspect(&sid).await["attach_count"].as_u64().unwrap();
     assert_eq!(
         attaches_after_close, attaches_later,
-        "P11: worker must not keep reattaching after close()"
+        "worker must not keep reattaching after close()"
     );
 }

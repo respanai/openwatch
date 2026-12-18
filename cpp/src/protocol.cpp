@@ -9,6 +9,23 @@
 namespace openwatch {
 namespace detail {
 
+std::string url_encode_param(const std::string& value) {
+    static const char* hex = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(value.size());
+    for (unsigned char c : value) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('%');
+            out.push_back(hex[(c >> 4) & 0x0F]);
+            out.push_back(hex[c & 0x0F]);
+        }
+    }
+    return out;
+}
+
 ServerMessage parse_message(const std::string& text) {
     auto fields = nlohmann::json::parse(text);
     if (!fields.is_object() || !fields.contains("type") || !fields["type"].is_string()) {
@@ -37,8 +54,8 @@ bool is_finite_number(const nlohmann::json& v) {
     return std::isfinite(d);
 }
 
-/// Strict validation of a Span-03 v2 FrameResult `answers` array (P2).
-bool validate_result_answers(const nlohmann::json& answers, std::string& err_out) {
+/// Strict validation of a Span-03 v2 FrameResult `answers` array.
+static bool validate_result_answers(const nlohmann::json& answers, std::string& err_out) {
     if (!answers.is_array()) {
         err_out = "result.answers must be an array";
         return false;
@@ -117,6 +134,36 @@ bool validate_result_answers(const nlohmann::json& answers, std::string& err_out
     }
     return true;
 }
+
+nlohmann::json parse_result(nlohmann::json fields) {
+    if (!fields.contains("seq") || !fields["seq"].is_number_unsigned()) {
+        throw OpenWatchError(ErrorCode::Protocol, "expected non-negative result seq");
+    }
+    auto& latency = fields["latency_ms"];
+    if (latency.is_null()) latency = 0.0;
+    if (!is_finite_number(latency)) {
+        throw OpenWatchError(ErrorCode::Protocol, "latency_ms must be a number");
+    }
+    auto& error = fields["error"];
+    if (!error.is_null() && !error.is_string()) error = error.dump();
+    if (!fields.contains("answers") && !error.is_null()) fields["answers"] = nlohmann::json::array();
+    std::string reason;
+    if (!validate_result_answers(fields["answers"], reason)) {
+        throw OpenWatchError(ErrorCode::Protocol, reason);
+    }
+    nlohmann::json result{
+        {"seq", fields["seq"]}, {"latency_ms", latency},
+        {"answers", std::move(fields["answers"])}, {"error", std::move(error)},
+    };
+    if (fields.contains("client_seq")) {
+        if (!fields["client_seq"].is_number_unsigned()) {
+            throw OpenWatchError(ErrorCode::Protocol, "invalid client_seq");
+        }
+        result["client_seq"] = fields["client_seq"];
+    }
+    return result;
+}
+
 
 } // namespace detail
 
@@ -258,7 +305,7 @@ static void validate_fields(const nlohmann::json& config) {
                 "question '" + id + "' missing type"
             );
         }
-        // CP3: Reject unknown question types and duplicate choices.
+        // Reject unknown question types and duplicate choices.
         const auto& kind = q["type"];
         if (kind.is_string()) {
             std::string ks = kind.get<std::string>();

@@ -24,7 +24,8 @@ pub use protocol::{
     Heatmap, Kind, Point, Question, Rect, ServerMsg, StreamConfig, StreamState, StreamStatus,
     Value, ACK_INTERVAL_S, DEFAULT_BASE_URL, DEFAULT_HOLD_SECONDS, DEFAULT_MODEL,
     END_DRAIN_TIMEOUT_S, HTTP_REQUEST_TIMEOUT_S, HTTP_RETRY_STATUSES, MAX_EVENT_QUEUE,
-    MAX_OUTBOUND_QUEUE, MAX_RESULT_QUEUE, WS_CONNECT_TIMEOUT_S,
+    MAX_OUTBOUND_QUEUE, MAX_RESULT_QUEUE, WS_CONNECT_TIMEOUT_S, WS_PING_INTERVAL_S,
+    WS_READ_TIMEOUT_S, WS_WRITE_TIMEOUT_S,
 };
 pub use replay_buffer::{BufferedFrame, ReplayBuffer};
 pub use vp9::{

@@ -36,16 +36,6 @@ impl ErrorCode {
             | "service_unavailable"
             | "gateway_timeout"
             | "server_error" => Self::Server,
-            "" => match status {
-                Some(401) | Some(403) => Self::Unauthorized,
-                Some(404) => Self::NotFound,
-                Some(409) => Self::AlreadyAttached,
-                Some(429) => Self::NoRoom,
-                Some(402) => Self::OutOfCredits,
-                Some(400) | Some(422) => Self::BadRequest,
-                Some(s) if s >= 500 => Self::Server,
-                _ => Self::Other("unknown".to_string()),
-            },
             other => match status {
                 Some(401) | Some(403) => Self::Unauthorized,
                 Some(404) => Self::NotFound,
@@ -54,6 +44,7 @@ impl ErrorCode {
                 Some(402) => Self::OutOfCredits,
                 Some(400) | Some(422) => Self::BadRequest,
                 Some(s) if s >= 500 => Self::Server,
+                _ if other.is_empty() => Self::Other("unknown".to_string()),
                 _ => Self::Other(other.to_string()),
             },
         }

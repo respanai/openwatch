@@ -246,7 +246,10 @@ func floatPtr(v float64) *float64 {
 // RoundHalfToEven rounds x to the nearest integer with ties to even
 // (matching Python's round() semantics pinned by spec/signals/).
 func RoundHalfToEven(x float64) float64 {
-	return math.RoundToEven(x)
+	if r := math.RoundToEven(x); r != 0 {
+		return r
+	}
+	return 0
 }
 
 // EventMachine filters moment observations with throttle and min_conf.

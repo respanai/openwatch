@@ -6,6 +6,9 @@
 
 namespace openwatch::detail {
 
+std::string url_encode_param(const std::string& value);
+std::vector<uint8_t> pack_frame(uint64_t seq, const uint8_t* data, size_t len, uint64_t t_ms);
+
 struct ServerMessage {
     std::string type;
     nlohmann::json fields;
@@ -18,6 +21,6 @@ FrameResult typed_result(const nlohmann::json& fields);
 Values typed_values(const nlohmann::json& fields);
 ServerMessage parse_message(const std::string& text);
 bool is_finite_number(const nlohmann::json& value);
-bool validate_result_answers(const nlohmann::json& answers, std::string& error);
+nlohmann::json parse_result(nlohmann::json fields);
 
 } // namespace openwatch::detail

@@ -235,7 +235,7 @@ func attachStream(
 		state:      StreamStateOpen,
 		outbound:   newOutboundQueue(MaxOutboundQueueSize),
 		results:    newBoundedQueue[FrameResult](MaxResultQueueSize),
-		events:     newBoundedQueue[StreamEvent](MaxEventQueueSize),
+		events:     newEventQueue(MaxEventQueueSize),
 		endReqCh:   make(chan struct{}),
 		workerDone: make(chan struct{}),
 		closeDone:  make(chan struct{}),

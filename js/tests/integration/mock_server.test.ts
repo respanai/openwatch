@@ -2,7 +2,6 @@
  * End-to-end integration test suite against the shared out-of-process Span-03 v2
  * scenario mock server (`../spec/mock-server/server.mjs --port 0`).
  *
- * Covers S2, P1-P5, P7-P9, P11-P14, P16-P17, TS1-TS3.
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -177,9 +176,9 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     expect(stream.state).toBe("closed");
     expect(stream.error).toBeNull();
 
-    // P1: send fails immediately after close.
+    // send fails immediately after close.
     expect(() => stream.sendVp9(kf)).toThrow(OpenWatchError);
-    // P13: subsequent receive / receiveEvent resolve null without hanging.
+    // subsequent receive / receiveEvent resolve null without hanging.
     expect(await stream.receive(1000)).toBeNull();
     expect(await stream.receive(1000)).toBeNull();
 
@@ -224,7 +223,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     await stream.close();
   });
 
-  it("scenario: replay_duplicate_result (P4) — drops seq < clientAck before delivery and filters", async () => {
+  it("scenario: replay_duplicate_result — drops seq < clientAck before delivery and filters", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       questions: [{ id: "people", text: "how many people?", type: "count" }],
@@ -250,7 +249,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     await stream.close();
   });
 
-  it("scenario: ack_then_drop_loop (P3) — persistent hold deadline terminates instead of looping", async () => {
+  it("scenario: ack_then_drop_loop — persistent hold deadline terminates instead of looping", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
@@ -268,15 +267,14 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     expect(stream.state).toBe("failed");
     expect(stream.error).toBeInstanceOf(OpenWatchError);
 
-    // P1: send fails immediately after failure.
+    // send fails immediately after failure.
     expect(() => stream.sendVp9(kf)).toThrow(OpenWatchError);
-    // P13: subsequent receiveEvent returns null without hanging.
-    expect(await stream.receiveEvent(1000)).toBeNull();
+    await expect(stream.receiveEvent(1000)).rejects.toBe(stream.error);
 
     await stream.close();
   });
 
-  it("scenario: fatal_on_connect_4001 (P5, TS1) — connect() fails and DELETEs stream", async () => {
+  it("scenario: fatal_on_connect_4001 — connect() fails and DELETEs stream", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     await expect(
       client.connect({
@@ -302,7 +300,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     expect(found!.deleted).toBe(true);
   });
 
-  it("scenario: clean_close_1000 (P1, P13, P14, TS3) — transitions to closed, rejects sends, never hangs", async () => {
+  it("scenario: clean_close_1000 — transitions to closed, rejects sends, never hangs", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
@@ -319,12 +317,12 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
 
     // Stream ended cleanly via server ended + close 1000.
     expect(await stream.receive(3000)).toBeNull();
-    // P13: second receive() must also resolve null immediately, never hang.
+    // second receive() must also resolve null immediately, never hang.
     expect(await stream.receive(1000)).toBeNull();
     expect(stream.state).toBe("closed");
     expect(stream.error).toBeNull();
 
-    // P1: sendVp9 & sendImage throw immediately once server closed stream.
+    // sendVp9 & sendImage throw immediately once server closed stream.
     expect(() => stream.sendVp9(delta)).toThrow(OpenWatchError);
     expect(() => stream.sendImage(new Uint8Array([0xff, 0xd8]))).toThrow(OpenWatchError);
 
@@ -341,7 +339,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     await stream.close();
   });
 
-  it("scenario: bad_answer (P2) — rejects wrongly typed answer values with fatal_protocol", async () => {
+  it("scenario: bad_answer — rejects wrongly typed answer values with fatal_protocol", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       questions: [
@@ -359,12 +357,12 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     expect(stream.state).toBe("failed");
     expect(stream.error?.code).toBe("fatal_protocol");
     expect(() => stream.sendVp9(delta)).toThrow(OpenWatchError);
-    expect(await stream.receiveEvent(1000)).toBeNull();
+    await expect(stream.receiveEvent(1000)).rejects.toBe(stream.error);
 
     await stream.close();
   });
 
-  it("scenario: malformed_message (P2) — value:null transitions stream to failed without crashing Node", async () => {
+  it("scenario: malformed_message — value:null transitions stream to failed without crashing Node", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
@@ -382,7 +380,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     await stream.close();
   });
 
-  it("scenario: cold_start_429 (P9) — retries HTTP 429 with backoff and succeeds", async () => {
+  it("scenario: cold_start_429 — retries HTTP 429 with backoff and succeeds", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
@@ -397,7 +395,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     await stream.close();
   });
 
-  it("scenario: permanent_4001_on_reconnect (P16) — fails immediately on 4001 during reconnect", async () => {
+  it("scenario: permanent_4001_on_reconnect — fails immediately on 4001 during reconnect", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
@@ -417,7 +415,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     await stream.close();
   });
 
-  it("TS1 & TS3: validates config/questions/res BEFORE POST /v1/streams (throws OpenWatchError)", async () => {
+  it("validates config/questions/res BEFORE POST /v1/streams (throws OpenWatchError)", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
 
     await expect(
@@ -445,7 +443,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     expect(resp.status).toBe(404);
   });
 
-  it("TS2 & P8: queues sendImage() during reconnect and flushes on reattach; enforces outbound cap", async () => {
+  it("queues sendImage() during reconnect and flushes on reattach; enforces outbound cap", async () => {
     const receivedImages: number[] = [];
     let attachCount = 0;
 

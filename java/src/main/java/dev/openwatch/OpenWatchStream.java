@@ -134,7 +134,7 @@ public final class OpenWatchStream implements AutoCloseable {
             HttpClient http,
             Protocol.CreateStreamResponse created,
             FilterEngine engine,
-            WebSocket initialWs,
+            Attachment initial,
             long initialServerAck
     ) {
         this.client = client;
@@ -142,9 +142,8 @@ public final class OpenWatchStream implements AutoCloseable {
         this.created = created;
         this.engine = engine;
         this.replay.applyServerAck(initialServerAck);
-        this.workerThread = new Thread(() -> runLoop(initialWs), "openwatch-ws-" + created.id());
+        this.workerThread = new Thread(() -> runLoop(initial), "openwatch-ws-" + created.id());
         this.workerThread.setDaemon(true);
-        this.workerThread.start();
     }
 
     static OpenWatchStream attach(
@@ -155,8 +154,9 @@ public final class OpenWatchStream implements AutoCloseable {
     ) {
         String url = buildWsAttachUrl(created.wsUrl(), created.token(), 0L);
         Attachment attachment = connectAndAwaitAck(http, url, System.nanoTime() + WS_CONNECT_TIMEOUT.toNanos(), false);
-        OpenWatchStream stream = new OpenWatchStream(client, http, created, engine, attachment.socket(), attachment.ack());
+        OpenWatchStream stream = new OpenWatchStream(client, http, created, engine, attachment, attachment.ack());
         attachment.listener().bindTarget(stream.loopQueue);
+        stream.workerThread.start();
         return stream;
     }
 
@@ -227,7 +227,7 @@ public final class OpenWatchStream implements AutoCloseable {
             }
             long seq = replay.push(vp9Bytes, tMs);
             recordTime(seq, tMs);
-            byte[] encoded = Vp9.encodeV2Frame(seq, vp9Bytes, tMs);
+            byte[] encoded = Vp9.packFrame(seq, vp9Bytes, tMs);
             lastPacedNanos = System.nanoTime();
             outboundQueued++;
             loopQueue.offer(new SendFrame(seq, encoded));
@@ -290,6 +290,7 @@ public final class OpenWatchStream implements AutoCloseable {
         }
         if (item.isEnd) {
             resultQueue.offer(ResultItem.END);
+            if (lastError != null) throw lastError;
             return Optional.empty();
         }
         if (item.error != null) {
@@ -544,8 +545,9 @@ public final class OpenWatchStream implements AutoCloseable {
         }
     }
 
-    private void runLoop(WebSocket initialWs) {
-        WebSocket currentWs = initialWs;
+    private void runLoop(Attachment initial) {
+        WebSocket currentWs = initial.socket();
+        StreamListener listener = initial.listener();
         long lastAckTickNanos = System.nanoTime();
         long lastSentAck = 0L;
         long imageBase = 0L;
@@ -632,7 +634,7 @@ public final class OpenWatchStream implements AutoCloseable {
                             boolean sent = true;
                             for (ReplayBuffer.BufferedFrame frame : frames) {
                                 if (isStopping() || !sendBinarySync(newWs,
-                                        Vp9.encodeV2Frame(frame.seq(), frame.vp9(), frame.tMs()))) {
+                                        Vp9.packFrame(frame.seq(), frame.vp9(), frame.tMs()))) {
                                     sent = false;
                                     break;
                                 }
@@ -643,7 +645,8 @@ public final class OpenWatchStream implements AutoCloseable {
                                 replayedUpTo = replayedUpTo == null ? maxSeq : Math.max(replayedUpTo, maxSeq);
                             }
                             currentWs = newWs;
-                            attachment.listener().bindTarget(loopQueue);
+                            listener = attachment.listener();
+                            listener.bindTarget(loopQueue);
                             lastAttachedNanos = System.nanoTime();
                             if (attachment.ack() > preDropServerAck) reconnectDeadlineNanos = null;
                             transitionState(State.OPEN);
@@ -674,6 +677,10 @@ public final class OpenWatchStream implements AutoCloseable {
 
                 // Periodic client -> server ack every 1 second.
                 long now = System.nanoTime();
+                if (endingLatch == null && !isStopping() && !listener.heartbeat(currentWs, now)) {
+                    reconnecting = true;
+                    continue;
+                }
                 if (endingLatch == null && currentWs != null && (now - lastAckTickNanos >= ACK_INTERVAL_NANOS)) {
                     lastAckTickNanos = now;
                     long curAck;
@@ -764,7 +771,7 @@ public final class OpenWatchStream implements AutoCloseable {
 
                         List<FilterEngine.StreamEvent> emitted;
                         synchronized (stateLock) {
-                            // P4: Drop duplicate / already-acknowledged results before delivery and filtering.
+                            // Drop duplicate / already-acknowledged results before delivery and filtering.
                             if (seq < replay.clientAck()) {
                                 continue;
                             }
@@ -793,7 +800,7 @@ public final class OpenWatchStream implements AutoCloseable {
                                 detail != null ? detail : "server error message"
                         );
                     }
-                    // N7: Unknown server message types (e.g. future "stats" frames) are ignored cleanly.
+                    // Unknown server message types (e.g. future "stats" frames) are ignored cleanly.
                 } else if (ev instanceof WsClosed wc) {
                     if (wc.ws() != currentWs) {
                         continue;

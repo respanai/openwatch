@@ -135,7 +135,7 @@ func parseSpecObs(defaults, raw map[string]any) openwatch.SpecObservation {
 
 // runSignalCase executes every spec/signals/*.json case through the v2 FilterEngine
 // (QuestionFromWatch -> NewFilterEngineForSignal -> ProcessObservation -> AdmitEvent -> Finish -> FinalState),
-// with zero test-harness-only shortcuts (S3).
+// with zero test-harness-only shortcuts.
 func runSignalCase(tc signalSpecCase) (map[string]any, error) {
 	opts, err := parseSpecOptions(tc.Options)
 	if err != nil {
@@ -320,7 +320,7 @@ func TestSpecSignalsConformance(t *testing.T) {
 }
 
 // TestFilterEngineV2AnswerDecodingPath exercises the full v2 wire JSON decoding ->
-// ParseServerMsg -> ValidateAnswerKind -> FilterEngine.ProcessFrame path for all 6 kinds (S3).
+// ParseServerMsg -> ValidateAnswerKind -> FilterEngine.ProcessFrame path for all 6 kinds.
 func TestFilterEngineV2AnswerDecodingPath(t *testing.T) {
 	questions := []openwatch.Question{
 		{ID: "door", Text: "is the door open?", Kind: openwatch.KindYesNo()},
@@ -372,5 +372,16 @@ func TestFilterEngineV2AnswerDecodingPath(t *testing.T) {
 	vals := engine.Values()
 	if vals["door"] != true || vals["light"] != "green" || vals["people"] != float64(4) || vals["fall"] != 0.4 {
 		t.Fatalf("unexpected Values(): %+v", vals)
+	}
+}
+
+func TestRoundHalfToEven(t *testing.T) {
+	for x, want := range map[float64]float64{
+		0.5: 0, 1.5: 2, 2.5: 2, -2.5: -2, -0.3: 0,
+		1.4999999999999: 1, 2.5000000000001: 3, // close to a tie is not a tie
+	} {
+		if got := openwatch.RoundHalfToEven(x); got != want || math.Signbit(got) != math.Signbit(want) {
+			t.Errorf("RoundHalfToEven(%v) = %v, want %v", x, got, want)
+		}
 	}
 }

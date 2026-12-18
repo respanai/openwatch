@@ -45,8 +45,10 @@ std::string format_number(double v) {
 double round_half_to_even(double x) noexcept {
     // Only exact ties use parity. Avoid integer conversion and ambient rounding modes.
     const double lower = std::floor(x);
-    if (x - lower != 0.5) return std::round(x);
-    return std::copysign(std::fmod(lower, 2.0) == 0.0 ? lower : lower + 1.0, x);
+    const double rounded = x - lower != 0.5 ? std::round(x)
+        : std::fmod(lower, 2.0) == 0.0      ? lower
+                                            : lower + 1.0;
+    return rounded == 0.0 ? 0.0 : rounded; // never -0, which would print as "-0"
 }
 
 FilterOptions FilterOptions::from_json(const nlohmann::json& j) {
@@ -887,12 +889,10 @@ std::vector<StreamEvent> FilterCore::process_answer(
 
 std::vector<StreamEvent> FilterCore::process_frame(const nlohmann::json& frame_result) {
     std::vector<StreamEvent> emitted;
-    if (!frame_result.is_object()) {
-        return emitted;
+    if (!frame_result.is_object() || !frame_result.contains("t") || !detail::is_finite_number(frame_result["t"])) {
+        throw OpenWatchError(ErrorCode::InvalidInput, "frame_result needs a numeric t");
     }
-    double t = (frame_result.contains("t") && frame_result["t"].is_number())
-        ? frame_result["t"].get<double>()
-        : 0.0;
+    const double t = frame_result["t"].get<double>();
     std::string source = (frame_result.contains("source") && frame_result["source"].is_string())
         ? frame_result["source"].get<std::string>()
         : "span-03";
@@ -1089,29 +1089,37 @@ std::string StreamEvent::to_json() const { return event_json(*this).dump(); }
 
 FilterEngine::FilterEngine(const std::string& questions, const std::string& filters)
     : core_(std::make_unique<FilterCore>(questions, filters)) {}
+FilterCore& FilterEngine::core() const {
+    if (!core_) throw OpenWatchError(ErrorCode::InvalidInput, "filter engine has been moved");
+    return *core_;
+}
+
 FilterEngine::~FilterEngine() = default;
 FilterEngine::FilterEngine(FilterEngine&&) noexcept = default;
 FilterEngine& FilterEngine::operator=(FilterEngine&&) noexcept = default;
 
 std::vector<StreamEvent> FilterEngine::process_frame(const std::string& raw) {
     try {
-        return core_->process_frame(nlohmann::json::parse(raw));
+        return core().process_frame(nlohmann::json::parse(raw));
     } catch (const nlohmann::json::exception& e) {
         throw OpenWatchError(ErrorCode::InvalidInput, e.what());
     }
 }
 
 std::string FilterEngine::process_result_json(const std::string& raw) {
-    return core_->process_result_json(raw);
+    return core().process_result_json(raw);
 }
 
-std::vector<StreamEvent> FilterEngine::finish(const std::string& reason) { return core_->finish(reason); }
-std::string FilterEngine::finish_json(const std::string& reason) { return core_->finish_json(reason); }
-Values FilterEngine::values() const { return detail::typed_values(core_->values()); }
-std::string FilterEngine::values_json() const { return core_->values_json(); }
-std::string FilterEngine::watch_state_json(const std::string& id) const { return core_->watch_state(id).dump(); }
-const std::deque<StreamEvent>& FilterEngine::events() const noexcept { return core_->events(); }
-std::string FilterEngine::events_json() const { return core_->events_json(); }
-std::string FilterEngine::timeline_text() const { return core_->timeline_text(); }
+std::vector<StreamEvent> FilterEngine::finish(const std::string& reason) { return core().finish(reason); }
+std::string FilterEngine::finish_json(const std::string& reason) { return core().finish_json(reason); }
+Values FilterEngine::values() const { return detail::typed_values(core().values()); }
+std::string FilterEngine::values_json() const { return core().values_json(); }
+std::string FilterEngine::watch_state_json(const std::string& id) const { return core().watch_state(id).dump(); }
+const std::deque<StreamEvent>& FilterEngine::events() const noexcept {
+    static const std::deque<StreamEvent> empty;
+    return core_ ? core_->events() : empty;
+}
+std::string FilterEngine::events_json() const { return core().events_json(); }
+std::string FilterEngine::timeline_text() const { return core().timeline_text(); }
 
 } // namespace openwatch

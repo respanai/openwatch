@@ -80,13 +80,14 @@ func (q *outboundQueue) drainAll() []outboundCmd {
 }
 
 type boundedQueue[T any] struct {
-	mu      sync.Mutex
-	items   []*T
-	cap     int
-	closed  bool
-	termErr error
-	done    chan struct{}
-	notify  chan struct{}
+	mu       sync.Mutex
+	items    []*T
+	cap      int
+	closed   bool
+	termErr  error
+	preserve func(*T) bool
+	done     chan struct{}
+	notify   chan struct{}
 }
 
 func newBoundedQueue[T any](capacity int) *boundedQueue[T] {
@@ -100,7 +101,13 @@ func newBoundedQueue[T any](capacity int) *boundedQueue[T] {
 	}
 }
 
-// push appends a T, dropping the oldest entry if at capacity (P8).
+func newEventQueue(capacity int) *boundedQueue[StreamEvent] {
+	q := newBoundedQueue[StreamEvent](capacity)
+	q.preserve = func(e *StreamEvent) bool { return e.Type == EventStateEnded }
+	return q
+}
+
+// At capacity evict the oldest non-terminal item first.
 func (q *boundedQueue[T]) push(res *T) {
 	q.mu.Lock()
 	if q.closed {
@@ -108,8 +115,20 @@ func (q *boundedQueue[T]) push(res *T) {
 		return
 	}
 	if len(q.items) >= q.cap {
-		q.items[0] = nil
-		copy(q.items, q.items[1:])
+		i := 0
+		if q.preserve != nil {
+			for i < len(q.items) && q.preserve(q.items[i]) {
+				i++
+			}
+			if i == len(q.items) {
+				if !q.preserve(res) {
+					q.mu.Unlock()
+					return
+				}
+				i = 0
+			}
+		}
+		copy(q.items[i:], q.items[i+1:])
 		q.items[len(q.items)-1] = res
 	} else {
 		q.items = append(q.items, res)
