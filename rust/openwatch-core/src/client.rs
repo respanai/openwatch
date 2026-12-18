@@ -271,6 +271,19 @@ struct SharedState {
 }
 
 impl SharedState {
+    fn require_sendable(&self) -> Result<()> {
+        match self.state {
+            StreamState::Failed => {
+                return Err(self.last_error.clone().unwrap_or(OpenWatchError::Closed));
+            }
+            StreamState::Closing | StreamState::Closed => {
+                return Err(OpenWatchError::Closed);
+            }
+            StreamState::Connecting | StreamState::Open | StreamState::Reconnecting => {}
+        }
+        Ok(())
+    }
+
     fn elapsed_ms(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
     }
@@ -284,17 +297,22 @@ impl SharedState {
     }
 }
 
+struct Session {
+    shared: Mutex<SharedState>,
+    engine: Mutex<FilterEngine>,
+    results: BoundedQueue<Result<FrameResult>>,
+    events: BoundedQueue<StreamEvent>,
+    question_kinds: BTreeMap<String, Kind>,
+}
+
 /// An open Span-03 v2 live stream with background WS loop, bidirectional acks,
 /// keyframe-aligned VP9 replay buffer, and client-side filters/events/values/timeline.
 pub struct LiveStream {
-    engine: Arc<Mutex<FilterEngine>>,
+    session: Arc<Session>,
     client: OpenWatchClient,
     stream_id: String,
-    shared: Arc<Mutex<SharedState>>,
     cmd_tx: mpsc::Sender<OutboundCmd>,
     close_tx: watch::Sender<bool>,
-    results: Arc<BoundedQueue<Result<FrameResult>>>,
-    events: Arc<BoundedQueue<StreamEvent>>,
     worker: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     deleted: AtomicBool,
 }
@@ -324,9 +342,7 @@ impl LiveStream {
             .map(|q| (q.id.clone(), q.kind.clone()))
             .collect();
 
-        let engine = Arc::new(Mutex::new(engine));
-        let background_engine = Arc::clone(&engine);
-        let shared = Arc::new(Mutex::new(SharedState {
+        let shared = Mutex::new(SharedState {
             dropped_frames: BTreeMap::new(),
             replay,
             next_image_seq: 0,
@@ -337,42 +353,25 @@ impl LiveStream {
             last_paced: None,
             state: StreamState::Open,
             last_error: None,
-        }));
+        });
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<OutboundCmd>(MAX_OUTBOUND_QUEUE);
         let (close_tx, close_rx) = watch::channel(false);
-        let results = Arc::new(BoundedQueue::new(MAX_RESULT_QUEUE));
-        let events = Arc::new(BoundedQueue::new(MAX_EVENT_QUEUE));
-
-        let stream_id = created.id.clone();
-        let shared_bg = Arc::clone(&shared);
-        let results_bg = Arc::clone(&results);
-        let events_bg = Arc::clone(&events);
-
-        let handle = tokio::spawn(async move {
-            run_ws_loop(
-                ws,
-                created,
-                question_kinds,
-                shared_bg,
-                background_engine,
-                cmd_rx,
-                close_rx,
-                results_bg,
-                events_bg,
-            )
-            .await;
+        let session = Arc::new(Session {
+            shared,
+            engine: Mutex::new(engine),
+            question_kinds,
+            results: BoundedQueue::new(MAX_RESULT_QUEUE),
+            events: BoundedQueue::new(MAX_EVENT_QUEUE),
         });
-
+        let stream_id = created.id.clone();
+        let handle = tokio::spawn(run_ws_loop(ws, created, session.clone(), cmd_rx, close_rx));
         Ok(Self {
             client,
-            engine,
+            session,
             stream_id,
-            shared,
             cmd_tx,
             close_tx,
-            results,
-            events,
             worker: tokio::sync::Mutex::new(Some(handle)),
             deleted: AtomicBool::new(false),
         })
@@ -384,12 +383,12 @@ impl LiveStream {
 
     /// Current connection state (`connecting`, `open`, `reconnecting`, `closing`, `closed`, `failed`).
     pub fn state(&self) -> StreamState {
-        self.shared.lock().unwrap().state
+        self.session.shared.lock().unwrap().state
     }
 
     /// Last fatal error if the stream transitioned to [`StreamState::Failed`].
     pub fn last_error(&self) -> Option<OpenWatchError> {
-        self.shared.lock().unwrap().last_error.clone()
+        self.session.shared.lock().unwrap().last_error.clone()
     }
 
     pub fn set_max_fps(&self, max_fps: Option<f64>) -> Result<()> {
@@ -400,13 +399,13 @@ impl LiveStream {
                 )));
             }
         }
-        let mut st = self.shared.lock().unwrap();
+        let mut st = self.session.shared.lock().unwrap();
         st.max_fps = max_fps;
         Ok(())
     }
 
     pub fn should_send(&self) -> bool {
-        let st = self.shared.lock().unwrap();
+        let st = self.session.shared.lock().unwrap();
         let Some(max_fps) = st.max_fps else {
             return true;
         };
@@ -421,33 +420,29 @@ impl LiveStream {
     /// Already-encoded VP9 frames are never silently dropped for `max_fps` pacing (use
     /// [`Self::should_send`] before encoding to pace). Sequence assignment and outbound
     /// enqueue occur atomically under the same lock so concurrent callers preserve wire order.
-    pub fn send_vp9(&self, vp9_bytes: Vec<u8>) -> Result<Option<u64>> {
+    pub fn send_vp9(&self, vp9_bytes: Vec<u8>) -> Result<u64> {
         self.send_timed(vp9_bytes, None)
     }
 
     /// Send a VP9 frame with its elapsed presentation time in milliseconds.
-    pub fn send_vp9_at(&self, vp9_bytes: Vec<u8>, t_ms: u64) -> Result<Option<u64>> {
+    pub fn send_vp9_at(&self, vp9_bytes: Vec<u8>, t_ms: u64) -> Result<u64> {
         self.send_timed(vp9_bytes, Some(t_ms))
     }
 
-    fn send_timed(&self, vp9_bytes: Vec<u8>, timestamp: Option<u64>) -> Result<Option<u64>> {
-        let mut st = self.shared.lock().unwrap();
-        match st.state {
-            StreamState::Failed => {
-                return Err(st.last_error.clone().unwrap_or(OpenWatchError::Closed));
-            }
-            StreamState::Closing | StreamState::Closed => {
-                return Err(OpenWatchError::Closed);
-            }
-            StreamState::Connecting | StreamState::Open | StreamState::Reconnecting => {}
-        }
-
-        let permit = self.cmd_tx.try_reserve().map_err(|e| match e {
+    fn reserve(&self) -> Result<mpsc::Permit<'_, OutboundCmd>> {
+        self.cmd_tx.try_reserve().map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => {
                 OpenWatchError::Transport(format!("outbound queue full ({MAX_OUTBOUND_QUEUE})"))
             }
             mpsc::error::TrySendError::Closed(_) => OpenWatchError::Closed,
-        })?;
+        })
+    }
+
+    fn send_timed(&self, vp9_bytes: Vec<u8>, timestamp: Option<u64>) -> Result<u64> {
+        let mut st = self.session.shared.lock().unwrap();
+        st.require_sendable()?;
+
+        let permit = self.reserve()?;
 
         let t_ms = timestamp.unwrap_or_else(|| {
             let elapsed = st.elapsed_ms();
@@ -470,7 +465,7 @@ impl LiveStream {
             seq: Some(seq),
             encoded,
         });
-        Ok(Some(seq))
+        Ok(seq)
     }
 
     /// Push one raw JPEG/PNG/WebP image frame to an ingress edge transcoder (e.g. `span-ingress`).
@@ -483,16 +478,8 @@ impl LiveStream {
                 "image payload must not be empty".to_string(),
             ));
         }
-        let mut st = self.shared.lock().unwrap();
-        match st.state {
-            StreamState::Failed => {
-                return Err(st.last_error.clone().unwrap_or(OpenWatchError::Closed));
-            }
-            StreamState::Closing | StreamState::Closed => {
-                return Err(OpenWatchError::Closed);
-            }
-            StreamState::Connecting | StreamState::Open | StreamState::Reconnecting => {}
-        }
+        let mut st = self.session.shared.lock().unwrap();
+        st.require_sendable()?;
         if let Some(max_fps) = st.max_fps {
             if let Some(last) = st.last_paced {
                 if last.elapsed().as_secs_f64() < (1.0 / max_fps) - 1e-6 {
@@ -500,12 +487,7 @@ impl LiveStream {
                 }
             }
         }
-        let permit = self.cmd_tx.try_reserve().map_err(|e| match e {
-            mpsc::error::TrySendError::Full(_) => {
-                OpenWatchError::Transport(format!("outbound queue full ({MAX_OUTBOUND_QUEUE})"))
-            }
-            mpsc::error::TrySendError::Closed(_) => OpenWatchError::Closed,
-        })?;
+        let permit = self.reserve()?;
         let seq = st.next_image_seq;
         st.next_image_seq += 1;
         let t_ms = st.elapsed_ms();
@@ -521,11 +503,11 @@ impl LiveStream {
     /// Wait for the next raw [`FrameResult`], or `Ok(None)` once the stream ends cleanly or times out.
     pub async fn receive_result(&self, timeout: Option<Duration>) -> Result<Option<FrameResult>> {
         let next = match timeout {
-            Some(dur) => match tokio::time::timeout(dur, self.results.recv()).await {
+            Some(dur) => match tokio::time::timeout(dur, self.session.results.recv()).await {
                 Ok(v) => v,
                 Err(_) => return Ok(None),
             },
-            None => self.results.recv().await,
+            None => self.session.results.recv().await,
         };
         match next {
             Some(Ok(res)) => Ok(Some(res)),
@@ -537,37 +519,37 @@ impl LiveStream {
     /// Wait for the next filtered [`StreamEvent`], or `None` once closed or timed out.
     pub async fn receive_event(&self, timeout: Option<Duration>) -> Option<StreamEvent> {
         match timeout {
-            Some(dur) => tokio::time::timeout(dur, self.events.recv())
+            Some(dur) => tokio::time::timeout(dur, self.session.events.recv())
                 .await
                 .ok()
                 .flatten(),
-            None => self.events.recv().await,
+            None => self.session.events.recv().await,
         }
     }
 
     /// Snapshot of current filtered watch values (`stream.values`).
     pub fn values(&self) -> BTreeMap<String, serde_json::Value> {
-        self.engine.lock().unwrap().values()
+        self.session.engine.lock().unwrap().values()
     }
 
     /// Formatted timeline summary (`stream.timeline.to_text()`).
     pub fn timeline_text(&self) -> String {
-        self.engine.lock().unwrap().timeline_text()
+        self.session.engine.lock().unwrap().timeline_text()
     }
 
     /// Current server ack (frames below this seq have been durably committed and trimmed).
     pub fn server_ack(&self) -> u64 {
-        self.shared.lock().unwrap().replay.server_ack()
+        self.session.shared.lock().unwrap().replay.server_ack()
     }
 
     /// Cumulative ingress image drops by reason.
     pub fn dropped_frames(&self) -> BTreeMap<String, u64> {
-        self.shared.lock().unwrap().dropped_frames.clone()
+        self.session.shared.lock().unwrap().dropped_frames.clone()
     }
 
     /// Current client ack (results below this seq have been received).
     pub fn client_ack(&self) -> u64 {
-        self.shared.lock().unwrap().replay.client_ack()
+        self.session.shared.lock().unwrap().replay.client_ack()
     }
 
     /// Gracefully flush accepted frames, send `{"type":"end"}`, drain `ended`, cancel any active
@@ -576,7 +558,7 @@ impl LiveStream {
         // Serialize the entire drain, join and delete sequence, including concurrent callers.
         let mut worker = self.worker.lock().await;
         let should_send_end = {
-            let mut st = self.shared.lock().unwrap();
+            let mut st = self.session.shared.lock().unwrap();
             match st.state {
                 StreamState::Closed | StreamState::Failed => false,
                 StreamState::Closing => false,
@@ -615,14 +597,14 @@ impl LiveStream {
         }
 
         {
-            let mut st = self.shared.lock().unwrap();
+            let mut st = self.session.shared.lock().unwrap();
             if !st.state.is_terminal() {
                 st.state = StreamState::Closed;
             }
         }
 
-        self.results.close();
-        self.events.close();
+        self.session.results.close();
+        self.session.events.close();
         *worker = None;
         if !self.deleted.swap(true, Ordering::SeqCst) {
             self.client.delete_stream_best_effort(&self.stream_id).await;
@@ -632,8 +614,8 @@ impl LiveStream {
 }
 
 fn mark_failed(
-    shared: &Arc<Mutex<SharedState>>,
-    results: &Arc<BoundedQueue<Result<FrameResult>>>,
+    shared: &Mutex<SharedState>,
+    results: &BoundedQueue<Result<FrameResult>>,
     err: OpenWatchError,
 ) {
     {
@@ -654,18 +636,20 @@ async fn wait_for_close(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|closed| *closed).await;
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_ws_loop(
     mut ws: WsStream,
     created: CreateStreamResponse,
-    question_kinds: BTreeMap<String, Kind>,
-    shared: Arc<Mutex<SharedState>>,
-    engine: Arc<Mutex<FilterEngine>>,
+    session: Arc<Session>,
     mut cmd_rx: mpsc::Receiver<OutboundCmd>,
     mut close_rx: watch::Receiver<bool>,
-    results: Arc<BoundedQueue<Result<FrameResult>>>,
-    events: Arc<BoundedQueue<StreamEvent>>,
 ) {
+    let Session {
+        shared,
+        engine,
+        events,
+        results,
+        ..
+    } = session.as_ref();
     let mut ack_interval = tokio::time::interval(Duration::from_secs(ACK_INTERVAL_S));
     ack_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut next_ping = tokio::time::Instant::now() + PING_INTERVAL;
@@ -676,13 +660,6 @@ async fn run_ws_loop(
     let mut end_drain_deadline: Option<tokio::time::Instant> = None;
     let mut reconnecting = false;
     let mut reconnect = ReconnectController::new();
-    let delivery = delivery::Delivery {
-        shared: &shared,
-        engine: &engine,
-        results: &results,
-        events: &events,
-        question_kinds,
-    };
     let mut replayed_up_to: Option<u64> = None;
 
     loop {
@@ -694,7 +671,7 @@ async fn run_ws_loop(
             drop(ws); // Release the previous attachment before opening the next one.
             let resumed = tokio::select! {
                 _ = wait_for_close(&mut close_rx) => break,
-                res = reconnect.resume(&created, &shared, image_base) => res,
+                res = reconnect.resume(&created, shared, image_base) => res,
             };
             match resumed {
                 Ok(Some((socket, max_seq))) => {
@@ -706,7 +683,7 @@ async fn run_ws_loop(
                 }
                 Ok(None) => break,
                 Err(err) => {
-                    mark_failed(&shared, &results, err);
+                    mark_failed(shared, results, err);
                     break;
                 }
             }
@@ -764,7 +741,7 @@ async fn run_ws_loop(
                         );
                         if let Ok(txt) = serde_json::to_string(&ClientMsg::End) {
                             if !send_message(&mut ws, Message::Text(txt.into())).await {
-                                mark_failed(&shared, &results, OpenWatchError::Transport("failed to send end".into()));
+                                mark_failed(shared, results, OpenWatchError::Transport("failed to send end".into()));
                                 break;
                             }
                         }
@@ -774,50 +751,11 @@ async fn run_ws_loop(
             }
             incoming = ws.next() => {
                 read_deadline = tokio::time::Instant::now() + READ_TIMEOUT;
-                match incoming {
-                    Some(Ok(Message::Text(txt))) => {
-                        match delivery.dispatch(&txt, &mut reconnect) {
-                            Ok(delivery::Action::End) => break,
-                            Ok(delivery::Action::Continue) => {}
-                            Err(err) => {
-                                mark_failed(&shared, &results, err);
-                                break;
-                            }
-                        }
-                    }
-                    Some(Ok(Message::Close(frame))) => {
-                        let code = frame.as_ref().map(|c| c.code.into()).unwrap_or(1005u16);
-                        let reason = frame.map(|c| c.reason.to_string()).unwrap_or_default();
-                        if ending_tx.is_some() {
-                            if code != 1000 {
-                                mark_failed(&shared, &results, OpenWatchError::Transport(
-                                    format!("WebSocket closed during drain ({code})")
-                                ));
-                            }
-                            break;
-                        }
-                        match classify_close_code(code) {
-                            CloseAction::CleanEnd => break,
-                            CloseAction::Reconnect => {
-                                reconnecting = true;
-                            }
-                            _ => {
-                                mark_failed(&shared, &results, close_code_to_error(code, reason));
-                                break;
-                            }
-                        }
-                    }
-                    Some(Ok(Message::Ping(p))) => {
-                        if !send_message(&mut ws, Message::Pong(p)).await { reconnecting = true; }
-                    }
-                    Some(Ok(_)) => {}
-                    Some(Err(_)) | None => {
-                        if ending_tx.is_some() {
-                            mark_failed(&shared, &results, OpenWatchError::Transport("connection lost during drain".into()));
-                            break;
-                        }
-                        reconnecting = true;
-                    }
+                match session.on_message(incoming, &mut ws, &mut reconnect, ending_tx.is_some()).await {
+                    Ok(delivery::Action::Continue) => {}
+                    Ok(delivery::Action::End) => break,
+                    Ok(delivery::Action::Reconnect) => reconnecting = true,
+                    Err(err) => { mark_failed(shared, results, err); break; }
                 }
             }
         }

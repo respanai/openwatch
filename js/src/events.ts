@@ -1,5 +1,5 @@
 import { formatG, repr } from "./internal/py.js";
-import type { Where } from "./client/types.js";
+import type { Where } from "./coordinates.js";
 
 /** A second opinion on a signal event, from an application verifier. */
 export interface Verification {

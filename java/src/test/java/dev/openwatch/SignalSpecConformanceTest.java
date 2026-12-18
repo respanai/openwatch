@@ -119,7 +119,7 @@ class SignalSpecConformanceTest {
         FilterEngine.FilterOptions opts = FilterEngine.FilterOptions.fromMap(Json.asMap(c.get("options")));
 
         // SDK-side validation of signalKind <-> question.kind() + FilterOptions validation!
-        FilterEngine engine = FilterEngine.forSignal(signalKind, question, opts);
+        FilterEngine engine = forSignal(signalKind, question, opts);
 
         Map<String, Object> defaults = Json.asMap(c.get("defaults"));
         if (defaults == null) defaults = Map.of();
@@ -147,14 +147,14 @@ class SignalSpecConformanceTest {
                 Protocol.FrameResult decoded = Protocol.FrameResult.fromJson(v2Json);
                 emitted.addAll(engine.processFrame(decoded, source));
             } else {
-                FilterEngine.SpecObservation obs = parseSpecObs(merged, source);
+                FilterEngine.Observation obs = parseSpecObs(merged, source);
                 boolean applyThrottle = !"event".equals(signalKind);
-                emitted.addAll(engine.processSpecObservation(question.id(), obs, applyThrottle));
+                emitted.addAll(engine.machine(question.id()).observe(obs, applyThrottle));
             }
         }
         if ("event".equals(signalKind) && gate && !usedV2Json) {
             emitted.removeIf(ev -> ev.type() == FilterEngine.EventType.EVENT_FIRED
-                    && !engine.admitEvent(question.id(), ev.t()));
+                    && !engine.machine(question.id()).admit(ev.t()));
         }
         for (Object reason : finishes) {
             String r = Json.asString(reason);
@@ -167,7 +167,7 @@ class SignalSpecConformanceTest {
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("events", evMaps);
-        out.put("final", engine.finalState(question.id()));
+        out.put("final", snapshot(engine.machine(question.id())));
         return new CaseOutcome(out, usedV2Json);
     }
 
@@ -286,9 +286,9 @@ class SignalSpecConformanceTest {
         return Json.stringify(frame);
     }
 
-    private static FilterEngine.SpecObservation parseSpecObs(Map<String, Object> merged, String source) {
+    private static FilterEngine.Observation parseSpecObs(Map<String, Object> merged, String source) {
         double t = merged.get("t") instanceof Number n ? n.doubleValue() : 0.0;
-        FilterEngine.SpecObservation obs = new FilterEngine.SpecObservation(t, source);
+        FilterEngine.Observation obs = new FilterEngine.Observation(t, source);
         obs.value = merged.get("value");
         obs.conf = Json.asDouble(merged.get("conf"));
         obs.fired = Json.asBoolean(merged.get("fired"));
@@ -304,5 +304,49 @@ class SignalSpecConformanceTest {
             obs.probs = probs;
         }
         return obs;
+    }
+    static FilterEngine forSignal(String signalKind, Protocol.Question question, FilterEngine.FilterOptions opts) {
+        if (question == null) {
+            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "question must not be null");
+        }
+        question.validate();
+        if (signalKind == null) {
+            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "signalKind must not be null");
+        }
+        boolean ok = switch (signalKind) {
+            case "state" -> question.kind() == Protocol.Kind.YES_NO || question.kind() == Protocol.Kind.CHOICE;
+            case "event" -> question.kind() == Protocol.Kind.MOMENT;
+            case "count" -> question.kind() == Protocol.Kind.COUNT;
+            case "location" -> question.kind() == Protocol.Kind.POINTS || question.kind() == Protocol.Kind.BOXES;
+            default -> throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                    "unknown signal kind: " + signalKind);
+        };
+        if (!ok) {
+            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                    "signal '" + signalKind + "' is incompatible with question kind " + question.kind());
+        }
+        Map<String, FilterEngine.FilterOptions> filters = opts != null ? Map.of(question.id(), opts) : Map.of();
+        return new FilterEngine(List.of(question), filters);
+    }
+
+    private static Map<String, Object> snapshot(FilterEngine.SignalMachine machine) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (machine instanceof FilterEngine.StateMachine filter) {
+            out.put("value", filter.currentValue());
+            out.put("active", filter.active());
+            out.put("since", filter.since());
+        }
+        if (machine instanceof FilterEngine.EventMachine filter) {
+            out.put("count", filter.count());
+            out.put("last_fired", filter.lastFired());
+        }
+        if (machine instanceof FilterEngine.CountMachine filter) {
+            out.put("value", filter.level());
+        }
+        if (machine instanceof FilterEngine.LocationMachine filter) {
+            out.put("box", filter.lastBox());
+            out.put("point", filter.lastPoint());
+        }
+        return out;
     }
 }

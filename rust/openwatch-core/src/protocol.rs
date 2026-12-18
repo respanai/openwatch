@@ -319,6 +319,9 @@ pub enum ClientMsg {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
+    Error {
+        message: String,
+    },
     Ack {
         seq: u64,
     },
@@ -391,6 +394,13 @@ impl<'de> Deserialize<'de> for ServerMsg {
         }
 
         match msg_type {
+            "error" => Ok(Self::Error {
+                message: obj
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("server error")
+                    .to_owned(),
+            }),
             "ack" => {
                 let p: AckPayload =
                     serde_json::from_value(value).map_err(serde::de::Error::custom)?;
@@ -458,6 +468,7 @@ pub enum CloseAction {
     FatalCredits,
 }
 
+#[cfg(test)]
 impl CloseAction {
     /// Returns `true` when the client should automatically reconnect and replay unacked frames.
     pub const fn is_retryable(self) -> bool {

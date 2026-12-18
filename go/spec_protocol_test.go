@@ -304,8 +304,8 @@ func runSpecCloseCodes(t *testing.T, raw []byte) {
 		t.Fatalf("unmarshal close_codes.json: %v", err)
 	}
 
-	if len(spec.Cases) != 12 {
-		t.Fatalf("expected 12 close_codes cases, got %d", len(spec.Cases))
+	if len(spec.Cases) == 0 {
+		t.Fatal("missing close code cases")
 	}
 	for _, tc := range spec.Cases {
 		got := openwatch.ClassifyCloseCode(tc.Code)

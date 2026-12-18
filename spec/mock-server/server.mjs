@@ -513,7 +513,10 @@ server.on("upgrade", (req, socket) => {
     return;
   }
 
-  // Per Span-03 v2: first message on every attach is server ack.
+  // Exercise forward-compatible notifications while the SDK waits for the attach ack.
+  if (rec.scenario === "server_error") {
+    sendWsText(socket, conn, { type: "dropped", reason: "overload", count: 1 });
+  }
   sendWsText(socket, conn, { type: "ack", seq: rec.serverAck });
 
   if (rec.scenario === "ack_then_drop_loop") {

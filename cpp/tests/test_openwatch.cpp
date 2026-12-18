@@ -1,6 +1,61 @@
 #include "vp9_fixtures.hpp"
 #include "openwatch.hpp"
+#include "../src/filter_core.hpp"
+#include "../src/replay_buffer.hpp"
+#include "../src/close_codes.hpp"
 #include <nlohmann/json.hpp>
+
+namespace openwatch {
+struct FilterInspector {
+    static nlohmann::json snapshot(const FilterCore& engine, const std::string& id) {
+        auto it = engine.machines_.find(id);
+        if (it == engine.machines_.end()) {
+            return nlohmann::json(nullptr);
+        }
+        return std::visit([](const auto& machine) -> nlohmann::json {
+            using T = std::decay_t<decltype(machine)>;
+            if constexpr (std::is_same_v<T, StateMachine>) {
+                nlohmann::json since_val = machine.since()
+                    ? nlohmann::json(*machine.since())
+                    : nlohmann::json(nullptr);
+                return nlohmann::json{
+                    {"value", machine.current_value()},
+                    {"active", machine.active()},
+                    {"since", since_val},
+                };
+            } else if constexpr (std::is_same_v<T, EventMachine>) {
+                nlohmann::json lf_val = machine.last_fired()
+                    ? nlohmann::json(*machine.last_fired())
+                    : nlohmann::json(nullptr);
+                return nlohmann::json{
+                    {"count", machine.count()},
+                    {"last_fired", lf_val},
+                };
+            } else if constexpr (std::is_same_v<T, CountMachine>) {
+                nlohmann::json lv_val = machine.level()
+                    ? nlohmann::json(*machine.level())
+                    : nlohmann::json(nullptr);
+                return nlohmann::json{
+                    {"value", lv_val},
+                };
+            } else if constexpr (std::is_same_v<T, LocationMachine>) {
+                nlohmann::json box_val = nullptr;
+                if (auto b = machine.last_box()) {
+                    box_val = nlohmann::json::array({(*b)[0], (*b)[1], (*b)[2], (*b)[3]});
+                }
+                nlohmann::json pt_val = nullptr;
+                if (auto p = machine.last_point()) {
+                    pt_val = nlohmann::json::array({(*p)[0], (*p)[1]});
+                }
+                return nlohmann::json{
+                    {"box", box_val},
+                    {"point", pt_val},
+                };
+            }
+        }, it->second);
+    }
+};
+} // namespace openwatch
 
 #include <ixwebsocket/IXHttpClient.h>
 #include <ixwebsocket/IXHttpServer.h>
@@ -554,7 +609,7 @@ json run_signal_case_via_filter_engine(const json& c) {
     json filters = json{{watch_name, filter_opts}};
 
     // Construct v2 FilterEngine (validates signal/watch compatibility and filter options!).
-    openwatch::FilterEngine engine(questions.dump(), filters.dump());
+    openwatch::FilterCore engine(questions, filters);
 
     json defaults = c.contains("defaults") ? c["defaults"] : json::object();
     json observations = c.contains("observations") ? c["observations"] : json::array();
@@ -616,7 +671,7 @@ json run_signal_case_via_filter_engine(const json& c) {
             {"answers", json::array({ans})},
         };
 
-        auto evs = engine.process_frame(frame_result.dump());
+        auto evs = engine.process_frame(frame_result);
         events.insert(events.end(), evs.begin(), evs.end());
     }
 
@@ -627,12 +682,12 @@ json run_signal_case_via_filter_engine(const json& c) {
 
     json ev_arr = json::array();
     for (const auto& ev : events) {
-        ev_arr.push_back(json::parse(ev.to_json()));
+        ev_arr.push_back(json::parse(openwatch::event_to_json(ev)));
     }
 
     return json{
         {"events", std::move(ev_arr)},
-        {"final", json::parse(engine.watch_state_json(watch_name))},
+        {"final", openwatch::FilterInspector::snapshot(engine, watch_name)},
     };
 }
 
@@ -766,7 +821,7 @@ void test_filter_engine_and_bounded_events() {
         }.dump());
     }
     OW_CHECK(bounded.events().size() == openwatch::MAX_TIMELINE_EVENTS);
-    OW_CHECK(std::abs(bounded.events().front().t - 5.0) < 1e-6);
+    OW_CHECK(std::abs(std::get<openwatch::EventFired>(bounded.events().front()).t - 5.0) < 1e-6);
 
     std::cout << "[PASS] test_filter_engine_and_bounded_events\n";
 }
@@ -888,7 +943,7 @@ void test_shared_mock_server_scenarios() {
 
         // Even with max_fps=0.1, send_vp9 must NOT drop encoded VP9 frames.
         stream.set_max_fps(0.1);
-        OW_CHECK(stream.send_vp9(kf, 0) == std::optional<uint64_t>(0));
+        OW_CHECK(stream.send_vp9(kf, 0) == 0);
         bool rejected_duplicate_time = false;
         try {
             (void)stream.send_vp9(delta, 0);
@@ -896,8 +951,8 @@ void test_shared_mock_server_scenarios() {
             rejected_duplicate_time = e.code() == openwatch::ErrorCode::InvalidConfig;
         }
         OW_CHECK(rejected_duplicate_time);
-        OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(1));
-        OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(2));
+        OW_CHECK(stream.send_vp9(delta) == 1);
+        OW_CHECK(stream.send_vp9(delta) == 2);
 
         // Concurrent senders must never put frames on the wire out of order!
         std::vector<std::thread> senders;
@@ -905,7 +960,7 @@ void test_shared_mock_server_scenarios() {
             senders.emplace_back([&]() {
                 for (int i = 0; i < 10; ++i) {
                     auto s = stream.send_vp9(delta);
-                    OW_CHECK(s.has_value());
+                    OW_CHECK(s >= 3 && s < 43);
                 }
             });
         }
@@ -931,7 +986,7 @@ void test_shared_mock_server_scenarios() {
     {
         auto stream = client.connect(make_scenario_config("drop_1011_once").dump());
         std::string sid = stream.stream_id();
-        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+        OW_CHECK(stream.send_vp9(kf) == 0);
         auto r0 = stream.receive_result(3000);
         OW_CHECK(r0.has_value() && r0->seq == 0);
         OW_CHECK(r0->answers.size() == 1);
@@ -940,10 +995,10 @@ void test_shared_mock_server_scenarios() {
         OW_CHECK(!std::get<bool>(answer.value));
         OW_CHECK(answer.confidence == 0.95);
 
-        OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(1)); // triggers 1011 drop
+        OW_CHECK(stream.send_vp9(delta) == 1); // triggers 1011 drop
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
-        OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(2));
-        OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(3));
+        OW_CHECK(stream.send_vp9(delta) == 2);
+        OW_CHECK(stream.send_vp9(delta) == 3);
 
         std::vector<uint64_t> seqs;
         for (int i = 0; i < 3; ++i) {
@@ -964,13 +1019,13 @@ void test_shared_mock_server_scenarios() {
     // 3. replay_duplicate_result
     {
         auto stream = client.connect(make_scenario_config("replay_duplicate_result").dump());
-        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+        OW_CHECK(stream.send_vp9(kf) == 0);
         auto r0 = stream.receive_result(3000);
         OW_CHECK(r0.has_value() && r0->seq == 0);
 
-        OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(1));
+        OW_CHECK(stream.send_vp9(delta) == 1);
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
-        OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(2));
+        OW_CHECK(stream.send_vp9(delta) == 2);
 
         // Mock intentionally re-sends result seq=0 on reattach; MUST drop it!
         auto r1 = stream.receive_result(5000);
@@ -1022,8 +1077,8 @@ void test_shared_mock_server_scenarios() {
     // 6. clean_close_1000
     {
         auto stream = client.connect(make_scenario_config("clean_close_1000").dump());
-        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
-        OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(1));
+        OW_CHECK(stream.send_vp9(kf) == 0);
+        OW_CHECK(stream.send_vp9(delta) == 1);
 
         auto r0 = stream.receive_result(3000);
         auto r1 = stream.receive_result(3000);
@@ -1052,7 +1107,7 @@ void test_shared_mock_server_scenarios() {
     // 7. bad_answer
     {
         auto stream = client.connect(make_scenario_config("bad_answer").dump());
-        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+        OW_CHECK(stream.send_vp9(kf) == 0);
         bool threw_proto = false;
         try {
             (void)stream.receive_result(3000);
@@ -1070,7 +1125,7 @@ void test_shared_mock_server_scenarios() {
 
     for (const auto* scenario : {"malformed_message", "server_error"}) {
         auto stream = client.connect(make_scenario_config(scenario).dump());
-        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+        OW_CHECK(stream.send_vp9(kf) == 0);
         bool threw_proto = false;
         try {
             (void)stream.receive_result(3000);
@@ -1090,7 +1145,7 @@ void test_shared_mock_server_scenarios() {
     {
         auto stream = client.connect(make_scenario_config("cold_start_429", {{"cold_start_key", "cpp_test_1"}}).dump());
         OW_CHECK(stream.state() == openwatch::StreamState::Open);
-        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+        OW_CHECK(stream.send_vp9(kf) == 0);
         auto r0 = stream.receive_result(3000);
         OW_CHECK(r0.has_value() && r0->seq == 0);
         stream.close();
@@ -1101,7 +1156,7 @@ void test_shared_mock_server_scenarios() {
     {
         auto stream = client.connect(make_scenario_config("permanent_4001_on_reconnect", {{"hold_seconds", 60}}).dump());
         auto t0 = std::chrono::steady_clock::now();
-        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+        OW_CHECK(stream.send_vp9(kf) == 0);
 
         bool threw_4001 = false;
         try {
@@ -1431,7 +1486,7 @@ void test_p2_malformed_raw_server_json_never_terminates() {
         openwatch::OpenWatchClient client("test-key", server.base_url());
 
         auto stream = client.connect(config);
-        OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
+        OW_CHECK(stream.send_vp9(kf) == 0);
 
         bool threw_proto = false;
         try {
@@ -1650,8 +1705,8 @@ void test_n4_idle_stream_survives_second_drop_after_hold_seconds() {
     OW_CHECK(!stream.last_error().has_value());
 
     // Stream remains fully functional after second reconnect.
-    OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
-    OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(1));
+    OW_CHECK(stream.send_vp9(kf) == 0);
+    OW_CHECK(stream.send_vp9(delta) == 1);
     auto r0 = stream.receive_result(3000);
     auto r1 = stream.receive_result(3000);
     OW_CHECK(r0.has_value() && r0->seq == 0);
@@ -1679,8 +1734,8 @@ void test_n7_unknown_server_message_ignored() {
     auto stream = client.connect(config);
     OW_CHECK(stream.state() == openwatch::StreamState::Open);
 
-    OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
-    OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(1));
+    OW_CHECK(stream.send_vp9(kf) == 0);
+    OW_CHECK(stream.send_vp9(delta) == 1);
 
     auto r0 = stream.receive_result(3000);
     auto r1 = stream.receive_result(3000);

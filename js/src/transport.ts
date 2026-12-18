@@ -242,3 +242,94 @@ export function openWebSocketAndAwaitAck<T>(
     ws.addEventListener("error", onError);
   });
 }
+
+/** Retain the first drop's deadline until the stream advances or stays attached for a hold window. */
+export class ReconnectController {
+  private deadline: number | null = null;
+  private attached = Date.now();
+  private clientAck = 0;
+  private serverAck = 0;
+  private pending: WebSocket | null = null;
+  private readonly abort = new AbortController();
+
+  constructor(
+    private readonly holdMs: number,
+    private readonly timeoutMs: number,
+  ) {}
+
+  progress(client: number, server: number): void {
+    if (client > this.clientAck || server > this.serverAck) this.deadline = null;
+  }
+
+  cancel(): void {
+    this.abort.abort();
+    try {
+      this.pending?.close(1000);
+    } catch {
+      /* Queue shutdown must still complete. */
+    }
+    this.pending = null;
+  }
+
+  private delay(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.abort.signal.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      this.abort.signal.addEventListener("abort", done, { once: true });
+    });
+  }
+
+  async resume(
+    client: number,
+    server: number,
+    url: () => string,
+    attach: (ws: WebSocket, ack: number) => void,
+  ): Promise<boolean> {
+    const now = Date.now();
+    if (this.deadline === null || now - this.attached >= this.holdMs) {
+      this.deadline = now + this.holdMs;
+      this.clientAck = client;
+      this.serverAck = server;
+    }
+    const deadline = this.deadline;
+    for (let attempt = 1; !this.abort.signal.aborted && Date.now() < deadline; attempt++) {
+      await this.delay(Math.min(backoffMs(attempt), deadline - Date.now()));
+      if (this.abort.signal.aborted) return false;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      const target = url();
+      try {
+        const socket = new WebSocket(target);
+        this.pending = socket;
+        await openWebSocketAndAwaitAck(
+          target,
+          Math.min(this.timeoutMs, remaining),
+          (ws, ack) => {
+            if (this.abort.signal.aborted) {
+              ws.close(1000);
+              return;
+            }
+            attach(ws, ack);
+            this.attached = Date.now();
+            this.progress(client, ack);
+          },
+          socket,
+        );
+        return !this.abort.signal.aborted;
+      } catch (err) {
+        if (err instanceof OpenWatchError) {
+          if (err.code === "closed") return false;
+          if (!err.retryable) throw err;
+        }
+      } finally {
+        this.pending = null;
+      }
+    }
+    if (this.abort.signal.aborted) return false;
+    throw new OpenWatchError("failed to reconnect within hold_seconds", "transport_error");
+  }
+}

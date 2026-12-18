@@ -1,19 +1,54 @@
 use super::*;
 
-pub(super) struct Delivery<'a> {
-    pub shared: &'a Mutex<SharedState>,
-    pub engine: &'a Mutex<FilterEngine>,
-    pub results: &'a BoundedQueue<Result<FrameResult>>,
-    pub events: &'a BoundedQueue<StreamEvent>,
-    pub question_kinds: BTreeMap<String, Kind>,
-}
-
 pub(super) enum Action {
     Continue,
+    Reconnect,
     End,
 }
 
-impl Delivery<'_> {
+impl Session {
+    pub(super) async fn on_message(
+        &self,
+        incoming: Option<std::result::Result<Message, tokio_tungstenite::tungstenite::Error>>,
+        ws: &mut WsStream,
+        reconnect: &mut ReconnectController,
+        draining: bool,
+    ) -> Result<Action> {
+        match incoming {
+            Some(Ok(Message::Text(txt))) => self.dispatch(&txt, reconnect),
+            Some(Ok(Message::Close(frame))) => {
+                let code = frame.as_ref().map(|c| c.code.into()).unwrap_or(1005u16);
+                if draining && code != 1000 {
+                    return Err(OpenWatchError::Transport(format!(
+                        "WebSocket closed during drain ({code})"
+                    )));
+                }
+                match classify_close_code(code) {
+                    CloseAction::CleanEnd => Ok(Action::End),
+                    CloseAction::Reconnect => Ok(Action::Reconnect),
+                    _ => Err(close_code_to_error(
+                        code,
+                        frame.map(|c| c.reason.to_string()).unwrap_or_default(),
+                    )),
+                }
+            }
+            Some(Ok(Message::Ping(p))) => {
+                if send_message(ws, Message::Pong(p)).await {
+                    return Ok(Action::Continue);
+                }
+                if draining {
+                    return Err(OpenWatchError::Transport("pong failed during drain".into()));
+                }
+                Ok(Action::Reconnect)
+            }
+            Some(Ok(_)) => Ok(Action::Continue),
+            _ if draining => Err(OpenWatchError::Transport(
+                "connection lost during drain".into(),
+            )),
+            _ => Ok(Action::Reconnect),
+        }
+    }
+
     pub(super) fn dispatch(
         &self,
         text: &str,
@@ -70,6 +105,7 @@ impl Delivery<'_> {
                 }
                 self.results.push_preserving(Ok(frame), Result::is_err);
             }
+            ServerMsg::Error { message } => return Err(OpenWatchError::Protocol(message)),
             ServerMsg::Ended { .. } => return Ok(Action::End),
             ServerMsg::Unknown { .. } => {}
         }

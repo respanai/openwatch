@@ -5,9 +5,9 @@ import (
 	"fmt"
 )
 
-// StateMachine filters yes_no and choice observations with debounce, hysteresis,
+// stateMachine filters yes_no and choice observations with debounce, hysteresis,
 // timeout, and min_conf.
-type StateMachine struct {
+type stateMachine struct {
 	stateOps
 	isYesNo bool
 }
@@ -16,12 +16,12 @@ type stateOps interface {
 	Active() bool
 	Since() *float64
 	CurrentValue() any
-	UpdateObs(SpecObservation) []StreamEvent
+	UpdateObs(observation) []StreamEvent
 	Finish(string) []StreamEvent
 }
 
 type stateFilter[T bool | string] struct {
-	classify func(SpecObservation, T) (T, bool)
+	classify func(observation, T) (T, bool)
 	tracked  func(T) bool
 
 	name string
@@ -46,8 +46,8 @@ type stateFilter[T bool | string] struct {
 	count          uint64
 }
 
-// NewStateMachine creates and validates a StateMachine for a yes_no or choice question.
-func NewStateMachine(name string, isYesNo bool, opts FilterOptions) (*StateMachine, error) {
+// newStateMachine creates and validates a stateMachine for a yes_no or choice question.
+func newStateMachine(name string, isYesNo bool, opts FilterOptions) (*stateMachine, error) {
 	debounceOn, debounceOff := 0.6, 1.0
 	if opts.Debounce != nil {
 		debounceOn = opts.Debounce.On
@@ -79,19 +79,19 @@ func NewStateMachine(name string, isYesNo bool, opts FilterOptions) (*StateMachi
 	}
 
 	if !isYesNo {
-		return &StateMachine{stateOps: &stateFilter[string]{
+		return &stateMachine{stateOps: &stateFilter[string]{
 			name: name, debounceOn: debounceOn, debounceOff: debounceOff, timeout: timeout, minConf: minConf,
 			tracked: func(string) bool { return true },
-			classify: func(obs SpecObservation, _ string) (string, bool) {
+			classify: func(obs observation, _ string) (string, bool) {
 				choice, ok := obs.Value.(string)
 				return choice, ok
 			},
 		}}, nil
 	}
-	return &StateMachine{isYesNo: true, stateOps: &stateFilter[bool]{
+	return &stateMachine{isYesNo: true, stateOps: &stateFilter[bool]{
 		name: name, debounceOn: debounceOn, debounceOff: debounceOff, timeout: timeout, minConf: minConf,
 		tracked:  func(b bool) bool { return b },
-		classify: func(obs SpecObservation, current bool) (bool, bool) { return classifyYesNo(obs, current, hyst), true },
+		classify: func(obs observation, current bool) (bool, bool) { return classifyYesNo(obs, current, hyst), true },
 	}}, nil
 }
 
@@ -127,7 +127,7 @@ func (sm *stateFilter[T]) delayFor(val T) float64 {
 	return 0.0
 }
 
-func classifyYesNo(obs SpecObservation, current bool, hysteresis *Hysteresis) bool {
+func classifyYesNo(obs observation, current bool, hysteresis *Hysteresis) bool {
 	conf := derefFloat(obs.Conf)
 	rawTruthy := toTruthy(obs.Value)
 	if hysteresis == nil {
@@ -202,7 +202,7 @@ func (sm *stateFilter[T]) endState(t float64, reason, source string) []StreamEve
 }
 
 // UpdateObs processes one observation and returns any newly emitted state events.
-func (sm *stateFilter[T]) UpdateObs(obs SpecObservation) []StreamEvent {
+func (sm *stateFilter[T]) UpdateObs(obs observation) []StreamEvent {
 	var events []StreamEvent
 	var zero T
 	t := obs.T

@@ -17,9 +17,7 @@
  * In the browser: `new OpenWatch({ baseUrl: "/api/span03" })`.
  */
 
-import { DEFAULT_BASE_URL, env, resolveBaseUrl } from "./internal/gateway.js";
-
-export const DEFAULT_UPSTREAM = DEFAULT_BASE_URL;
+import { env, resolveBaseUrl } from "./internal/gateway.js";
 
 /** Result of `authorize`: allow, deny (401), or a response to return as-is. */
 export type AuthorizeResult = boolean | Response | void | undefined;

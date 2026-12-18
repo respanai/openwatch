@@ -57,11 +57,6 @@ impl ReplayBuffer {
         Self::new(DEFAULT_MAX_BUFFER_BYTES, DEFAULT_MAX_BUFFER_FRAMES)
     }
 
-    /// Next sequence number to assign.
-    pub fn next_seq(&self) -> u64 {
-        self.next_seq
-    }
-
     /// Latest `server -> client` ack (frames strictly below this seq are durable on the server).
     pub fn server_ack(&self) -> u64 {
         self.server_ack
@@ -72,19 +67,23 @@ impl ReplayBuffer {
         self.client_ack
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.frames.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
     }
 
+    #[cfg(test)]
     pub fn total_bytes(&self) -> usize {
         self.total_bytes
     }
 
     /// Record a new VP9 frame, validating its header and ensuring frame 0 is a keyframe.
+    #[cfg(test)]
     pub fn push(&mut self, vp9: Vec<u8>) -> Result<u64> {
         self.push_at(vp9, 0)
     }

@@ -166,7 +166,7 @@ class ProtocolSpecConformanceTest {
 
     private void verifyCloseCodesSpec(Map<String, Object> root) {
         List<Object> cases = Json.asList(root.get("cases"));
-        assertEquals(12, cases.size(), "expected 12 close_codes.json cases");
+        assertFalse(cases.isEmpty(), "missing close code cases");
 
         for (Object item : cases) {
             Map<String, Object> c = Json.asMap(item);

@@ -29,7 +29,7 @@ const (
 	ErrorTypeConflict       ErrorType = "conflict"
 	ErrorTypeRateLimited    ErrorType = "rate_limited"
 	ErrorTypeServerError    ErrorType = "server_error"
-	ErrorTypeProtocol       ErrorType = "protocol"
+	ErrorTypeProtocol       ErrorType = "protocol_error"
 	ErrorTypeTransport      ErrorType = "transport"
 	ErrorTypeUnknown        ErrorType = "unknown"
 )
@@ -174,18 +174,18 @@ func ErrorCodeFromWSClose(code int) ErrorCode {
 
 // ErrorTypeFromWSClose maps a Span-03 v2 WebSocket close code to its canonical (ErrorType, retryable).
 func ErrorTypeFromWSClose(code int) (ErrorType, bool) {
-	switch ClassifyCloseCode(code) {
-	case CloseActionReconnect:
+	switch classifyCloseCode(code) {
+	case closeActionReconnect:
 		return ErrorTypeTransport, true
-	case CloseActionFatalAuth:
+	case closeActionFatalAuth:
 		return ErrorTypeAuth, false
-	case CloseActionFatalNotFound:
+	case closeActionFatalNotFound:
 		return ErrorTypeNotFound, false
-	case CloseActionFatalConflict:
+	case closeActionFatalConflict:
 		return ErrorTypeConflict, false
-	case CloseActionFatalProtocol:
+	case closeActionFatalProtocol:
 		return ErrorTypeProtocol, false
-	case CloseActionFatalCredits:
+	case closeActionFatalCredits:
 		return ErrorTypeOutOfCredits, false
 	default:
 		return ErrorTypeUnknown, false

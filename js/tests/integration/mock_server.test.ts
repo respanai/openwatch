@@ -362,20 +362,23 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     await stream.close();
   });
 
-  it("scenario: malformed_message — value:null transitions stream to failed without crashing Node", async () => {
+  it.each([
+    ["malformed_message", "fatal_protocol"],
+    ["server_error", "protocol_error"],
+  ])("fails on %s", async (scenario, code) => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
-      metadata: { scenario: "malformed_message" },
+      metadata: { scenario },
     });
 
     stream.sendVp9(kf);
     await expect(stream.receive(3000)).rejects.toMatchObject({
       name: "OpenWatchError",
-      code: "fatal_protocol",
+      code: code,
     });
     expect(stream.state).toBe("failed");
-    expect(stream.error?.code).toBe("fatal_protocol");
+    expect(stream.error?.code).toBe(code);
 
     await stream.close();
   });

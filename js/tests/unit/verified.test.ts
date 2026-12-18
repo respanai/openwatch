@@ -21,12 +21,18 @@ function engine(kind: "moment" | "yes_no") {
     kind === "moment" ? {} : { door: { debounce: 0 } },
   );
 }
-function result(kind: string, active = true, t = 1): FrameResult {
+function result(kind: "moment" | "yes_no", active = true, t = 1): FrameResult {
   return {
     type: "result",
     seq: t,
     t,
-    answers: [{ question: "door", value: { [kind]: active }, confidence: 0.99 }],
+    answers: [
+      {
+        question: "door",
+        value: kind === "moment" ? { moment: active } : { yes_no: active },
+        confidence: 0.99,
+      },
+    ],
   };
 }
 it.each(["moment", "yes_no"] as const)("suppresses rejected %s lifecycles", async (kind) => {

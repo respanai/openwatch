@@ -119,9 +119,9 @@ async fn mock_scenario_normal() {
     let kf = synthetic_vp9_keyframe(640, 480, &[1, 2, 3]);
     let delta = synthetic_vp9_delta(&[4, 5]);
 
-    assert_eq!(stream.send_vp9(kf).unwrap(), Some(0));
-    assert_eq!(stream.send_vp9(delta.clone()).unwrap(), Some(1));
-    assert_eq!(stream.send_vp9(delta).unwrap(), Some(2));
+    assert_eq!(stream.send_vp9(kf).unwrap(), 0);
+    assert_eq!(stream.send_vp9(delta.clone()).unwrap(), 1);
+    assert_eq!(stream.send_vp9(delta).unwrap(), 2);
 
     let mut seqs = Vec::new();
     for _ in 0..3 {
@@ -392,30 +392,32 @@ async fn mock_scenario_bad_answer_fails_with_protocol_error_p2() {
 async fn mock_scenario_malformed_message_fails_with_protocol_error_p2() {
     let srv = SharedMockServer::start();
     let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
-    let stream = client
-        .connect(
-            scenario_config("malformed_message", door_question(), vec![]),
-            BTreeMap::new(),
-        )
-        .await
-        .unwrap();
+    for scenario in ["malformed_message", "server_error"] {
+        let stream = client
+            .connect(
+                scenario_config(scenario, door_question(), vec![]),
+                BTreeMap::new(),
+            )
+            .await
+            .unwrap();
 
-    let kf = synthetic_vp9_keyframe(640, 480, &[1]);
-    stream.send_vp9(kf).unwrap();
+        let kf = synthetic_vp9_keyframe(640, 480, &[1]);
+        stream.send_vp9(kf).unwrap();
 
-    let err = stream
-        .receive_result(Some(Duration::from_secs(3)))
-        .await
-        .expect_err("malformed_message must fail stream with protocol error");
-    assert!(
-        matches!(err, OpenWatchError::Protocol(_)),
-        "expected Protocol error, got {err:?}"
-    );
-    assert_eq!(stream.state(), StreamState::Failed);
-    assert!(stream.last_error().is_some());
-    assert_eq!(stream.client_ack(), 0);
+        let err = stream
+            .receive_result(Some(Duration::from_secs(3)))
+            .await
+            .expect_err("malformed_message must fail stream with protocol error");
+        assert!(
+            matches!(err, OpenWatchError::Protocol(_)),
+            "expected Protocol error, got {err:?}"
+        );
+        assert_eq!(stream.state(), StreamState::Failed);
+        assert!(stream.last_error().is_some());
+        assert_eq!(stream.client_ack(), 0);
 
-    stream.close().await.unwrap();
+        stream.close().await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -497,11 +499,11 @@ async fn p6_max_fps_does_not_drop_already_encoded_vp9_frames() {
     let kf = synthetic_vp9_keyframe(640, 480, &[1]);
     let delta = synthetic_vp9_delta(&[2]);
 
-    assert_eq!(stream.send_vp9(kf).unwrap(), Some(0));
+    assert_eq!(stream.send_vp9(kf).unwrap(), 0);
     assert!(!stream.should_send());
     // Even though max_fps=1.0, send_vp9 MUST NOT silently drop an already-encoded VP9 delta frame.
-    assert_eq!(stream.send_vp9(delta.clone()).unwrap(), Some(1));
-    assert_eq!(stream.send_vp9(delta).unwrap(), Some(2));
+    assert_eq!(stream.send_vp9(delta.clone()).unwrap(), 1);
+    assert_eq!(stream.send_vp9(delta).unwrap(), 2);
 
     stream.close().await.unwrap();
 }
@@ -523,7 +525,7 @@ async fn p10_concurrent_send_vp9_preserves_wire_order() {
 
     // Send keyframe 0 first so subsequent delta frames are valid from any task.
     let kf = synthetic_vp9_keyframe(640, 480, &[1]);
-    assert_eq!(stream.send_vp9(kf).unwrap(), Some(0));
+    assert_eq!(stream.send_vp9(kf).unwrap(), 0);
 
     let mut handles = Vec::new();
     for _ in 0..4 {

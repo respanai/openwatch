@@ -388,36 +388,38 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		_ = stream.Close(ctx)
 	})
 
-	t.Run("malformed_message", func(t *testing.T) {
-		ms.reset(t)
-		client := newClient(t)
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	for _, scenario := range []string{"malformed_message", "server_error"} {
+		t.Run(scenario, func(t *testing.T) {
+			ms.reset(t)
+			client := newClient(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
 
-		stream, err := client.Connect(ctx, scenarioCfg("malformed_message", nil), nil)
-		if err != nil {
-			t.Fatalf("Connect: %v", err)
-		}
-		if _, err := stream.SendVP9(kf); err != nil {
-			t.Fatalf("SendVP9(0): %v", err)
-		}
-		_, err = stream.ReceiveResult(ctx)
-		if err == nil || !errors.Is(err, openwatch.ErrProtocol) {
-			t.Fatalf("expected ErrProtocol on malformed_message, got %v", err)
-		}
-		if stream.State() != openwatch.StreamStateFailed || !errors.Is(stream.Err(), openwatch.ErrProtocol) {
-			t.Fatalf("State=%q Err=%v", stream.State(), stream.Err())
-		}
-		if stream.ClientAck() != 0 {
-			t.Fatalf("client_ack must not advance on malformed_message, got %d", stream.ClientAck())
-		}
-		// ReceiveEvent must also report the failure error.
-		_, evErr := stream.ReceiveEvent(ctx)
-		if !errors.Is(evErr, openwatch.ErrProtocol) {
-			t.Fatalf("ReceiveEvent expected ErrProtocol, got %v", evErr)
-		}
-		_ = stream.Close(ctx)
-	})
+			stream, err := client.Connect(ctx, scenarioCfg(scenario, nil), nil)
+			if err != nil {
+				t.Fatalf("Connect: %v", err)
+			}
+			if _, err := stream.SendVP9(kf); err != nil {
+				t.Fatalf("SendVP9(0): %v", err)
+			}
+			_, err = stream.ReceiveResult(ctx)
+			if err == nil || !errors.Is(err, openwatch.ErrProtocol) {
+				t.Fatalf("expected ErrProtocol on server failure, got %v", err)
+			}
+			if stream.State() != openwatch.StreamStateFailed || !errors.Is(stream.Err(), openwatch.ErrProtocol) {
+				t.Fatalf("State=%q Err=%v", stream.State(), stream.Err())
+			}
+			if stream.ClientAck() != 0 {
+				t.Fatalf("client_ack must not advance on server failure, got %d", stream.ClientAck())
+			}
+			// ReceiveEvent must also report the failure error.
+			_, evErr := stream.ReceiveEvent(ctx)
+			if !errors.Is(evErr, openwatch.ErrProtocol) {
+				t.Fatalf("ReceiveEvent expected ErrProtocol, got %v", evErr)
+			}
+			_ = stream.Close(ctx)
+		})
+	}
 
 	t.Run("cold_start_429", func(t *testing.T) {
 		ms.reset(t)

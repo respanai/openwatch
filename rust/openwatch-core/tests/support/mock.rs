@@ -14,11 +14,11 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
 
-use openwatch::protocol::{
+use crate::protocol::{
     Answer, ClientMsg, CreateStreamResponse, Heatmap, Kind, Point, Rect, ServerMsg, StreamConfig,
     StreamStatus, Value,
 };
-use openwatch::vp9::{decode_v2_frame, parse_vp9_header};
+use crate::vp9::{decode_v2_frame, parse_vp9_header};
 
 #[derive(Debug, Clone)]
 struct StreamState {
@@ -384,7 +384,7 @@ async fn handle_ws(
                 return;
             }
             Message::Binary(data) => {
-                let Ok(openwatch::V2Frame { seq, vp9, .. }) = decode_v2_frame(&data) else {
+                let Ok(crate::V2Frame { seq, vp9, .. }) = decode_v2_frame(&data) else {
                     let _ = ws
                         .close(Some(CloseFrame {
                             code: CloseCode::Library(4400),

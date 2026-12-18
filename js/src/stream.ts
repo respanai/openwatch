@@ -10,21 +10,13 @@ import {
   TIMEOUTS_S,
   LIMITS,
   classifyCloseCode,
-  type Answer,
   type FrameResult,
   type AnswerValueKey,
-  validateAndParseAnswer,
-  parseServerMessage,
-  validateAckSeq,
+  decodeMessage,
 } from "./protocol.js";
 import { DEFAULT_MAX_BUFFER_FRAMES, packFrame, Vp9ReplayBuffer } from "./vp9.js";
 import type { FilterEngine } from "./filters.js";
-import {
-  MAX_WS_BUFFERED_BYTES,
-  attachWsUrl,
-  backoffMs,
-  openWebSocketAndAwaitAck,
-} from "./transport.js";
+import { MAX_WS_BUFFERED_BYTES, attachWsUrl, ReconnectController } from "./transport.js";
 import type { OpenWatch } from "./api.js";
 import { BoundedQueue } from "./queue.js";
 
@@ -46,15 +38,10 @@ export class Stream {
   private _state: StreamState = "open";
   private _error: OpenWatchError | null = null;
   private signalsFinished = false;
-  private reconnectDeadline: number | null = null;
-  private lastAttachedAt = Date.now();
-  private preDropClientAck = 0;
-  private preDropServerAck = 0;
-  private pendingReconnectWs: WebSocket | null = null;
+  private readonly retry: ReconnectController;
   private drainResolve: (() => void) | null = null;
   private deleted = false;
   private closePromise: Promise<void> | null = null;
-  private readonly wsConnectTimeoutMs: number;
   private readonly endDrainTimeoutMs: number;
 
   constructor(
@@ -76,8 +63,11 @@ export class Stream {
   ) {
     this.streamId = meta.id;
     this.ws = ws;
-    this.lastAttachedAt = Date.now();
-    this.wsConnectTimeoutMs = meta.wsConnectTimeoutMs ?? TIMEOUTS_S.ws_connect * 1000;
+
+    this.retry = new ReconnectController(
+      Math.max(0, meta.holdSeconds) * 1000,
+      meta.wsConnectTimeoutMs ?? TIMEOUTS_S.ws_connect * 1000,
+    );
     this.endDrainTimeoutMs = meta.endDrainTimeoutMs ?? TIMEOUTS_S.end_drain * 1000;
     this.filterEngine = meta.engine;
     for (const q of meta.questions ?? []) {
@@ -263,7 +253,7 @@ export class Stream {
   private async doClose(drainTimeoutMs: number): Promise<void> {
     this.clearAckTimer();
 
-    this.cancelReconnect();
+    this.retry.cancel();
 
     if (this._state === "open" || this._state === "reconnecting") {
       this._state = "closing";
@@ -343,23 +333,13 @@ export class Stream {
     }
   }
 
-  private cancelReconnect(): void {
-    const socket = this.pendingReconnectWs;
-    this.pendingReconnectWs = null;
-    try {
-      socket?.close(1000);
-    } catch {
-      // Continue closing queues even if the transport has already failed.
-    }
-  }
-
   private transitionFailed(err: OpenWatchError): void {
     if (this._state === "closed" || this._state === "failed") {
       return;
     }
     this._state = "failed";
     this._error = err;
-    this.cancelReconnect();
+    this.retry.cancel();
     this.clearAckTimer();
     try {
       if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
@@ -388,82 +368,19 @@ export class Stream {
   }
 
   private async handleServerText(raw: string): Promise<void> {
-    let msg: Record<string, unknown>;
     try {
-      msg = parseServerMessage(raw);
-    } catch (err) {
-      this.transitionFailed(
-        err instanceof OpenWatchError ? err : new OpenWatchError(String(err), "fatal_protocol"),
-      );
-      return;
-    }
-
-    try {
+      const msg = decodeMessage(raw, this.questionKinds);
       if (msg.type === "ack") {
-        const ackSeq = validateAckSeq(msg);
-        this.replay.applyServerAck(ackSeq);
-        if (this.reconnectDeadline !== null && ackSeq > this.preDropServerAck) {
-          // Forward progress made: clear persistent reconnect deadline.
-          this.reconnectDeadline = null;
-        }
+        this.replay.applyServerAck(msg.seq);
+        this.retry.progress(this.replay.clientAck, this.replay.serverAck);
       } else if (msg.type === "dropped") {
-        const { count, reason } = msg;
-        if (
-          typeof reason !== "string" ||
-          typeof count !== "number" ||
-          !Number.isSafeInteger(count) ||
-          count <= 0
-        ) {
-          throw new OpenWatchError("invalid dropped notification", "fatal_protocol");
-        }
-        this.drops.set(reason, (this.drops.get(reason) ?? 0) + count);
+        this.drops.set(msg.reason, (this.drops.get(msg.reason) ?? 0) + msg.count);
       } else if (msg.type === "result") {
-        const input = msg.client_seq;
-        if (
-          input !== undefined &&
-          (typeof input !== "number" || !Number.isSafeInteger(input) || input < 0)
-        ) {
-          throw new OpenWatchError("invalid client_seq", "fatal_protocol");
-        }
-        if (typeof msg.seq !== "number" || !Number.isInteger(msg.seq) || msg.seq < 0) {
-          throw new OpenWatchError(
-            "malformed server result: seq must be a non-negative integer",
-            "fatal_protocol",
-          );
-        }
-        const seq = msg.seq;
-        let answers: Answer[] = [];
-        if (msg.answers !== undefined) {
-          if (!Array.isArray(msg.answers)) {
-            throw new OpenWatchError(
-              "malformed server result: answers must be an array",
-              "fatal_protocol",
-            );
-          }
-          answers = msg.answers.map((a) => validateAndParseAnswer(a, this.questionKinds));
-        }
-        if (
-          msg.latency_ms !== undefined &&
-          (typeof msg.latency_ms !== "number" || !Number.isFinite(msg.latency_ms))
-        ) {
-          throw new OpenWatchError(
-            "malformed server result: latency_ms must be a finite number",
-            "fatal_protocol",
-          );
-        }
-
-        // drop duplicate results with seq < clientAck BEFORE delivery and BEFORE filter evaluation.
-        if (seq < this.replay.clientAck) {
-          return;
-        }
+        const { seq, client_seq: input } = msg;
+        if (seq < this.replay.clientAck) return;
         const result: FrameResult = {
-          type: "result",
-          seq,
-          ...(input === undefined ? {} : { client_seq: input }),
+          ...msg,
           t: (this.timestamps.get(input ?? seq) ?? this.elapsedMs()) / 1000,
-          answers,
-          error: msg.error,
-          latency_ms: msg.latency_ms,
         };
         const emitted = await this.filterEngine.processVerified(
           result,
@@ -479,11 +396,7 @@ export class Stream {
         );
         if (this._state === "failed" || this._state === "closed") return;
         this.replay.recordResultReceived(seq);
-        if (this.reconnectDeadline !== null && this.replay.clientAck > this.preDropClientAck) {
-          // Forward progress made: clear persistent reconnect deadline.
-          this.reconnectDeadline = null;
-        }
-
+        this.retry.progress(this.replay.clientAck, this.replay.serverAck);
         for (const ev of emitted) {
           this.pushEvent(ev);
         }
@@ -491,9 +404,7 @@ export class Stream {
       } else if (msg.type === "ended") {
         this.transitionClosed();
       } else if (msg.type === "error") {
-        const errCode = typeof msg.code === "string" ? msg.code : "fatal_protocol";
-        const errMsg = typeof msg.message === "string" ? msg.message : "server error";
-        this.transitionFailed(new OpenWatchError(errMsg, errCode));
+        this.transitionFailed(new OpenWatchError(msg.message, msg.code));
       } else {
         // forward-compatible — ignore valid JSON objects with unrecognized string type.
         return;
@@ -569,120 +480,47 @@ export class Stream {
     if (this._state !== "open") return;
     this._state = "reconnecting";
 
-    const holdMs = Math.max(this.meta.holdSeconds, 0) * 1000;
-    const now = Date.now();
-    // clear stale reconnectDeadline if stream remained attached for >= hold_seconds.
-    if (this.reconnectDeadline !== null && now - this.lastAttachedAt >= holdMs) {
-      this.reconnectDeadline = null;
-    }
-    // single persistent deadline (first_drop + hold_seconds) with NO 5s floor.
-    // Does not reset on reattach ack unless forward progress is made.
-    if (this.reconnectDeadline === null) {
-      this.reconnectDeadline = now + holdMs;
-      this.preDropClientAck = this.replay.clientAck;
-      this.preDropServerAck = this.replay.serverAck;
-    }
-    const deadline = this.reconnectDeadline;
-    let attempt = 0;
-
     try {
-      while (Date.now() < deadline && this._state === "reconnecting") {
-        attempt += 1;
-        const delay = backoffMs(attempt);
-        const remainingBeforeSleep = deadline - Date.now();
-        if (remainingBeforeSleep <= 0) {
-          break;
-        }
-        await new Promise((r) => setTimeout(r, Math.min(delay, remainingBeforeSleep)));
-        if (this._state !== "reconnecting" || Date.now() >= deadline) {
-          break;
-        }
-        const remainingForAttempt = deadline - Date.now();
-        if (remainingForAttempt <= 0) {
-          break;
-        }
-        const url = attachWsUrl(
-          this.meta.wsUrl,
-          this.meta.token,
-          this.replay.clientAck,
-          this.nextImageSeq - this.pendingImages.length,
-          this.elapsedMs(),
-        );
-        const outcome = await this.attemptReconnect(
-          url,
-          Math.min(this.wsConnectTimeoutMs, remainingForAttempt),
-        );
-        if (outcome.kind === "reconnected") {
-          return;
-        }
-        if (outcome.kind === "clean_end") {
-          this.transitionClosed();
-          return;
-        }
-        if (outcome.kind === "fatal") {
-          this.transitionFailed(outcome.error);
-          return;
-        }
-      }
-      if (this._state === "reconnecting") {
-        this.transitionFailed(
-          new OpenWatchError("failed to reconnect within hold_seconds", "transport_error"),
-        );
-      }
-    } catch (error) {
-      this.transitionFailed(new OpenWatchError(String(error), "transport_error"));
+      const attached = await this.retry.resume(
+        this.replay.clientAck,
+        this.replay.serverAck,
+        () =>
+          attachWsUrl(
+            this.meta.wsUrl,
+            this.meta.token,
+            this.replay.clientAck,
+            this.nextImageSeq - this.pendingImages.length,
+            this.elapsedMs(),
+          ),
+        (ws, ack) => this.replayOn(ws, ack),
+      );
+      if (!attached && this._state === "reconnecting") this.transitionClosed();
+    } catch (err) {
+      this.transitionFailed(
+        err instanceof OpenWatchError ? err : new OpenWatchError(String(err), "transport_error"),
+      );
     }
   }
 
-  private async attemptReconnect(
-    url: string,
-    attemptTimeoutMs: number,
-  ): Promise<
-    { kind: "reconnected" | "clean_end" | "retry" } | { kind: "fatal"; error: OpenWatchError }
-  > {
+  private replayOn(ws: WebSocket, initialAck: number): void {
+    this.replay.applyServerAck(initialAck);
+    const previous = this.ws;
+    this.ws = ws;
+    this.bindSocket(ws);
     try {
-      const socket = new WebSocket(url);
-      this.pendingReconnectWs = socket;
-      return await openWebSocketAndAwaitAck(
-        url,
-        attemptTimeoutMs,
-        (ws, initialAck) => {
-          if (this._state !== "reconnecting") {
-            ws.close(1000);
-            return { kind: "clean_end" } as const;
-          }
-          this.replay.applyServerAck(initialAck);
-          if (initialAck > this.preDropServerAck) this.reconnectDeadline = null;
-          const previous = this.ws;
-          this.ws = ws;
-          this.bindSocket(ws);
-          try {
-            for (const frame of this.replay.framesFrom(initialAck)) {
-              ws.send(packFrame(frame.seq, frame.vp9, frame.tMs));
-            }
-            while (this.pendingImages.length) {
-              ws.send(this.pendingImages[0]!);
-              this.pendingImages.shift();
-            }
-          } catch (err) {
-            // Ignore callbacks from this attempt while the caller retries.
-            this.ws = previous;
-            throw err;
-          }
-          this.lastAttachedAt = Date.now();
-          this._state = "open";
-          return { kind: "reconnected" } as const;
-        },
-        socket,
-      );
-    } catch (err) {
-      if (err instanceof OpenWatchError) {
-        if (err.code === "closed") return { kind: "clean_end" } as const;
-        if (!err.retryable) return { kind: "fatal", error: err };
+      for (const frame of this.replay.framesFrom(initialAck)) {
+        ws.send(packFrame(frame.seq, frame.vp9, frame.tMs));
       }
-      return { kind: "retry" };
-    } finally {
-      this.pendingReconnectWs = null;
+      while (this.pendingImages.length) {
+        ws.send(this.pendingImages[0]!);
+        this.pendingImages.shift();
+      }
+    } catch (err) {
+      // Ignore callbacks from this attempt while the caller retries.
+      this.ws = previous;
+      throw err;
     }
+
+    this._state = "open";
   }
 }

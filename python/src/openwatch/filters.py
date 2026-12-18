@@ -12,6 +12,8 @@ from .signals import Signal, signal_for
 from .signals.verify import VerifierContext
 from .timeline import Timeline
 
+__all__ = ["FilterEngine"]
+
 
 def _extract_min_conf(opts: Mapping[str, Any]) -> float | None:
     raw = opts.get("min_conf")

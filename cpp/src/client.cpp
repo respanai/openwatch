@@ -1,6 +1,6 @@
 #include "openwatch/client.hpp"
-#include "openwatch/close_codes.hpp"
-#include "openwatch/replay_buffer.hpp"
+#include "close_codes.hpp"
+#include "replay_buffer.hpp"
 #include "openwatch/vp9.hpp"
 
 #include "protocol.hpp"
@@ -68,7 +68,7 @@ struct LiveStream::Impl {
         std::vector<uint8_t> encoded;
     };
 
-    using ResultItem = std::variant<nlohmann::json, OpenWatchError>;
+    using ResultItem = std::variant<detail::ReceivedFrame, OpenWatchError>;
 
     OpenWatchClient client;
     CreateStreamResponse created;
@@ -213,7 +213,7 @@ struct LiveStream::Impl {
         closed = true;
     }
 
-    std::optional<nlohmann::json> pop_result(int64_t timeout_ms) {
+    std::optional<detail::ReceivedFrame> pop_result(int64_t timeout_ms) {
         std::unique_lock<std::mutex> lk(result_mu);
         auto is_ready = [&]() {
             return !result_queue.empty() || result_closed;
@@ -233,7 +233,7 @@ struct LiveStream::Impl {
         if (auto* err = std::get_if<OpenWatchError>(&item)) {
             throw *err;
         }
-        return std::get<nlohmann::json>(std::move(item));
+        return std::get<detail::ReceivedFrame>(std::move(item));
     }
 
     void push_result(ResultItem item) {
@@ -264,7 +264,7 @@ struct LiveStream::Impl {
                             event_queue.begin(),
                             event_queue.end(),
                             [](const StreamEvent& existing) {
-                                return existing.type != StreamEventType::StateEnded;
+                                return !std::holds_alternative<StateEnded>(existing);
                             }
                         );
                         if (it != event_queue.end()) {
@@ -420,331 +420,213 @@ struct LiveStream::Impl {
         throw OpenWatchError(ErrorCode::Transport, "failed to reconnect within hold_seconds");
     }
 
-    void run_ws_loop() {
-        using clock = std::chrono::steady_clock;
+    struct WsSession {
+        Impl& owner;
+        explicit WsSession(Impl& stream) : owner(stream) {}
         uint64_t last_sent_ack = 0;
         uint64_t image_base = 0;
         bool ending = false;
-        clock::time_point end_deadline = clock::now();
+        Clock::time_point end_deadline{};
         bool reconnecting = false;
-        std::optional<clock::time_point> reconnect_deadline;
+        std::optional<Clock::time_point> reconnect_deadline;
         uint64_t pre_drop_client_ack = 0;
         uint64_t pre_drop_server_ack = 0;
         std::optional<uint64_t> replayed_up_to;
-        const uint64_t hold_secs = std::max<uint64_t>(created.hold_seconds, 1);
-        auto last_attached_at = clock::now();
-        auto next_ack_at = clock::now() + std::chrono::seconds(ACK_INTERVAL_S);
+        const uint64_t hold_secs = std::max<uint64_t>(owner.created.hold_seconds, 1);
+        Clock::time_point last_attached_at = Clock::now();
+        Clock::time_point next_ack_at = Clock::now() + std::chrono::seconds(ACK_INTERVAL_S);
 
-        auto fail_stream = [&](const OpenWatchError& err) {
-            mark_terminal(StreamState::Failed, err);
-            push_result(err);
-        };
-
-        auto finish_clean = [&]() {
-            mark_terminal(StreamState::Closed);
-        };
-
-        auto enter_reconnect = [&]() -> bool {
-            // Reset stale deadline if the stream stayed attached and healthy
-            // for at least hold_seconds, so an idle stream gets a fresh budget.
-            if (reconnect_deadline.has_value()
-                && (clock::now() - last_attached_at) >= std::chrono::seconds(hold_secs)) {
-                reconnect_deadline.reset();
+        void retry() {
+            if (ending) throw OpenWatchError(ErrorCode::Transport, "connection lost during drain");
+            if (!reconnect_deadline || Clock::now() - last_attached_at >= std::chrono::seconds(hold_secs)) {
+                reconnect_deadline = Clock::now() + std::chrono::seconds(hold_secs);
+                std::lock_guard<std::mutex> lock(owner.shared_mu);
+                pre_drop_client_ack = owner.replay.client_ack();
+                pre_drop_server_ack = owner.replay.server_ack();
             }
-            // Establish persistent deadline once; do NOT reset until forward progress
-            // or a full healthy hold_seconds window has elapsed.
-            if (!reconnect_deadline.has_value()) {
-                reconnect_deadline = clock::now() + std::chrono::seconds(hold_secs);
-                std::lock_guard<std::mutex> slk(shared_mu);
-                pre_drop_client_ack = replay.client_ack();
-                pre_drop_server_ack = replay.server_ack();
-            } else if (clock::now() >= *reconnect_deadline) {
-                fail_stream(OpenWatchError(
-                    ErrorCode::Transport,
-                    "failed to reconnect within hold_seconds"
-                ));
-                return false;
-            }
-            set_state(StreamState::Reconnecting);
+            owner.set_state(StreamState::Reconnecting);
             reconnecting = true;
+        }
+
+        bool reattach() {
+            uint64_t ack = 0;
+            if (!owner.resume(*reconnect_deadline, image_base, replayed_up_to, ack)) return false;
+            if (ack > pre_drop_server_ack) reconnect_deadline.reset();
+            reconnecting = false;
+            last_attached_at = Clock::now();
+            next_ack_at = last_attached_at + std::chrono::seconds(ACK_INTERVAL_S);
+            owner.set_state(StreamState::Open);
             return true;
-        };
+        }
 
-        while (true) {
-            if (reconnecting) {
-                uint64_t ack = 0;
-                try {
-                    if (!resume(reconnect_deadline.value(), image_base, replayed_up_to, ack)) {
-                        finish_clean();
-                        break;
-                    }
-                } catch (const OpenWatchError& err) {
-                    fail_stream(err);
-                    break;
-                } catch (const std::exception& err) {
-                    fail_stream(OpenWatchError(ErrorCode::Protocol, err.what()));
-                    break;
-                }
-                if (ack > pre_drop_server_ack) reconnect_deadline.reset();
-                reconnecting = false;
-                last_attached_at = clock::now();
-                set_state(StreamState::Open);
-                next_ack_at = clock::now() + std::chrono::seconds(ACK_INTERVAL_S);
-            }
-
-            // Wait for work: incoming WS messages, outbound frames, periodic ack, or end signal.
-            std::deque<WsEvent> local_inbox;
-            std::deque<OutboundFrame> local_outbound;
-            bool trigger_end = false;
-            bool should_exit = false;
-            bool tx_backpressured = (ws && ws->bufferedAmount() > MAX_WS_TX_BUFFER_BYTES);
+        bool wait(std::deque<WsEvent>& local_inbox, std::deque<OutboundFrame>& local_outbound,
+                  bool& trigger_end) {
+            bool tx_backpressured = (owner.ws && owner.ws->bufferedAmount() > MAX_WS_TX_BUFFER_BYTES);
 
             {
-                std::unique_lock<std::mutex> lk(loop_mu);
-                auto wake_at = ending ? std::min(next_ack_at, end_deadline) : next_ack_at;
-                if (tx_backpressured && !outbound.empty()) {
-                    wake_at = std::min(wake_at, clock::now() + std::chrono::milliseconds(20));
+                std::unique_lock<std::mutex> lk(owner.loop_mu);
+                auto wake_at = ending ? end_deadline : next_ack_at;
+                if (tx_backpressured && !owner.outbound.empty()) {
+                    wake_at = std::min(wake_at, Clock::now() + std::chrono::milliseconds(20));
                 }
-                loop_cv.wait_until(lk, wake_at, [&]() {
-                    if (force_stop) return true;
-                    if (!inbox.empty()) return true;
-                    if (!ending && end_requested) return true;
-                    if (!ending && !tx_backpressured && !outbound.empty()) return true;
+                owner.loop_cv.wait_until(lk, wake_at, [&]() {
+                    if (owner.force_stop) return true;
+                    if (!owner.inbox.empty()) return true;
+                    if (!ending && owner.end_requested) return true;
+                    if (!ending && !tx_backpressured && !owner.outbound.empty()) return true;
                     return false;
                 });
 
-                if (force_stop) {
-                    should_exit = true;
+                if (owner.force_stop) {
+                    return false;
                 } else {
-                    local_inbox.swap(inbox);
-                    if (!ending && end_requested) {
-                        // Flush ALL accepted outbound frames BEFORE sending {"type":"end"}!
-                        local_outbound.swap(outbound);
+                    local_inbox.swap(owner.inbox);
+                    if (!ending && owner.end_requested) {
+                        local_outbound.swap(owner.outbound);
                         trigger_end = true;
                         ending = true;
-                        end_deadline = clock::now() + std::chrono::seconds(END_DRAIN_TIMEOUT_S);
+                        end_deadline = Clock::now() + std::chrono::seconds(END_DRAIN_TIMEOUT_S);
                     } else if (!ending && !tx_backpressured) {
-                        local_outbound.swap(outbound);
+                        local_outbound.swap(owner.outbound);
                     }
                 }
             }
 
-            if (should_exit) {
-                finish_clean();
-                break;
-            }
+            return true;
+        }
 
-            // 1. Process incoming WebSocket events.
-            bool clean_done = false;
-            bool fatal_done = false;
-            for (auto& ev : local_inbox) {
-                if (ev.gen != current_gen) {
-                    continue;
-                }
-                if (ev.kind == WsEventKind::Text) {
-                    try {
-                        auto [mtype, msg] = detail::parse_message(ev.text);
-                        if (mtype == "ack") {
-                            uint64_t seq = msg["seq"].get<uint64_t>();
-                            {
-                                std::lock_guard<std::mutex> slk(shared_mu);
-                                replay.apply_server_ack(seq);
-                            }
-                            if (reconnect_deadline.has_value() && seq > pre_drop_server_ack) {
-                                reconnect_deadline.reset();
-                            }
-                        } else if (mtype == "dropped") {
-                            if (!msg.contains("count") || !msg["count"].is_number_unsigned()
-                                || msg["count"] == 0 || !msg.contains("reason") || !msg["reason"].is_string()) {
-                                fail_stream(OpenWatchError(ErrorCode::Protocol, "invalid dropped notification"));
-                                fatal_done = true;
-                                break;
-                            }
-                            std::lock_guard<std::mutex> slk(shared_mu);
-                            dropped_frames[msg["reason"].get<std::string>()] += msg["count"].get<uint64_t>();
-                        } else if (mtype == "result") {
-                            auto fr = detail::parse_result(std::move(msg));
-                            const auto seq = fr.at("seq").get<uint64_t>();
-                            std::vector<StreamEvent> emitted;
-                            {
-                                std::lock_guard<std::mutex> slk(shared_mu);
-                                if (seq < replay.client_ack()) continue;
-                                const auto input = fr.value("client_seq", seq);
-                                const auto it = timestamps.find(input);
-                                const auto ms = it == timestamps.end() ? elapsed_ms() : it->second;
-                                fr["t"] = static_cast<double>(ms) / 1000.0;
-                                replay.record_result_received(seq);
-                            }
-                            {
-                                std::lock_guard<std::mutex> lock(engine_mu);
-                                emitted = engine.process_frame(fr);
-                            }
-                            // Genuine new frame result advances client_ack -> forward progress made.
-                            if (reconnect_deadline.has_value() && (seq + 1) > pre_drop_client_ack) {
-                                reconnect_deadline.reset();
-                            }
-                            push_events(emitted);
-                            push_result(std::move(fr));
-                        } else if (mtype == "error") {
-                            const auto code = msg.value("code", std::string("protocol_error"));
-                            fail_stream(OpenWatchError(error_code_from_api(code), msg.value("message", code),
-                                std::nullopt, std::nullopt, code, false));
-                            fatal_done = true;
-                            break;
-                        } else if (mtype == "ended") {
-                            finish_clean();
-                            clean_done = true;
-                            break;
-                        } else {
-                            // Ignore unrecognized server message types (e.g. "stats") for forward compatibility.
-                            continue;
-                        }
-                    } catch (const std::exception& e) {
-                        // Never let nlohmann::json::exception or any exception terminate the worker!
-                        fail_stream(OpenWatchError(
-                            ErrorCode::Protocol,
-                            std::string("malformed server message: ") + e.what(),
-                            std::nullopt,
-                            std::nullopt,
-                            "protocol_error",
-                            false
-                        ));
-                        fatal_done = true;
-                        break;
-                    }
-                } else if (ev.kind == WsEventKind::Close) {
-                    if (ending && ev.close_code != 1000) {
-                        fail_stream(OpenWatchError(ErrorCode::Transport,
-                            "WebSocket closed during drain (" + std::to_string(ev.close_code) + ")"));
-                        fatal_done = true;
-                        break;
-                    }
-                    if (ev.close_code == 1000) {
-                        finish_clean();
-                        clean_done = true;
-                        break;
-                    }
-                    if (is_retryable_close_code(ev.close_code)) {
-                        if (!enter_reconnect()) {
-                            fatal_done = true;
-                        }
-                        break;
-                    }
-                    fail_stream(make_ws_close_error(ev.close_code, ev.reason));
-                    fatal_done = true;
-                    break;
-                } else if (ev.kind == WsEventKind::Error) {
-                    if (ending) {
-                        fail_stream(OpenWatchError(ErrorCode::Transport, "connection lost during drain"));
-                        fatal_done = true;
-                        break;
-                    }
-                    if (!enter_reconnect()) {
-                        fatal_done = true;
-                    }
-                    break;
-                }
+        void deliver(detail::ReceivedFrame frame) {
+            auto& result = frame.result;
+            {
+                std::lock_guard<std::mutex> lock(owner.shared_mu);
+                if (result.seq < owner.replay.client_ack()) return;
+                const auto it = owner.timestamps.find(result.client_seq.value_or(result.seq));
+                const auto ms = it == owner.timestamps.end() ? owner.elapsed_ms() : it->second;
+                result.t = static_cast<double>(ms) / 1000.0;
+                frame.fields["t"] = result.t;
+                owner.replay.record_result_received(result.seq);
+                if (owner.replay.client_ack() > pre_drop_client_ack) reconnect_deadline.reset();
             }
+            std::vector<StreamEvent> emitted;
+            {
+                std::lock_guard<std::mutex> lock(owner.engine_mu);
+                emitted = owner.engine.process_frame(frame.fields);
+            }
+            owner.push_events(emitted);
+            owner.push_result(std::move(frame));
+        }
 
-            if (clean_done || fatal_done) {
-                break;
+        bool dispatch(const WsEvent& ev) {
+            if (ev.gen != owner.current_gen || ev.kind == WsEventKind::Open) return true;
+            if (ev.kind == WsEventKind::Close) {
+                if (ev.close_code == 1000) return false;
+                if (ending) throw OpenWatchError(ErrorCode::Transport, "WebSocket closed during drain");
+                if (!is_retryable_close_code(ev.close_code)) throw owner.make_ws_close_error(ev.close_code, ev.reason);
+                retry();
+                return true;
             }
-            if (reconnecting) {
-                // Re-queue unsent frames at front of outbound so they aren't lost on reconnect.
-                if (!local_outbound.empty()) {
-                    std::lock_guard<std::mutex> lk(loop_mu);
-                    while (!local_outbound.empty()) {
-                        outbound.push_front(std::move(local_outbound.back()));
-                        local_outbound.pop_back();
-                    }
-                }
-                continue;
+            if (ev.kind == WsEventKind::Error) {
+                retry();
+                return true;
             }
+            auto [type, msg] = detail::parse_message(ev.text);
+            if (type == "ack") {
+                const auto seq = msg.at("seq").get<uint64_t>();
+                std::lock_guard<std::mutex> lock(owner.shared_mu);
+                owner.replay.apply_server_ack(seq);
+                if (seq > pre_drop_server_ack) reconnect_deadline.reset();
+            } else if (type == "dropped") {
+                if (!msg["count"].is_number_unsigned() || msg["count"] == 0 || !msg["reason"].is_string())
+                    throw OpenWatchError(ErrorCode::Protocol, "invalid dropped notification");
+                std::lock_guard<std::mutex> lock(owner.shared_mu);
+                owner.dropped_frames[msg["reason"].get<std::string>()] += msg["count"].get<uint64_t>();
+            } else if (type == "result") {
+                deliver(detail::parse_result(std::move(msg)));
+            } else if (type == "error") {
+                const auto code = msg.value("code", std::string("protocol_error"));
+                throw OpenWatchError(error_code_from_api(code), msg.value("message", code),
+                                     std::nullopt, std::nullopt, code, false);
+            } else if (type == "ended") {
+                return false;
+            }
+            return true;
+        }
 
-            // 2. Send outbound frames (with reconnect deduplication, tx buffer guard, flush before end).
-            if (ws && !local_outbound.empty()) {
-                bool send_failed = false;
-                while (!local_outbound.empty()) {
-                    // Guard IXWebSocket tx buffer growth during normal operation.
-                    if (!trigger_end && ws->bufferedAmount() > MAX_WS_TX_BUFFER_BYTES) {
-                        std::lock_guard<std::mutex> lk(loop_mu);
-                        while (!local_outbound.empty()) {
-                            outbound.push_front(std::move(local_outbound.back()));
-                            local_outbound.pop_back();
-                        }
-                        break;
-                    }
-                    auto cmd = std::move(local_outbound.front());
-                    local_outbound.pop_front();
-                    if (cmd.seq.has_value() && replayed_up_to.has_value() && *cmd.seq <= *replayed_up_to) {
-                        continue;
-                    }
-                    std::string bin(
-                        reinterpret_cast<const char*>(cmd.encoded.data()),
-                        cmd.encoded.size()
-                    );
-                    if (!cmd.seq.has_value()) ++image_base;
-                    auto info = ws->sendBinary(bin);
-                    if (!info.success) {
-                        send_failed = true;
-                        break;
-                    }
-                }
-                if (send_failed) {
-                    if (ending) {
-                        fail_stream(OpenWatchError(ErrorCode::Transport, "failed to flush frames"));
-                        break;
-                    }
-                    {
-                        std::lock_guard<std::mutex> lk(loop_mu);
-                        while (!local_outbound.empty()) {
-                            outbound.push_front(std::move(local_outbound.back()));
-                            local_outbound.pop_back();
-                        }
-                    }
-                    if (!enter_reconnect()) {
-                        break;
-                    }
-                    continue;
-                }
+        void flush(std::deque<OutboundFrame>& frames) {
+            while (!frames.empty() && !reconnecting) {
+                if (!ending && owner.ws->bufferedAmount() > MAX_WS_TX_BUFFER_BYTES) break;
+                auto cmd = std::move(frames.front());
+                frames.pop_front();
+                if (cmd.seq && replayed_up_to && *cmd.seq <= *replayed_up_to) continue;
+                std::string data(reinterpret_cast<const char*>(cmd.encoded.data()), cmd.encoded.size());
+                if (!cmd.seq) ++image_base;
+                if (!owner.ws->sendBinary(data).success) retry();
             }
-
-            // Send {"type":"end"} AFTER flushing all accepted outbound frames.
-            if (trigger_end && ws && !ws->sendText(R"({"type":"end"})").success) {
-                fail_stream(OpenWatchError(ErrorCode::Transport, "failed to send end"));
-                break;
+            if (frames.empty()) return;
+            std::lock_guard<std::mutex> lock(owner.loop_mu);
+            while (!frames.empty()) {
+                owner.outbound.push_front(std::move(frames.back()));
+                frames.pop_back();
             }
+        }
 
-            if (ending && clock::now() >= end_deadline) {
-                finish_clean();
-                break;
-            }
-
-            // 3. Periodic 1s client ack.
-            if (!ending && ws && clock::now() >= next_ack_at) {
-                next_ack_at = clock::now() + std::chrono::seconds(ACK_INTERVAL_S);
+        void acknowledge() {
+            if (!ending && owner.ws && Clock::now() >= next_ack_at) {
+                next_ack_at = Clock::now() + std::chrono::seconds(ACK_INTERVAL_S);
                 uint64_t cur_ack = 0;
                 {
-                    std::lock_guard<std::mutex> slk(shared_mu);
-                    cur_ack = replay.client_ack();
+                    std::lock_guard<std::mutex> slk(owner.shared_mu);
+                    cur_ack = owner.replay.client_ack();
                 }
                 if (cur_ack > last_sent_ack) {
                     std::string ack_txt = nlohmann::json{
                         {"type", "ack"},
                         {"seq", cur_ack},
                     }.dump();
-                    auto info = ws->sendText(ack_txt);
+                    auto info = owner.ws->sendText(ack_txt);
                     if (info.success) {
                         last_sent_ack = cur_ack;
                     } else {
-                        if (!enter_reconnect()) {
-                            break;
-                        }
+                        retry();
                     }
                 }
             }
         }
 
+        void run() {
+            for (;;) {
+                if (reconnecting && !reattach()) return;
+                std::deque<WsEvent> incoming;
+                std::deque<OutboundFrame> frames;
+                bool trigger_end = false;
+                if (!wait(incoming, frames, trigger_end)) return;
+                for (const auto& ev : incoming) {
+                    if (!dispatch(ev)) return;
+                    if (reconnecting) break;
+                }
+                flush(frames);
+                if (reconnecting) continue;
+                if (trigger_end && !owner.ws->sendText(R"({"type":"end"})").success)
+                    throw OpenWatchError(ErrorCode::Transport, "failed to send end");
+                if (ending && Clock::now() >= end_deadline) return;
+                acknowledge();
+            }
+        }
+    };
+
+    void run_ws_loop() {
+        try {
+            WsSession(*this).run();
+            mark_terminal(StreamState::Closed);
+        } catch (const OpenWatchError& err) {
+            mark_terminal(StreamState::Failed, err);
+            push_result(err);
+        } catch (const std::exception& e) {
+            OpenWatchError err(ErrorCode::Protocol, std::string("malformed server message: ") + e.what(),
+                               std::nullopt, std::nullopt, "protocol_error", false);
+            mark_terminal(StreamState::Failed, err);
+            push_result(err);
+        }
         if (ws) {
             ws->stop();
             ws.reset();
@@ -859,32 +741,13 @@ struct LiveStream::Impl {
 // LiveStream public methods
 // ============================================================================
 
-LiveStream::LiveStream(std::shared_ptr<Impl> impl) : impl_(std::move(impl)) {}
+LiveStream::LiveStream(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 LiveStream::LiveStream(LiveStream&& other) noexcept = default;
-LiveStream& LiveStream::operator=(LiveStream&& other) noexcept {
-    if (this != &other) {
-        if (impl_) {
-            try {
-                impl_->close_stream();
-            } catch (...) {
-            }
-        }
-        impl_ = std::move(other.impl_);
-    }
-    return *this;
-}
-
-LiveStream::~LiveStream() {
-    if (impl_) {
-        try {
-            impl_->close_stream();
-        } catch (...) {
-        }
-    }
-}
+LiveStream& LiveStream::operator=(LiveStream&& other) noexcept = default;
+LiveStream::~LiveStream() = default;
 
 std::string LiveStream::stream_id() const {
-    auto impl = impl_;
+    auto* impl = impl_.get();
     if (!impl) {
         throw OpenWatchError(ErrorCode::Closed, "stream is closed");
     }
@@ -892,7 +755,7 @@ std::string LiveStream::stream_id() const {
 }
 
 void LiveStream::set_max_fps(std::optional<double> max_fps) {
-    auto impl = impl_;
+    auto* impl = impl_.get();
     if (!impl) {
         throw OpenWatchError(ErrorCode::Closed, "stream is closed");
     }
@@ -907,7 +770,7 @@ void LiveStream::set_max_fps(std::optional<double> max_fps) {
 }
 
 bool LiveStream::should_send() const {
-    auto impl = impl_;
+    auto* impl = impl_.get();
     if (!impl) {
         return false;
     }
@@ -921,7 +784,7 @@ bool LiveStream::should_send() const {
     return elapsed >= (1.0 / *impl->max_fps) - 1e-6;
 }
 
-std::optional<uint64_t> LiveStream::send_vp9(const uint8_t* data, size_t len, std::optional<uint64_t> timestamp) {
+uint64_t LiveStream::send_vp9(const uint8_t* data, size_t len, std::optional<uint64_t> timestamp) {
     if (!impl_) {
         throw OpenWatchError(ErrorCode::Closed, "stream is closed");
     }
@@ -932,8 +795,8 @@ std::optional<uint64_t> LiveStream::send_vp9(const uint8_t* data, size_t len, st
     return send_vp9(vp9, timestamp);
 }
 
-std::optional<uint64_t> LiveStream::send_vp9(const std::vector<uint8_t>& vp9_bytes, std::optional<uint64_t> timestamp) {
-    auto impl = impl_;
+uint64_t LiveStream::send_vp9(const std::vector<uint8_t>& vp9_bytes, std::optional<uint64_t> timestamp) {
+    auto* impl = impl_.get();
     if (!impl) {
         throw OpenWatchError(ErrorCode::Closed, "stream is closed");
     }
@@ -991,7 +854,7 @@ std::optional<uint64_t> LiveStream::send_image(const uint8_t* data, size_t len) 
 }
 
 std::optional<uint64_t> LiveStream::send_image(const std::vector<uint8_t>& image_bytes) {
-    auto impl = impl_;
+    auto* impl = impl_.get();
     if (!impl) {
         throw OpenWatchError(ErrorCode::Closed, "stream is closed");
     }
@@ -1042,25 +905,25 @@ std::optional<uint64_t> LiveStream::send_image(const std::vector<uint8_t>& image
 }
 
 std::optional<FrameResult> LiveStream::receive_result(int64_t timeout_ms) {
-    auto impl = impl_;
+    auto* impl = impl_.get();
     if (!impl) return std::nullopt;
     auto raw = impl->pop_result(timeout_ms);
     if (!raw) return std::nullopt;
-    return detail::typed_result(*raw);
+    return std::move(raw->result);
 }
 
 std::optional<std::string> LiveStream::receive_result_json(int64_t timeout_ms) {
-    auto impl = impl_;
+    auto* impl = impl_.get();
     if (!impl) return std::nullopt;
     auto res = impl->pop_result(timeout_ms);
     if (!res.has_value()) {
         return std::nullopt;
     }
-    return res->dump();
+    return res->fields.dump();
 }
 
 std::optional<StreamEvent> LiveStream::receive_event(int64_t timeout_ms) {
-    auto impl = impl_;
+    auto* impl = impl_.get();
     if (!impl) {
         return std::nullopt;
     }
@@ -1086,11 +949,11 @@ std::optional<std::string> LiveStream::receive_event_json(int64_t timeout_ms) {
     if (!ev.has_value()) {
         return std::nullopt;
     }
-    return ev->to_json();
+    return event_to_json(*ev);
 }
 
 Values LiveStream::values() const {
-    auto impl = impl_;
+    auto* impl = impl_.get();
     if (!impl) {
         return {};
     }
@@ -1099,14 +962,14 @@ Values LiveStream::values() const {
 }
 
 std::string LiveStream::values_json() const {
-    auto impl = impl_;
+    auto* impl = impl_.get();
     if (!impl) return "{}";
     std::lock_guard<std::mutex> lock(impl->engine_mu);
     return impl->engine.values_json();
 }
 
 std::string LiveStream::events_json() const {
-    auto impl = impl_;
+    auto* impl = impl_.get();
     if (!impl) {
         return "[]";
     }
@@ -1115,7 +978,7 @@ std::string LiveStream::events_json() const {
 }
 
 std::string LiveStream::timeline_text() const {
-    auto impl = impl_;
+    auto* impl = impl_.get();
     if (!impl) {
         return {};
     }
@@ -1124,7 +987,7 @@ std::string LiveStream::timeline_text() const {
 }
 
 uint64_t LiveStream::server_ack() const {
-    auto impl = impl_;
+    auto* impl = impl_.get();
     if (!impl) {
         return 0;
     }
@@ -1133,14 +996,14 @@ uint64_t LiveStream::server_ack() const {
 }
 
 std::map<std::string, uint64_t> LiveStream::dropped_frames() const {
-    auto impl = impl_;
+    auto* impl = impl_.get();
     if (!impl) return {};
     std::lock_guard<std::mutex> lk(impl->shared_mu);
     return impl->dropped_frames;
 }
 
 uint64_t LiveStream::client_ack() const {
-    auto impl = impl_;
+    auto* impl = impl_.get();
     if (!impl) {
         return 0;
     }
@@ -1149,7 +1012,7 @@ uint64_t LiveStream::client_ack() const {
 }
 
 StreamState LiveStream::state() const {
-    auto impl = impl_;
+    auto* impl = impl_.get();
     if (!impl) {
         return StreamState::Closed;
     }
@@ -1158,7 +1021,7 @@ StreamState LiveStream::state() const {
 }
 
 std::optional<OpenWatchError> LiveStream::last_error() const {
-    auto impl = impl_;
+    auto* impl = impl_.get();
     if (!impl) {
         return std::nullopt;
     }
@@ -1167,7 +1030,7 @@ std::optional<OpenWatchError> LiveStream::last_error() const {
 }
 
 void LiveStream::close() {
-    auto impl = impl_;
+    auto* impl = impl_.get();
     if (impl) {
         impl->close_stream();
     }
@@ -1191,17 +1054,8 @@ LiveStream OpenWatchClient::connect(
     }
     FilterCore engine(cfg.at("questions"), flt);
     auto created = post_stream(cfg.dump());
-    auto impl = std::make_shared<LiveStream::Impl>(*this, created, std::move(engine));
-    try {
-        impl->attach_initial();
-    } catch (...) {
-        // Cleanup through close_stream() so DELETE is sent at most once (even when ~Impl() runs).
-        try {
-            impl->close_stream();
-        } catch (...) {
-        }
-        throw;
-    }
+    auto impl = std::make_unique<LiveStream::Impl>(*this, created, std::move(engine));
+    impl->attach_initial();
     return LiveStream(std::move(impl));
 }
 

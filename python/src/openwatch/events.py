@@ -6,7 +6,16 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
-from .client import Where
+from .observations import Where
+
+__all__ = [
+    "CountChanged",
+    "EventFired",
+    "SignalEvent",
+    "StateEnded",
+    "StateStarted",
+    "Verification",
+]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

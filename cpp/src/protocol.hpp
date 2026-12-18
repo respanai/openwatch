@@ -17,10 +17,14 @@ struct ServerMessage {
 CreateStreamResponse parse_created(const nlohmann::json& fields);
 StreamStatus parse_status(const nlohmann::json& fields);
 nlohmann::json parse_config(const std::string& raw);
-FrameResult typed_result(const nlohmann::json& fields);
+// Preserve extension fields for the raw JSON reader without reparsing typed answers.
+struct ReceivedFrame {
+    FrameResult result;
+    nlohmann::json fields;
+};
 Values typed_values(const nlohmann::json& fields);
 ServerMessage parse_message(const std::string& text);
 bool is_finite_number(const nlohmann::json& value);
-nlohmann::json parse_result(nlohmann::json fields);
+ReceivedFrame parse_result(nlohmann::json fields);
 
 } // namespace openwatch::detail

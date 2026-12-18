@@ -106,8 +106,8 @@ type WhereLoc struct {
 	Box   *[4]float64 `json:"box"`
 }
 
-// SpecObservation is a normalized observation input matching spec/signals/*.json.
-type SpecObservation struct {
+// observation normalizes model answers for the signal machines.
+type observation struct {
 	T      float64
 	Source string
 	Value  any
@@ -243,17 +243,17 @@ func floatPtr(v float64) *float64 {
 	return &v
 }
 
-// RoundHalfToEven rounds x to the nearest integer with ties to even
+// roundHalfToEven rounds x to the nearest integer with ties to even
 // (matching Python's round() semantics pinned by spec/signals/).
-func RoundHalfToEven(x float64) float64 {
+func roundHalfToEven(x float64) float64 {
 	if r := math.RoundToEven(x); r != 0 {
 		return r
 	}
 	return 0
 }
 
-// EventMachine filters moment observations with throttle and min_conf.
-type EventMachine struct {
+// eventMachine filters moment observations with throttle and min_conf.
+type eventMachine struct {
 	name          string
 	throttle      float64
 	minConf       *float64
@@ -262,8 +262,8 @@ type EventMachine struct {
 	lastDelivered *float64
 }
 
-// NewEventMachine creates and validates an EventMachine for a moment question.
-func NewEventMachine(name string, opts FilterOptions) (*EventMachine, error) {
+// newEventMachine creates and validates an eventMachine for a moment question.
+func newEventMachine(name string, opts FilterOptions) (*eventMachine, error) {
 	throttle := 0.0
 	if opts.Throttle != nil {
 		throttle = *opts.Throttle
@@ -276,7 +276,7 @@ func NewEventMachine(name string, opts FilterOptions) (*EventMachine, error) {
 		v := *opts.MinConf
 		minConf = &v
 	}
-	return &EventMachine{
+	return &eventMachine{
 		name:     name,
 		throttle: throttle,
 		minConf:  minConf,
@@ -285,7 +285,7 @@ func NewEventMachine(name string, opts FilterOptions) (*EventMachine, error) {
 
 // UpdateObs processes one moment observation. When applyThrottle is true, Admit is
 // consulted before emitting the EventFired event.
-func (em *EventMachine) UpdateObs(obs SpecObservation, applyThrottle bool) []StreamEvent {
+func (em *eventMachine) UpdateObs(obs observation, applyThrottle bool) []StreamEvent {
 	if obs.Fired == nil || !*obs.Fired {
 		return nil
 	}
@@ -320,7 +320,7 @@ func (em *EventMachine) UpdateObs(obs SpecObservation, applyThrottle bool) []Str
 }
 
 // Admit checks and updates the throttle gate for timestamp t.
-func (em *EventMachine) Admit(t float64) bool {
+func (em *eventMachine) Admit(t float64) bool {
 	if em.throttle <= 0 {
 		return true
 	}
@@ -336,9 +336,9 @@ type countSample struct {
 	v float64
 }
 
-// CountMachine filters count observations using a rolling median window, deadband,
+// countMachine filters count observations using a rolling median window, deadband,
 // round-half-to-even integer quantization, and min_conf.
-type CountMachine struct {
+type countMachine struct {
 	name     string
 	window   float64
 	deadband float64
@@ -348,8 +348,8 @@ type CountMachine struct {
 	Level    *float64
 }
 
-// NewCountMachine creates and validates a CountMachine for a count question.
-func NewCountMachine(name string, opts FilterOptions) (*CountMachine, error) {
+// newCountMachine creates and validates a countMachine for a count question.
+func newCountMachine(name string, opts FilterOptions) (*countMachine, error) {
 	window := 1.0
 	if opts.Window != nil {
 		window = *opts.Window
@@ -370,7 +370,7 @@ func NewCountMachine(name string, opts FilterOptions) (*CountMachine, error) {
 		v := *opts.MinConf
 		minConf = &v
 	}
-	return &CountMachine{
+	return &countMachine{
 		name:     name,
 		window:   window,
 		deadband: deadband,
@@ -425,7 +425,7 @@ func coerceNumeric(v any) (float64, bool) {
 
 // UpdateObs processes one numeric observation and emits CountChanged if the smoothed
 // level moved past the deadband.
-func (cm *CountMachine) UpdateObs(obs SpecObservation) []StreamEvent {
+func (cm *countMachine) UpdateObs(obs observation) []StreamEvent {
 	conf := derefFloat(obs.Conf)
 	if cm.minConf != nil && conf < *cm.minConf {
 		return nil
@@ -464,7 +464,7 @@ func (cm *CountMachine) UpdateObs(obs SpecObservation) []StreamEvent {
 	}
 	level := smoothed
 	if cm.integer {
-		level = RoundHalfToEven(smoothed)
+		level = roundHalfToEven(smoothed)
 	}
 	if cm.Level != nil && *cm.Level == level {
 		return nil
@@ -486,8 +486,8 @@ func (cm *CountMachine) UpdateObs(obs SpecObservation) []StreamEvent {
 	}
 }
 
-// LocationMachine tracks the latest confident point(s) or box(es).
-type LocationMachine struct {
+// locationMachine tracks the latest confident point(s) or box(es).
+type locationMachine struct {
 	isPoints  bool
 	minConf   *float64
 	points    []Point
@@ -496,14 +496,14 @@ type LocationMachine struct {
 	LastPoint *[2]float64
 }
 
-// NewLocationMachine creates a LocationMachine for a points or boxes question.
-func NewLocationMachine(isPoints bool, opts FilterOptions) *LocationMachine {
+// newLocationMachine creates a locationMachine for a points or boxes question.
+func newLocationMachine(isPoints bool, opts FilterOptions) *locationMachine {
 	var minConf *float64
 	if opts.MinConf != nil {
 		v := *opts.MinConf
 		minConf = &v
 	}
-	return &LocationMachine{
+	return &locationMachine{
 		isPoints: isPoints,
 		minConf:  minConf,
 		points:   []Point{},
@@ -511,32 +511,7 @@ func NewLocationMachine(isPoints bool, opts FilterOptions) *LocationMachine {
 	}
 }
 
-// UpdateObs updates location state from a normalized spec observation.
-func (lm *LocationMachine) UpdateObs(obs SpecObservation) {
-	conf := derefFloat(obs.Conf)
-	if lm.minConf != nil && conf < *lm.minConf {
-		return
-	}
-	if obs.Where != nil {
-		if obs.Where.Box != nil {
-			b := *obs.Where.Box
-			lm.LastBox = &b
-		} else {
-			lm.LastBox = nil
-		}
-		if obs.Where.Point != nil {
-			p := *obs.Where.Point
-			lm.LastPoint = &p
-		} else {
-			lm.LastPoint = nil
-		}
-	} else {
-		lm.LastBox = nil
-		lm.LastPoint = nil
-	}
-}
-
-func (lm *LocationMachine) updateV2(value Value, conf float64) {
+func (lm *locationMachine) updateV2(value Value, conf float64) {
 	if lm.minConf != nil && conf < *lm.minConf {
 		return
 	}
@@ -564,7 +539,7 @@ func (lm *LocationMachine) updateV2(value Value, conf float64) {
 	}
 }
 
-func (lm *LocationMachine) currentValue() any {
+func (lm *locationMachine) currentValue() any {
 	if lm.isPoints {
 		out := make([]Point, len(lm.points))
 		copy(out, lm.points)
@@ -575,130 +550,46 @@ func (lm *LocationMachine) currentValue() any {
 	return out
 }
 
-// QuestionFromWatch maps a canonical watch specification (type, id, text, options)
-// into a Span-03 v2 Question.
-func QuestionFromWatch(watchType, id, text string, options []string) (Question, error) {
-	if strings.TrimSpace(id) == "" {
-		id = "w"
-	}
-	if strings.TrimSpace(text) == "" {
-		text = id
-	}
-	switch watchType {
-	case "yes_no":
-		return Question{ID: id, Text: text, Kind: KindYesNo()}, nil
-	case "choice":
-		opts := options
-		if len(opts) < MinChoiceOptions {
-			opts = []string{"a", "b"}
-		}
-		return Question{ID: id, Text: text, Kind: KindChoice(opts...)}, nil
-	case "moment":
-		return Question{ID: id, Text: text, Kind: KindMoment()}, nil
-	case "count", "number":
-		return Question{ID: id, Text: text, Kind: KindCount()}, nil
-	case "point", "points":
-		return Question{ID: id, Text: text, Kind: KindPoints(false)}, nil
-	case "box", "boxes":
-		return Question{ID: id, Text: text, Kind: KindBoxes(false)}, nil
-	default:
-		return Question{}, fmt.Errorf("%w: unsupported watch type %q", ErrInvalidConfig, watchType)
-	}
-}
-
-// ValidateSignalForKind verifies that a requested semantic signal ("state", "event",
-// "count", "location") is compatible with the question's Kind.
-func ValidateSignalForKind(signal string, kind Kind) error {
-	switch signal {
-	case "state":
-		if kind.Type != KindTypeYesNo && kind.Type != KindTypeChoice {
-			return fmt.Errorf("%w: a state signal needs a yes_no or choice watch, got %q", ErrInvalidConfig, kind.Type)
-		}
-	case "event":
-		if kind.Type != KindTypeMoment {
-			return fmt.Errorf("%w: an event signal needs a moment watch, got %q", ErrInvalidConfig, kind.Type)
-		}
-	case "count":
-		if kind.Type != KindTypeCount {
-			return fmt.Errorf("%w: a count signal needs a count watch, got %q", ErrInvalidConfig, kind.Type)
-		}
-	case "location":
-		if kind.Type != KindTypePoints && kind.Type != KindTypeBoxes {
-			return fmt.Errorf("%w: a location signal needs a points or boxes watch, got %q", ErrInvalidConfig, kind.Type)
-		}
-	default:
-		return fmt.Errorf("%w: unknown signal kind %q", ErrInvalidConfig, signal)
-	}
-	return nil
-}
-
-// NewFilterEngineForSignal validates that signal matches q.Kind and constructs a FilterEngine
-// configured for q with opts.
-func NewFilterEngineForSignal(q Question, signal string, opts FilterOptions) (*FilterEngine, error) {
-	if err := ValidateSignalForKind(signal, q.Kind); err != nil {
-		return nil, err
-	}
-	return NewFilterEngine([]Question{q}, map[string]FilterOptions{q.ID: opts})
-}
-
 type filterMachine interface {
 	answer(float64, Value, float64) []StreamEvent
-	observe(SpecObservation, bool) []StreamEvent
 	currentValue() any
-	snapshot() map[string]any
 }
 
-func (sm *StateMachine) answer(t float64, v Value, conf float64) []StreamEvent {
-	obs := SpecObservation{T: t, Source: "span-03", Conf: &conf, Value: v.Choice}
+func (sm *stateMachine) answer(t float64, v Value, conf float64) []StreamEvent {
+	obs := observation{T: t, Source: DefaultModel, Conf: &conf, Value: v.Choice}
 	if sm.isYesNo {
 		obs.Value = v.Bool
 	}
 	return sm.UpdateObs(obs)
 }
-func (sm *StateMachine) observe(obs SpecObservation, _ bool) []StreamEvent { return sm.UpdateObs(obs) }
-func (sm *StateMachine) currentValue() any                                 { return sm.CurrentValue() }
-func (sm *StateMachine) snapshot() map[string]any {
-	return map[string]any{"value": sm.CurrentValue(), "active": sm.Active(), "since": sm.Since()}
+
+func (sm *stateMachine) currentValue() any { return sm.CurrentValue() }
+
+func (em *eventMachine) answer(t float64, v Value, conf float64) []StreamEvent {
+	return em.UpdateObs(observation{T: t, Source: DefaultModel, Conf: &conf, Fired: &v.Bool}, true)
 }
 
-func (em *EventMachine) answer(t float64, v Value, conf float64) []StreamEvent {
-	return em.UpdateObs(SpecObservation{T: t, Source: "span-03", Conf: &conf, Fired: &v.Bool}, true)
-}
-func (em *EventMachine) observe(obs SpecObservation, gate bool) []StreamEvent {
-	return em.UpdateObs(obs, gate)
-}
-func (em *EventMachine) currentValue() any {
+func (em *eventMachine) currentValue() any {
 	if em.LastFired == nil {
 		return nil
 	}
 	return *em.LastFired
 }
-func (em *EventMachine) snapshot() map[string]any {
-	return map[string]any{"count": em.Count, "last_fired": em.LastFired}
+
+func (cm *countMachine) answer(t float64, v Value, conf float64) []StreamEvent {
+	return cm.UpdateObs(observation{T: t, Source: DefaultModel, Conf: &conf, Value: v.Count})
 }
 
-func (cm *CountMachine) answer(t float64, v Value, conf float64) []StreamEvent {
-	return cm.UpdateObs(SpecObservation{T: t, Source: "span-03", Conf: &conf, Value: v.Count})
-}
-func (cm *CountMachine) observe(obs SpecObservation, _ bool) []StreamEvent { return cm.UpdateObs(obs) }
-func (cm *CountMachine) currentValue() any {
+func (cm *countMachine) currentValue() any {
 	if cm.Level == nil {
 		return nil
 	}
 	return *cm.Level
 }
-func (cm *CountMachine) snapshot() map[string]any { return map[string]any{"value": cm.Level} }
 
-func (lm *LocationMachine) answer(_ float64, v Value, conf float64) []StreamEvent {
+func (lm *locationMachine) answer(_ float64, v Value, conf float64) []StreamEvent {
 	lm.updateV2(v, conf)
 	return nil
-}
-func (lm *LocationMachine) observe(obs SpecObservation, _ bool) []StreamEvent {
-	lm.UpdateObs(obs)
-	return nil
-}
-func (lm *LocationMachine) snapshot() map[string]any {
-	return map[string]any{"box": lm.LastBox, "point": lm.LastPoint}
 }
 
 type registeredFilter struct {
@@ -733,33 +624,33 @@ func NewFilterEngine(questions []Question, filters map[string]FilterOptions) (*F
 		slot := registeredFilter{kind: q.Kind.Type}
 		switch q.Kind.Type {
 		case KindTypeYesNo:
-			sm, err := NewStateMachine(q.ID, true, opts)
+			sm, err := newStateMachine(q.ID, true, opts)
 			if err != nil {
 				return nil, err
 			}
 			slot.filterMachine = sm
 		case KindTypeChoice:
-			sm, err := NewStateMachine(q.ID, false, opts)
+			sm, err := newStateMachine(q.ID, false, opts)
 			if err != nil {
 				return nil, err
 			}
 			slot.filterMachine = sm
 		case KindTypeMoment:
-			em, err := NewEventMachine(q.ID, opts)
+			em, err := newEventMachine(q.ID, opts)
 			if err != nil {
 				return nil, err
 			}
 			slot.filterMachine = em
 		case KindTypeCount:
-			cm, err := NewCountMachine(q.ID, opts)
+			cm, err := newCountMachine(q.ID, opts)
 			if err != nil {
 				return nil, err
 			}
 			slot.filterMachine = cm
 		case KindTypePoints:
-			slot.filterMachine = NewLocationMachine(true, opts)
+			slot.filterMachine = newLocationMachine(true, opts)
 		case KindTypeBoxes:
-			slot.filterMachine = NewLocationMachine(false, opts)
+			slot.filterMachine = newLocationMachine(false, opts)
 		default:
 			return nil, fmt.Errorf("%w: unsupported question kind %q", ErrInvalidConfig, q.Kind.Type)
 		}
@@ -818,34 +709,6 @@ func (fe *FilterEngine) ValidateAnswerKind(ans Answer) error {
 			ErrProtocol, ans.Question, ans.Value.Type, slot.kind)
 	}
 	return nil
-}
-
-// ProcessObservation feeds a normalized SpecObservation for questionID through its
-// configured filter machine and records any emitted events.
-func (fe *FilterEngine) ProcessObservation(questionID string, obs SpecObservation, applyThrottle bool) []StreamEvent {
-	slot, ok := fe.machines[questionID]
-	if !ok {
-		return nil
-	}
-	emitted := slot.observe(obs, applyThrottle)
-	fe.recordEvents(emitted)
-	return emitted
-}
-
-// AdmitEvent consults the throttle gate for a moment question's EventMachine.
-func (fe *FilterEngine) AdmitEvent(questionID string, t float64) bool {
-	gate, ok := fe.machines[questionID].filterMachine.(interface{ Admit(float64) bool })
-	return !ok || gate.Admit(t)
-}
-
-// FinalState returns the canonical final-state snapshot map for questionID matching
-// the schema verified by spec/signals/*.json.
-func (fe *FilterEngine) FinalState(questionID string) (map[string]any, error) {
-	slot, ok := fe.machines[questionID]
-	if !ok {
-		return nil, fmt.Errorf("%w: unknown question id %q", ErrInvalidConfig, questionID)
-	}
-	return slot.snapshot(), nil
 }
 
 // Finish closes all active state machines when a stream finishes.

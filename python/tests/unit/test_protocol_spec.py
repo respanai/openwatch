@@ -14,7 +14,7 @@ from typing import Any, get_args
 import pytest
 
 from fakes.vp9 import synthetic_vp9_delta, synthetic_vp9_keyframe
-from openwatch.client.ws import _ws_closed_from_handshake_exc
+from openwatch._websocket import _ws_closed_from_handshake_exc
 from openwatch.errors import OpenWatchError
 from openwatch.filters import FilterEngine
 from openwatch.protocol import (

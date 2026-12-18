@@ -1,6 +1,6 @@
 /** Location signals: where something is, kept as current state. */
 
-import type { Box, Point } from "../client/types.js";
+import type { Box, Point } from "../coordinates.js";
 import type { SignalEvent } from "../events.js";
 import type { Observation } from "../observations.js";
 import type { Question } from "../questions.js";

@@ -110,8 +110,8 @@ public:
 
     /// Push one raw VP9 frame (seq=0 must be a keyframe).
     /// Returns assigned sequence number. Never drops already-encoded VP9 frames.
-    std::optional<uint64_t> send_vp9(const uint8_t* data, size_t len, std::optional<uint64_t> t_ms = std::nullopt);
-    std::optional<uint64_t> send_vp9(const std::vector<uint8_t>& vp9_bytes, std::optional<uint64_t> t_ms = std::nullopt);
+    uint64_t send_vp9(const uint8_t* data, size_t len, std::optional<uint64_t> t_ms = std::nullopt);
+    uint64_t send_vp9(const std::vector<uint8_t>& vp9_bytes, std::optional<uint64_t> t_ms = std::nullopt);
 
     /// Push one raw JPEG/PNG/WebP image frame to an ingress edge transcoder (e.g. `span-ingress`).
     /// Skips local VP9 header validation and forwards raw image bytes.
@@ -157,9 +157,9 @@ public:
 private:
     friend class OpenWatchClient;
     struct Impl;
-    explicit LiveStream(std::shared_ptr<Impl> impl);
+    explicit LiveStream(std::unique_ptr<Impl> impl);
 
-    std::shared_ptr<Impl> impl_;
+    std::unique_ptr<Impl> impl_;
 };
 
 /// HTTP + WebSocket client for the OpenWatch Span-03 v2 API (`/v1/streams`).
@@ -212,7 +212,5 @@ private:
     std::string base_url_;
 };
 
-using Client = OpenWatchClient;
-using Stream = LiveStream;
 
 } // namespace openwatch

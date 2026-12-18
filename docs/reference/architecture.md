@@ -22,7 +22,7 @@ The public clients compose the following modules. Paths are relative to each SDK
 
 | SDK | Wire format and validation | VP9 and replay | Connection and delivery | Filters and timeline |
 | --- | --- | --- | --- | --- |
-| Python | `protocol.py`, `errors.py` | `vp9.py`, `ffmpeg.py`, `media.py` | `api.py`, `transport.py`, `stream.py` | `answer.py`, `filters.py`, `signals/`, `timeline.py` |
+| Python | `protocol.py`, `errors.py` | `vp9.py`, `ffmpeg.py`, `media.py` | `api.py`, `_websocket.py`, `transport.py`, `stream.py` | `answer.py`, `filters.py`, `signals/`, `timeline.py` |
 | TypeScript | `protocol.ts`, `error.ts` | `vp9.ts`, `webcodecs.ts`, `node.ts` | `api.ts`, `transport.ts`, `stream.ts`, `queue.ts` | `filters.ts`, `signals/`, `timeline.ts` |
 | Go | `protocol.go`, `errors.go`, `close_codes.go` | `vp9.go`, `replay_buffer.go` | `client.go`, `transport.go`, `stream.go`, `worker.go`, `reconnect.go`, `queue.go` | `engine.go`, `state.go` |
 | Java | `Protocol.java`, `ServerMessage.java`, `OpenWatchException.java` | `Vp9.java`, `ReplayBuffer.java` | `OpenWatchClient.java`, `WebSocketTransport.java`, `OpenWatchStream.java` | `FilterEngine.java` |
@@ -33,8 +33,46 @@ When changing a wire field, add a vector to [the shared protocol fixtures](../..
 
 ## Migrating low-level v2 code
 
-- Go's `DecodeV2Frame` now returns `(V2Frame, error)`. Read `Seq`, `TMS` and `VP9` from the frame. Rust and C++ return a `V2Frame` with `seq`, `t_ms` and `vp9`. Go and Rust borrow the input bytes. C++ owns a copy.
-- Java answers and events are sealed interfaces with records for each variant. Construct answers with factories such as `Protocol.Answer.yesNo("door", true, 0.95)`. The existing getters and event factories remain available.
-- C++ accepts JSON strings for configuration and offline result input. Call `.dump()` first if your application owns a JSON object. `receive_result()` returns an optional `FrameResult` with typed answers. Read `result->seq` and `result->answers`. For all wire fields, including heatmaps, use `receive_result_json()` instead. Each call consumes one result. Filter values use `std::variant`, and `values_json()` returns a JSON string.
-- Python and TypeScript support verification on state and moment signals. Counts and locations have no onset to verify, so registering a verifier on them raises a type error.
-- Synthetic VP9 generators live in the SDK test suites. For an application or a runnable example, supply a real VP9 frame or use a [local source](../guides/vp9-source.md).
+The alpha SDKs now keep replay buffers, close-code tables, individual filter machines and conformance fixtures behind the streaming API. Use the public filter engine for offline processing. For an application that needs encoded frames, supply a real VP9 frame or use a [local source](../guides/vp9-source.md).
+
+### Python and TypeScript
+
+Import `Where` and `VerifierContext` from the package root. In Python, use signal selectors such as `door.started`, `door.ended` and `entry.fired` in place of importing `EventSelector` from the root. Both SDKs accept verifiers on state and moment signals. Counts and locations have no onset to verify.
+
+TypeScript's `AnswerValue` contains exactly one answer kind. Pass signal options directly when creating a signal. The SDK normalizes aliases such as `min_conf` internally. The `imageBytes` adapter remains available from `openwatch`.
+
+### Go and Rust
+
+In Go, use `Stream.SendVP9At` to send a timestamped frame and `Stream.ReceiveResult` to read a typed result. Wire helpers such as `DecodeV2Frame` are internal. Use `NewFilterEngine` and `ProcessFrame` for offline results.
+
+In Rust, import types from the crate root, for example `use openwatch::{OpenWatchClient, StreamConfig, StreamEvent};`. Use `stream.send_vp9(bytes)?` to get a `u64` sequence number directly. Image sends still return `Result<Option<u64>>`.
+
+### Java
+
+Use `receiveResult` and `receiveEvent` on the stream. Use `processFrame` and `finish` on the filter engine. When you need JSON, call `toJson()` on the returned frame or event. A successful `sendVp9` returns a primitive `long`.
+
+Read variant-specific fields on the matching record. For example, given a `Protocol.Answer` and a `FilterEngine.StreamEvent`:
+
+```java
+if (answer instanceof Protocol.Answer.YesNo door && Boolean.TRUE.equals(door.value())) {
+    System.out.println(door.question());
+}
+if (event instanceof FilterEngine.StreamEvent.StateStarted started) {
+    System.out.println(started.confirmedT());
+}
+```
+
+### C++
+
+Use `OpenWatchClient`, `LiveStream` and `OpenWatchError` in the `openwatch` namespace. Pass JSON strings for configuration and offline result input. A successful `send_vp9` returns a `uint64_t`. Each call to `receive_result()` or `receive_result_json()` consumes one result. The JSON form includes all wire fields, including heatmaps.
+
+`StreamEvent` is a C++17 variant. Use `std::visit` or `std::get_if` to read a specific event and `event_to_json` to serialize the same event without consuming another one.
+
+```cpp
+if (auto event = stream.receive_event()) {
+    if (auto started = std::get_if<openwatch::StateStarted>(&*event)) {
+        std::cout << started->confirmed_t << '\n';
+    }
+    std::cout << openwatch::event_to_json(*event) << '\n';
+}
+```

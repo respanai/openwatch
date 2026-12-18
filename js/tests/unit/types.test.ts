@@ -1,6 +1,6 @@
 import * as sdk from "../../src/index.js";
 import { it, expect } from "vitest";
-import { boxPixels, pointPixels, type Where } from "../../src/client/types.js";
+import { boxPixels, pointPixels, type Where } from "../../src/coordinates.js";
 
 it("converts locations to pixels", () => {
   const where: Where = { point: [0.5, 0.25], box: [0.1, 0.2, 0.3, 0.4] };

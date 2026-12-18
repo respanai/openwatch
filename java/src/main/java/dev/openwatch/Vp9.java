@@ -1,13 +1,11 @@
 package dev.openwatch;
 
 import java.util.Arrays;
-import java.util.LinkedHashMap;
-import java.util.Map;
 
 /**
  * Pure-Java VP9 uncompressed header inspection and Span-03 protocol v2 binary framing ({@code seq:u64 | t_ms:u64 | data}).
  */
-public final class Vp9 {
+final class Vp9 {
     /** Size of the Span-03 protocol v2 binary WebSocket frame header (two big-endian uint64 fields). */
     public static final int FRAME_HEADER_BYTES = 16;
 
@@ -25,17 +23,7 @@ public final class Vp9 {
             boolean showFrame,
             Integer width,
             Integer height
-    ) {
-        public String toJson() {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("profile", profile);
-            m.put("is_keyframe", isKeyframe);
-            m.put("show_frame", showFrame);
-            m.put("width", width);
-            m.put("height", height);
-            return Json.stringify(m);
-        }
-    }
+    ) {}
 
     /**
      * Decoded Span-03 protocol v2 binary WebSocket frame.

@@ -4,32 +4,39 @@
 //! * Span-03 protocol v2 HTTP & WebSocket wire protocol (`/v1/streams`, `questions`, `res`, 16-byte `seq:u64 | t_ms:u64 | vp9`)
 //! * Real VP9 uncompressed header parsing (keyframe/profile/dimensions)
 //! * Keyframe-aligned 5-minute VP9 replay buffer & bidirectional acks
-//! * Canonical WebSocket close-code classification (`CloseAction`, `classify_close_code`)
+//! * Reconnection and close-code handling
 //! * Client-side 8-filter state machines (`debounce`, `hysteresis`, `throttle`, `timeout`,
 //!   `window`, `deadband`, `integer`, `min_conf`), Events, `stream.values`, and `Timeline`
 
-pub mod client;
-pub mod engine;
-pub mod error;
-pub mod protocol;
-pub mod replay_buffer;
-pub mod vp9;
-pub mod vp9_source;
+mod client;
+mod engine;
+mod error;
+mod protocol;
+mod replay_buffer;
+mod vp9;
+mod vp9_source;
 
 pub use client::{LiveStream, OpenWatchClient};
-pub use engine::{DebounceSpec, FilterEngine, FilterOptions, StreamEvent};
-pub use error::{error_from_http, ErrorCode, OpenWatchError, Result};
+pub use engine::{DebounceSpec, FilterEngine, FilterOptions, StreamEvent, WhereLoc};
+pub use error::{ErrorCode, OpenWatchError, Result};
 pub use protocol::{
-    classify_close_code, Answer, ClientMsg, CloseAction, CreateStreamResponse, FrameResult,
-    Heatmap, Kind, Point, Question, Rect, ServerMsg, StreamConfig, StreamState, StreamStatus,
-    Value, ACK_INTERVAL_S, DEFAULT_BASE_URL, DEFAULT_HOLD_SECONDS, DEFAULT_MODEL,
-    END_DRAIN_TIMEOUT_S, HTTP_REQUEST_TIMEOUT_S, HTTP_RETRY_STATUSES, MAX_EVENT_QUEUE,
-    MAX_OUTBOUND_QUEUE, MAX_RESULT_QUEUE, WS_CONNECT_TIMEOUT_S, WS_PING_INTERVAL_S,
-    WS_READ_TIMEOUT_S, WS_WRITE_TIMEOUT_S,
+    Answer, CreateStreamResponse, FrameResult, Heatmap, Kind, Point, Question, Rect, StreamConfig,
+    StreamState, StreamStatus, Value, DEFAULT_BASE_URL, DEFAULT_MODEL,
 };
-pub use replay_buffer::{BufferedFrame, ReplayBuffer};
-pub use vp9::{
-    decode_v2_frame, encode_v2_frame, encode_v2_frame_at, is_vp9_keyframe, parse_vp9_header,
-    V2Frame, Vp9FrameInfo, FRAME_HEADER_BYTES,
-};
+pub use vp9::{is_vp9_keyframe, parse_vp9_header, Vp9FrameInfo};
 pub use vp9_source::{Vp9Backend, Vp9Source, Vp9SourceOptions};
+
+#[cfg(test)]
+#[path = "../tests/support/vp9.rs"]
+mod fixtures;
+#[cfg(test)]
+use vp9::V2Frame;
+#[cfg(test)]
+#[path = "../tests/internal/integration_v2.rs"]
+mod integration_v2;
+#[cfg(test)]
+#[path = "../tests/internal/protocol_conformance.rs"]
+mod protocol_conformance;
+#[cfg(test)]
+#[path = "../tests/internal/spec_conformance.rs"]
+mod spec_conformance;

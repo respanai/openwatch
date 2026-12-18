@@ -87,13 +87,13 @@ func NewClient(apiKey, baseURL string, opts ...ClientOption) (*Client, error) {
 		apiKey:  apiKey,
 		baseURL: baseURL,
 		httpClient: &http.Client{
-			Timeout: DefaultHTTPRequestTimeout,
+			Timeout: defaultHTTPRequestTimeout,
 		},
 		dialer: &websocket.Dialer{
-			HandshakeTimeout: DefaultWSConnectTimeout,
+			HandshakeTimeout: defaultWSConnectTimeout,
 		},
-		pingInterval: DefaultWSPingInterval,
-		pongTimeout:  DefaultWSPongTimeout,
+		pingInterval: defaultWSPingInterval,
+		pongTimeout:  defaultWSPongTimeout,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -293,7 +293,7 @@ func (c *Client) Connect(ctx context.Context, cfg StreamConfig, filters map[stri
 	}
 	stream, err := attachStream(ctx, c, *created, engine)
 	if err != nil {
-		delCtx, cancel := context.WithTimeout(context.Background(), DefaultEndDrainTimeout)
+		delCtx, cancel := context.WithTimeout(context.Background(), defaultEndDrainTimeout)
 		_ = c.DeleteStream(delCtx, created.ID)
 		cancel()
 		return nil, err

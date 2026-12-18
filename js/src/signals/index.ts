@@ -30,7 +30,7 @@ const SNAKE_OPTION_ALIASES: Record<string, string> = {
 };
 
 /** Normalize snake_case filter aliases (`min_conf`) to camelCase signal options. */
-export function normalizeSignalOptions(options: SignalOptions): Record<string, unknown> {
+function normalizeSignalOptions(options: SignalOptions): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(options)) {
     if (value === undefined) continue;

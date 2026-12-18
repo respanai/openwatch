@@ -148,10 +148,10 @@ class MockServerIntegrationTest {
             assertEquals(OpenWatchStream.State.OPEN, stream.state());
             assertTrue(stream.lastError().isEmpty());
 
-            assertEquals(OptionalLong.of(0L), stream.sendVp9(kf, 0L));
+            assertEquals(0L, stream.sendVp9(kf, 0L));
             assertThrows(OpenWatchException.class, () -> stream.sendVp9(delta, 0L));
-            assertEquals(OptionalLong.of(1L), stream.sendVp9(delta));
-            assertEquals(OptionalLong.of(2L), stream.sendVp9(delta));
+            assertEquals(1L, stream.sendVp9(delta));
+            assertEquals(2L, stream.sendVp9(delta));
 
             for (long expectedSeq = 0; expectedSeq < 3; expectedSeq++) {
                 Optional<Protocol.FrameResult> r = stream.receiveResult(5_000);
@@ -373,21 +373,23 @@ class MockServerIntegrationTest {
 
     @Test
     void scenarioMalformedMessageFailsStreamWithProtocolErrorP2() throws Exception {
-        Protocol.StreamConfig config = Protocol.StreamConfig.of(
-                Protocol.Question.yesNo("door", "is the door open?")
-        ).withRes(640).withMetadata(Map.of("scenario", "malformed_message"));
+        for (String scenario : List.of("malformed_message", "server_error")) {
+            Protocol.StreamConfig config = Protocol.StreamConfig.of(
+                    Protocol.Question.yesNo("door", "is the door open?")
+            ).withRes(640).withMetadata(Map.of("scenario", scenario));
 
-        byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1});
+            byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1});
 
-        try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
-             OpenWatchStream stream = client.connect(config)) {
-            stream.sendVp9(kf);
+            try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
+                 OpenWatchStream stream = client.connect(config)) {
+                stream.sendVp9(kf);
 
-            OpenWatchException err = assertThrows(OpenWatchException.class, () -> stream.receiveResult(5_000));
-            assertEquals(OpenWatchException.ErrorCode.PROTOCOL, err.code());
-            assertEquals(OpenWatchStream.State.FAILED, stream.state());
-            assertTrue(stream.lastError().isPresent());
-            assertTrue(stream.receiveEvent(0).isEmpty());
+                OpenWatchException err = assertThrows(OpenWatchException.class, () -> stream.receiveResult(5_000));
+                assertEquals(OpenWatchException.ErrorCode.PROTOCOL, err.code());
+                assertEquals(OpenWatchStream.State.FAILED, stream.state());
+                assertTrue(stream.lastError().isPresent());
+                assertTrue(stream.receiveEvent(0).isEmpty());
+            }
         }
     }
 
@@ -468,11 +470,11 @@ class MockServerIntegrationTest {
         try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
              OpenWatchStream stream = client.connect(config)) {
             stream.setMaxFps(0.1); // Very slow pacing: 10s per frame
-            assertEquals(OptionalLong.of(0L), stream.sendVp9(kf));
+            assertEquals(0L, stream.sendVp9(kf));
             assertFalse(stream.shouldSend(), "shouldSend() should advise callers to wait before encoding");
             // Already-encoded VP9 frames passed to sendVp9 MUST still be sent (never silently dropped).
-            assertEquals(OptionalLong.of(1L), stream.sendVp9(delta));
-            assertEquals(OptionalLong.of(2L), stream.sendVp9(delta));
+            assertEquals(1L, stream.sendVp9(delta));
+            assertEquals(2L, stream.sendVp9(delta));
 
             for (long seq = 0; seq < 3; seq++) {
                 Optional<Protocol.FrameResult> r = stream.receiveResult(5_000);
@@ -498,7 +500,7 @@ class MockServerIntegrationTest {
         try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
              OpenWatchStream stream = client.connect(config)) {
             streamId = stream.streamId();
-            assertEquals(OptionalLong.of(0L), stream.sendVp9(kf));
+            assertEquals(0L, stream.sendVp9(kf));
 
             ExecutorService pool = Executors.newFixedThreadPool(threads);
             CountDownLatch start = new CountDownLatch(1);

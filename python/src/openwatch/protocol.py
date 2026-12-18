@@ -16,9 +16,11 @@ from pydantic import (
     ValidationError,
 )
 
-from .client import Where
 from .errors import OpenWatchError
+from .observations import Where
 from .questions import question_kind
+
+__all__ = ["StreamState"]
 
 DEFAULT_MODEL = "span-03"
 StreamState = Literal["connecting", "open", "reconnecting", "closing", "closed", "failed"]
@@ -30,7 +32,6 @@ CloseAction = Literal[
     "fatal_conflict",
     "fatal_protocol",
     "fatal_credits",
-    "fatal_error",
 ]
 
 
@@ -81,7 +82,7 @@ def classify_close_code(code: int) -> CloseDisposition:
             code=code, action="fatal_credits", retryable=False, error_code="out_of_credits"
         )
     return CloseDisposition(
-        code=code, action="fatal_error", retryable=False, error_code=f"ws_{code}"
+        code=code, action="fatal_protocol", retryable=False, error_code="protocol_error"
     )
 
 
@@ -385,6 +386,13 @@ def validate_server_message(
         return "ack", payload
     if mtype == "ended":
         return "ended", payload
+    if mtype == "error":
+        message = payload.get("message")
+        code = payload.get("code")
+        raise OpenWatchError(
+            message if isinstance(message, str) else "server error",
+            code=code if isinstance(code, str) else "protocol_error",
+        )
     if mtype == "dropped":
         count = payload.get("count")
         if not _is_non_neg_int(count) or not count or not isinstance(payload.get("reason"), str):

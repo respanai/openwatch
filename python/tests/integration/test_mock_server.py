@@ -19,8 +19,8 @@ import httpx
 import pytest
 
 from fakes.vp9 import synthetic_vp9_delta, synthetic_vp9_keyframe
+from openwatch._websocket import WebSocketClosed, WebSocketConnection, default_ws_connect
 from openwatch.api import OpenWatch
-from openwatch.client.ws import WebSocketClosed, WebSocketConnection, default_ws_connect
 from openwatch.errors import OpenWatchError
 from openwatch.events import SignalEvent, StateEnded, Verification
 from openwatch.signals.verify import VerifierContext
@@ -324,8 +324,8 @@ async def test_mock_scenario_bad_answer_p2(mock_server_url: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_mock_scenario_malformed_message_p2(mock_server_url: str) -> None:
-    """Scenario: malformed_message — null answer value fails stream with protocol_error."""
+@pytest.mark.parametrize("scenario", ["malformed_message", "server_error"])
+async def test_terminal_protocol_error(mock_server_url: str, scenario: str) -> None:
     await _reset(mock_server_url)
     kf = synthetic_vp9_keyframe(640, 480)
 
@@ -333,7 +333,7 @@ async def test_mock_scenario_malformed_message_p2(mock_server_url: str) -> None:
         OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
         await client.connect(
             questions=[{"id": "q", "text": "is it there?", "type": "yes_no"}],
-            metadata={"scenario": "malformed_message"},
+            metadata={"scenario": scenario},
         ) as stream,
     ):
         assert await stream.send_vp9(kf) == 0
@@ -546,7 +546,7 @@ async def test_bounded_queues_preserve_terminal_state_ended_p8(mock_server_url: 
 
         # Artificially fill the event queue to capacity before closing.
         for _ in range(MAX_EVENT_QUEUE + 10):
-            stream._enqueue_event(
+            stream._event_queue.push(
                 StateEnded(
                     t=0.0,
                     name="dummy",
@@ -562,7 +562,8 @@ async def test_bounded_queues_preserve_terminal_state_ended_p8(mock_server_url: 
 
         await stream.close()
         drained = [ev async for ev in stream.events()]
-        # The final StateEnded for "door" MUST be delivered at the tail without being dropped!
+        assert len(drained) == MAX_EVENT_QUEUE + 1
+        assert drained[-1].name == "door"
         assert any(
             isinstance(ev, StateEnded) and ev.name == "door" and ev.reason == "stream_ended"
             for ev in drained

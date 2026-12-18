@@ -1,4 +1,4 @@
-#include "openwatch/replay_buffer.hpp"
+#include "replay_buffer.hpp"
 #include "openwatch/error.hpp"
 #include "openwatch/vp9.hpp"
 

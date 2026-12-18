@@ -17,7 +17,7 @@ type Stream struct {
 	id            string
 	created       CreateStreamResponse
 	mu            sync.Mutex
-	replay        *ReplayBuffer
+	replay        *replayBuffer
 	engineMu      sync.RWMutex
 	engine        *FilterEngine
 	nextImageSeq  uint64
@@ -32,7 +32,7 @@ type Stream struct {
 	closed        bool
 	endReqClosed  bool
 
-	outbound   *outboundQueue
+	outbound   chan outboundCmd
 	results    *boundedQueue[FrameResult]
 	events     *boundedQueue[StreamEvent]
 	endReqCh   chan struct{}
@@ -134,8 +134,8 @@ func (s *Stream) SendVP9At(vp9 []byte, tMS uint64) (uint64, error) {
 func (s *Stream) recordTime(seq, tMS uint64) {
 	s.lastMS = tMS
 	s.timestamps[seq] = tMS
-	if seq >= DefaultMaxBufferFrames {
-		delete(s.timestamps, seq-DefaultMaxBufferFrames)
+	if seq >= defaultMaxBufferFrames {
+		delete(s.timestamps, seq-defaultMaxBufferFrames)
 	}
 }
 
@@ -146,8 +146,8 @@ func (s *Stream) sendVP9(vp9 []byte, timestamp *uint64) (uint64, error) {
 	if s.closed || s.state == StreamStateClosing || s.state == StreamStateClosed || s.state == StreamStateFailed {
 		return 0, s.closedErrLocked()
 	}
-	if s.outbound.isFull() {
-		return 0, fmt.Errorf("%w: outbound queue reached capacity (%d)", ErrQueueFull, MaxOutboundQueueSize)
+	if len(s.outbound) == cap(s.outbound) {
+		return 0, fmt.Errorf("%w: outbound queue reached capacity (%d)", ErrQueueFull, maxOutboundQueueSize)
 	}
 	tMS := uint64(time.Since(s.started).Milliseconds())
 	if timestamp != nil {
@@ -168,7 +168,7 @@ func (s *Stream) sendVP9(vp9 []byte, timestamp *uint64) (uint64, error) {
 	s.hasLastPaced = true
 
 	seqCopy := seq
-	s.outbound.push(outboundCmd{seq: &seqCopy, encoded: encoded})
+	s.outbound <- outboundCmd{seq: &seqCopy, encoded: encoded}
 	return seq, nil
 }
 
@@ -192,8 +192,8 @@ func (s *Stream) SendImage(img []byte) (uint64, error) {
 			return 0, ErrFrameSkipped
 		}
 	}
-	if s.outbound.isFull() {
-		return 0, fmt.Errorf("%w: outbound queue reached capacity (%d)", ErrQueueFull, MaxOutboundQueueSize)
+	if len(s.outbound) == cap(s.outbound) {
+		return 0, fmt.Errorf("%w: outbound queue reached capacity (%d)", ErrQueueFull, maxOutboundQueueSize)
 	}
 	seq := s.nextImageSeq
 	s.nextImageSeq++
@@ -201,7 +201,7 @@ func (s *Stream) SendImage(img []byte) (uint64, error) {
 	s.lastPaced = time.Now()
 	s.hasLastPaced = true
 
-	s.outbound.push(outboundCmd{seq: nil, encoded: payload})
+	s.outbound <- outboundCmd{seq: nil, encoded: payload}
 	return seq, nil
 }
 
@@ -312,9 +312,9 @@ func (s *Stream) Close(ctx context.Context) error {
 		cancelDel context.CancelFunc
 	)
 	if ctx.Err() != nil {
-		delCtx, cancelDel = context.WithTimeout(context.Background(), DefaultEndDrainTimeout)
+		delCtx, cancelDel = context.WithTimeout(context.Background(), defaultEndDrainTimeout)
 	} else {
-		delCtx, cancelDel = context.WithTimeout(ctx, DefaultEndDrainTimeout)
+		delCtx, cancelDel = context.WithTimeout(ctx, defaultEndDrainTimeout)
 	}
 	defer cancelDel()
 	delErr := s.client.deleteStreamOnce(delCtx, s.id)

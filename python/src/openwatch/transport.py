@@ -7,7 +7,7 @@ import time
 from collections.abc import Mapping
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from .client.ws import (
+from ._websocket import (
     WebSocketConnection,
     WebSocketConnector,
 )

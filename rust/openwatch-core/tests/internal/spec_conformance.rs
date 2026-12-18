@@ -4,8 +4,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use openwatch::engine::{FilterEngine, FilterOptions, SpecObservation, StreamEvent, WhereLoc};
-use openwatch::{Answer, FrameResult, Kind, Question, Value as AnswerValue};
+use crate::engine::{
+    fixtures::SpecObservation, FilterEngine, FilterOptions, StreamEvent, WhereLoc,
+};
+use crate::{Answer, FrameResult, Kind, Question, Value as AnswerValue};
 use serde_json::{json, Value};
 
 const TOLERANCE: f64 = 1e-6;
@@ -379,7 +381,7 @@ fn round_half_to_even_matches_python() {
         (1.4999999999999, 1.0),
         (2.5000000000001, 3.0),
     ] {
-        let got = openwatch::engine::round_half_to_even(x);
+        let got = crate::engine::round_half_to_even(x);
         assert_eq!(got, want, "{x}");
         assert_eq!(got.is_sign_negative(), want < 0.0, "{x}");
     }
@@ -389,6 +391,6 @@ fn round_half_to_even_matches_python() {
 fn event_location_roundtrip() {
     let value = serde_json::json!({"type":"event_fired","t":1.0,"name":"car","source":"camera","conf":0.9,
         "where":{"point":[0.2,0.3],"box":[0.1,0.2,0.3,0.4]}});
-    let event: openwatch::StreamEvent = serde_json::from_value(value.clone()).unwrap();
+    let event: crate::StreamEvent = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(event).unwrap(), value);
 }

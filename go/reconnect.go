@@ -32,7 +32,7 @@ func (s *Stream) resume(ctx context.Context, deadline time.Time, imageBase uint6
 		if err != nil {
 			var api *APIError
 			if errors.As(err, &api) {
-				if (api.Status != 0 && isFatalHTTPStatus(api.Status)) || (api.WSCode != 0 && !ClassifyCloseCode(api.WSCode).Retryable()) {
+				if (api.Status != 0 && isFatalHTTPStatus(api.Status)) || (api.WSCode != 0 && !classifyCloseCode(api.WSCode).Retryable()) {
 					return nil, nil, err
 				}
 			} else if !errors.Is(err, ErrTransport) {
@@ -70,7 +70,7 @@ func (s *Stream) replayFrames(ctx context.Context, conn *websocket.Conn, seq uin
 		}
 		encoded := packFrame(frame.Seq, frame.VP9, frame.TMS)
 		var err error
-		writeDeadline := time.Now().Add(DefaultWSWriteTimeout)
+		writeDeadline := time.Now().Add(defaultWSWriteTimeout)
 		if deadline.Before(writeDeadline) {
 			writeDeadline = deadline
 		}

@@ -1,5 +1,5 @@
 #include "openwatch/client.hpp"
-#include "openwatch/close_codes.hpp"
+#include "close_codes.hpp"
 #include "transport.hpp"
 #include "protocol.hpp"
 

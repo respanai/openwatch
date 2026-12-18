@@ -544,17 +544,6 @@ public final class Protocol {
         double confidence();
         Heatmap heatmap();
 
-        private OpenWatchException mismatch(String expected) {
-            return new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
-                    "answer '" + question() + "' is not " + expected);
-        }
-
-        default boolean asBoolean() { throw mismatch("a boolean"); }
-        default double asCount() { throw mismatch("a count"); }
-        default String asChoice() { throw mismatch("a choice"); }
-        default List<Point> asPoints() { throw mismatch("points"); }
-        default List<Rect> asBoxes() { throw mismatch("boxes"); }
-
         record YesNo(String question, Boolean value, double confidence, Heatmap heatmap) implements Answer {
             public YesNo {
                 Objects.requireNonNull(question, "question");
@@ -562,7 +551,6 @@ public final class Protocol {
             }
 
             @Override public Kind kind() { return Kind.YES_NO; }
-            @Override public boolean asBoolean() { return value; }
         }
 
         record Choice(String question, String value, double confidence, Heatmap heatmap) implements Answer {
@@ -572,7 +560,6 @@ public final class Protocol {
             }
 
             @Override public Kind kind() { return Kind.CHOICE; }
-            @Override public String asChoice() { return value; }
         }
 
         record Count(String question, Double value, double confidence, Heatmap heatmap) implements Answer {
@@ -582,7 +569,6 @@ public final class Protocol {
             }
 
             @Override public Kind kind() { return Kind.COUNT; }
-            @Override public double asCount() { return value; }
         }
 
         record Moment(String question, Boolean value, double confidence, Heatmap heatmap) implements Answer {
@@ -592,7 +578,6 @@ public final class Protocol {
             }
 
             @Override public Kind kind() { return Kind.MOMENT; }
-            @Override public boolean asBoolean() { return value; }
         }
 
         record Points(String question, List<Point> value, double confidence, Heatmap heatmap) implements Answer {
@@ -602,7 +587,6 @@ public final class Protocol {
             }
 
             @Override public Kind kind() { return Kind.POINTS; }
-            @Override public List<Point> asPoints() { return value; }
         }
 
         record Boxes(String question, List<Rect> value, double confidence, Heatmap heatmap) implements Answer {
@@ -612,7 +596,6 @@ public final class Protocol {
             }
 
             @Override public Kind kind() { return Kind.BOXES; }
-            @Override public List<Rect> asBoxes() { return value; }
         }
 
         public static Answer yesNo(String question, boolean value, double confidence) {
@@ -643,8 +626,8 @@ public final class Protocol {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("question", question());
             Object wireValue = switch (kind()) {
-                case POINTS -> asPoints().stream().map(Point::toMap).toList();
-                case BOXES -> asBoxes().stream().map(Rect::toMap).toList();
+                case POINTS -> ((Points) this).value().stream().map(Point::toMap).toList();
+                case BOXES -> ((Boxes) this).value().stream().map(Rect::toMap).toList();
                 default -> value();
             };
             m.put("value", Map.of(kind().name().toLowerCase(java.util.Locale.ROOT), wireValue));

@@ -79,71 +79,27 @@ function normalizeFilterOptions(raw?: FilterOptions): {
 
 function answerToObservation(t: number, ans: Answer): Observation {
   const v = ans.value;
-  if ("yes_no" in v) {
+  const base = { t, name: ans.question, source: "span-03", conf: ans.confidence };
+  if (v.yes_no !== undefined) return observation({ ...base, kind: "yes_no", value: v.yes_no });
+  if (v.count !== undefined) return observation({ ...base, kind: "count", value: v.count });
+  if (v.choice !== undefined) return observation({ ...base, kind: "choice", value: v.choice });
+  if (v.moment !== undefined)
+    return observation({ ...base, kind: "moment", value: v.moment, fired: v.moment });
+  if (v.points !== undefined) {
+    const pt = v.points[0];
     return observation({
-      t,
-      name: ans.question,
-      kind: "yes_no",
-      value: v.yes_no,
-      source: "span-03",
-      conf: ans.confidence,
-    });
-  }
-  if ("count" in v) {
-    return observation({
-      t,
-      name: ans.question,
-      kind: "count",
-      value: v.count,
-      source: "span-03",
-      conf: ans.confidence,
-    });
-  }
-  if ("choice" in v) {
-    return observation({
-      t,
-      name: ans.question,
-      kind: "choice",
-      value: v.choice,
-      source: "span-03",
-      conf: ans.confidence,
-    });
-  }
-  if ("moment" in v) {
-    const fired = v.moment as boolean;
-    return observation({
-      t,
-      name: ans.question,
-      kind: "moment",
-      value: fired,
-      fired,
-      source: "span-03",
-      conf: ans.confidence,
-    });
-  }
-  if ("points" in v) {
-    const pts = v.points as Array<{ x: number; y: number }>;
-    const first = pts[0];
-    return observation({
-      t,
-      name: ans.question,
+      ...base,
       kind: "points",
-      value: pts,
-      where: first ? { point: [first.x, first.y], box: null } : null,
-      source: "span-03",
-      conf: ans.confidence,
+      value: v.points,
+      where: pt ? { point: [pt.x, pt.y], box: null } : null,
     });
   }
-  const bxs = v.boxes as Array<{ x0: number; y0: number; x1: number; y1: number }>;
-  const first = bxs[0];
+  const b = v.boxes[0];
   return observation({
-    t,
-    name: ans.question,
+    ...base,
     kind: "boxes",
-    value: bxs,
-    where: first ? { point: null, box: [first.x0, first.y0, first.x1, first.y1] } : null,
-    source: "span-03",
-    conf: ans.confidence,
+    value: v.boxes,
+    where: b ? { point: null, box: [b.x0, b.y0, b.x1, b.y1] } : null,
   });
 }
 

@@ -12,15 +12,14 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-#[path = "support/vp9.rs"]
-mod fixtures;
-use fixtures::{synthetic_vp9_delta, synthetic_vp9_keyframe};
-use openwatch::{
-    classify_close_code, decode_v2_frame, encode_v2_frame_at, error_from_http, parse_vp9_header,
-    Question, ReplayBuffer, ServerMsg, StreamState, ACK_INTERVAL_S, DEFAULT_HOLD_SECONDS,
-    END_DRAIN_TIMEOUT_S, HTTP_REQUEST_TIMEOUT_S, HTTP_RETRY_STATUSES, MAX_EVENT_QUEUE,
-    MAX_OUTBOUND_QUEUE, MAX_RESULT_QUEUE, WS_CONNECT_TIMEOUT_S,
+use crate::fixtures;
+use crate::{
+    error::error_from_http,
+    protocol::*,
+    replay_buffer::ReplayBuffer,
+    vp9::{decode_v2_frame, encode_v2_frame_at, parse_vp9_header},
 };
+use fixtures::{synthetic_vp9_delta, synthetic_vp9_keyframe};
 use serde_json::Value;
 
 fn protocol_spec_dir() -> PathBuf {
@@ -102,7 +101,7 @@ fn verify_vp9(spec: &Value) {
             "[vp9 framing: {desc}] wire mismatch"
         );
 
-        let openwatch::V2Frame {
+        let crate::V2Frame {
             seq: decoded_seq,
             t_ms,
             vp9: decoded_vp9,
