@@ -178,6 +178,10 @@ class StateSignal(Signal):
         self._state_id = None
         return [event]
 
+    @property
+    def current_value(self) -> Any:
+        return self.value
+
     def update(self, observation: Observation) -> list[SignalEvent]:
         events: list[SignalEvent] = []
         t = observation.t

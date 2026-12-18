@@ -1,0 +1,147 @@
+use super::*;
+
+struct Hold {
+    deadline: Instant,
+    client_ack: u64,
+    server_ack: u64,
+}
+
+pub(super) struct ReconnectController {
+    hold: Option<Hold>,
+    attached: Instant,
+}
+
+impl ReconnectController {
+    pub(super) fn new() -> Self {
+        Self {
+            hold: None,
+            attached: Instant::now(),
+        }
+    }
+    pub(super) fn server_progress(&mut self, seq: u64) {
+        if self.hold.as_ref().is_some_and(|h| seq > h.server_ack) {
+            self.hold = None;
+        }
+    }
+    pub(super) fn client_progress(&mut self, seq: u64) {
+        if self.hold.as_ref().is_some_and(|h| seq > h.client_ack) {
+            self.hold = None;
+        }
+    }
+
+    // A short-lived connection without forward progress shares the previous deadline.
+    fn begin(&mut self, state: &mut SharedState, duration: Duration) -> Instant {
+        if self.attached.elapsed() >= duration {
+            self.hold = None;
+        }
+        if state.state != StreamState::Closing && !state.state.is_terminal() {
+            state.state = StreamState::Reconnecting;
+        }
+        self.hold
+            .get_or_insert_with(|| Hold {
+                deadline: Instant::now() + duration,
+                client_ack: state.replay.client_ack(),
+                server_ack: state.replay.server_ack(),
+            })
+            .deadline
+    }
+
+    pub(super) async fn resume(
+        &mut self,
+        created: &CreateStreamResponse,
+        shared: &Mutex<SharedState>,
+        image_base: u64,
+    ) -> Result<Option<(WsStream, Option<u64>)>> {
+        let deadline = self.begin(
+            &mut shared.lock().unwrap(),
+            Duration::from_secs(created.hold_seconds.max(1)),
+        );
+        let mut delay = Duration::from_millis(400);
+        'retry: while Instant::now() < deadline {
+            tokio::time::sleep(delay.min(deadline.saturating_duration_since(Instant::now()))).await;
+            if Instant::now() >= deadline {
+                break;
+            }
+            delay = (delay * 2).min(Duration::from_secs(3));
+            let client_ack = shared.lock().unwrap().replay.client_ack();
+            let mut url = build_ws_attach_url(&created.ws_url, &created.token, client_ack)?;
+            if image_base > 0 {
+                let elapsed = shared.lock().unwrap().elapsed_ms();
+                url.push_str(&format!(
+                    "&image_base={image_base}&image_elapsed_ms={elapsed}"
+                ));
+            }
+
+            let (mut ws, seq) = match connect_and_await_ack(&url, deadline, true).await {
+                Ok(Some(pair)) => pair,
+                Ok(None) => return Ok(None),
+                Err(OpenWatchError::Transport(_)) => continue,
+                Err(OpenWatchError::Api {
+                    status: Some(status),
+                    ..
+                }) if HTTP_RETRY_STATUSES.contains(&status) => continue,
+                Err(err) => return Err(err),
+            };
+            let frames = {
+                let mut st = shared.lock().unwrap();
+                st.replay.apply_server_ack(seq);
+                st.replay
+                    .frames_from(seq)
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            let max_seq = frames.last().map(|f| f.seq);
+            for frame in frames {
+                let encoded = encode_v2_frame_at(frame.seq, &frame.vp9, frame.t_ms)?;
+                if !matches!(
+                    tokio::time::timeout(
+                        deadline.saturating_duration_since(Instant::now()),
+                        ws.send(Message::Binary(encoded.into()))
+                    )
+                    .await,
+                    Ok(Ok(()))
+                ) {
+                    continue 'retry;
+                }
+            }
+            self.attached = Instant::now();
+            self.server_progress(seq);
+            let mut st = shared.lock().unwrap();
+            if st.state == StreamState::Reconnecting {
+                st.state = StreamState::Open;
+            }
+            return Ok(Some((ws, max_seq)));
+        }
+        Err(OpenWatchError::Transport(
+            "failed to reconnect within hold_seconds".into(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_ack_does_not_renew_hold() {
+        let mut reconnect = ReconnectController::new();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        for server_advances in [true, false] {
+            reconnect.hold = Some(Hold {
+                deadline,
+                client_ack: 2,
+                server_ack: 4,
+            });
+            reconnect.server_progress(4);
+            reconnect.client_progress(1);
+            assert_eq!(reconnect.hold.as_ref().unwrap().deadline, deadline);
+            if server_advances {
+                reconnect.server_progress(5);
+            } else {
+                reconnect.client_progress(3);
+            }
+            assert!(reconnect.hold.is_none());
+        }
+    }
+}

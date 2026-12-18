@@ -1,6 +1,6 @@
 /** Signal base class and event selectors. */
 
-import type { Answer } from "../streaming.js";
+import type { Answer } from "../protocol.js";
 import { questionKind, validateQuestion, type Question } from "../questions.js";
 import type { EventClass, SignalEvent, Verification } from "../events.js";
 import type { Observation } from "../observations.js";
@@ -86,6 +86,9 @@ export abstract class Signal {
    * `event.verification` attached.
    */
   verify(check: Question | VerifierLike, opts: VerifyOptions = {}): this {
+    if (!["yes_no", "choice", "moment"].includes(this.kind)) {
+      throw new TypeError("verification requires a state or moment signal");
+    }
     if (check && typeof check === "object" && "id" in check && "type" in check) {
       const verifier = new AskVerifier(check, {
         ...(opts.accept ? { accept: opts.accept } : {}),
@@ -108,6 +111,15 @@ export abstract class Signal {
 
   get name(): string {
     return this.question.id;
+  }
+
+  /** Snapshot of this signal after filtering. */
+  abstract get currentValue(): unknown;
+  canDeliver(_t: number): boolean {
+    return true;
+  }
+  admit(_t: number): boolean {
+    return true;
   }
 
   /** Consume one observation and return the events it caused. */

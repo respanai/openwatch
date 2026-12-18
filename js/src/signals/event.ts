@@ -49,6 +49,9 @@ export class EventSignal extends Signal {
     return new EventSelector(EventFired, this.name);
   }
 
+  override get currentValue() {
+    return this.lastFired;
+  }
   update(observation: Observation): SignalEvent[] {
     this.last = observation;
     if (!truthy(observation.fired)) return [];
@@ -68,14 +71,14 @@ export class EventSignal extends Signal {
     ];
   }
 
-  canDeliver(t: number): boolean {
+  override canDeliver(t: number): boolean {
     return (
       this.throttle <= 0 || this.lastDelivered === null || t - this.lastDelivered >= this.throttle
     );
   }
 
   /** Commit the throttle only for a delivered fire. */
-  admit(t: number): boolean {
+  override admit(t: number): boolean {
     if (!this.canDeliver(t)) return false;
     this.lastDelivered = t;
     return true;

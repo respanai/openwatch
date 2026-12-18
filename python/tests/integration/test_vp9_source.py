@@ -7,12 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from openwatch.streaming import (
-    OpenWatchError,
-    Vp9Source,
-    parse_vp9_header,
-    synthetic_vp9_keyframe,
-)
+from fakes.vp9 import synthetic_vp9_keyframe
+from openwatch.errors import OpenWatchError
+from openwatch.media import Vp9Source
+from openwatch.vp9 import parse_vp9_header
 
 
 def test_invalid_settings() -> None:

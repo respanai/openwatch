@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import IO, Any, Self
 
 from .events import SignalEvent
-from .streaming import FilterEngine
+from .filters import FilterEngine
 from .timeline import Timeline
 
 FORMAT_VERSION = 2

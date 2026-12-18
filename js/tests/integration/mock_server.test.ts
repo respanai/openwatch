@@ -12,13 +12,10 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { StateEnded, StateStarted } from "../../src/index.js";
-import {
-  OpenWatch,
-  OpenWatchError,
-  LIMITS,
-  syntheticVp9Delta,
-  syntheticVp9Keyframe,
-} from "../../src/streaming.js";
+import { OpenWatch } from "../../src/api.js";
+import { OpenWatchError } from "../../src/error.js";
+import { LIMITS } from "../../src/protocol.js";
+import { syntheticVp9Delta, syntheticVp9Keyframe } from "../fakes/vp9.js";
 
 const MOCK_SERVER_PATH = join(import.meta.dirname, "../../../spec/mock-server/server.mjs");
 

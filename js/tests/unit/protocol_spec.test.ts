@@ -13,24 +13,20 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { OpenWatchError } from "../../src/error.js";
 import {
-  OpenWatchError,
   HTTP_RETRY_STATUSES,
   LIMITS,
   STREAM_STATES,
   TIMEOUTS_S,
-  Vp9ReplayBuffer,
   classifyCloseCode,
   classifyHttpError,
-  decodeFrame,
-  encodeFrame,
-  parseVp9Header,
-  syntheticVp9Delta,
-  syntheticVp9Keyframe,
-  validateQuestion,
   type CloseAction,
   type HttpErrorType,
-} from "../../src/streaming.js";
+} from "../../src/protocol.js";
+import { Vp9ReplayBuffer, decodeFrame, encodeFrame, parseVp9Header } from "../../src/vp9.js";
+import { syntheticVp9Delta, syntheticVp9Keyframe } from "../fakes/vp9.js";
+import { validateQuestion } from "../../src/questions.js";
 
 const SPEC_DIR = join(import.meta.dirname, "../../../spec/protocol");
 
@@ -184,6 +180,7 @@ for (const file of discoveredFiles) {
 
             const decoded = decodeFrame(fromHex(c.wire_hex));
             expect(decoded.seq).toBe(c.seq);
+            expect(decoded.tMs).toBe(BigInt(c.t_ms));
             expect(toHex(decoded.vp9)).toBe(c.vp9_hex);
           });
         }

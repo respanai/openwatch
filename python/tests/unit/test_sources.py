@@ -361,3 +361,30 @@ async def test_close_unblocks_all_producers_without_enqueuing_more_frames() -> N
     await asyncio.wait_for(producer, 1)
     assert await sub.get() is first
     assert await sub.get() is None
+
+
+@pytest.mark.parametrize(
+    ("system", "backend", "device"),
+    [
+        ("Darwin", "avfoundation", "0:none"),
+        ("Windows", "dshow", "video=0"),
+        ("Linux", "v4l2", "/dev/video0"),
+    ],
+)
+def test_webcam_uses_local_capture_arguments(
+    monkeypatch: pytest.MonkeyPatch, system: str, backend: str, device: str
+) -> None:
+    from openwatch.sources import Webcam
+
+    monkeypatch.setattr("platform.system", lambda: system)
+    camera = Webcam(capture_fps=24)
+    assert camera._input_args() == [
+        "-f",
+        backend,
+        "-framerate",
+        "24",
+        "-fflags",
+        "nobuffer",
+        "-i",
+        device,
+    ]

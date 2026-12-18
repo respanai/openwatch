@@ -6,15 +6,8 @@
  * reads: {@link Timeline.toText} renders a compact, time-ordered log.
  */
 
-import {
-  CountChanged,
-  EventFired,
-  SignalEvent,
-  StateEnded,
-  StateStarted,
-  type EventClass,
-} from "./events.js";
-import { formatG, repr } from "./internal/py.js";
+import { SignalEvent, StateEnded, StateStarted, type EventClass } from "./events.js";
+
 import type { Observation } from "./observations.js";
 
 export interface Segment {
@@ -120,19 +113,8 @@ export class Timeline {
     for (const event of events) {
       const t = event.t || 0;
       const at = `t=${t.toFixed(1)}s`;
-      if (event instanceof EventFired) {
-        lines.push([t, `${at}  ${event.name} happened (conf ${event.conf.toFixed(2)})`]);
-      } else if (event instanceof StateStarted) {
-        const label = event.value === true ? "began" : `became ${repr(event.value)}`;
-        lines.push([t, `${at}  ${event.name} ${label}`]);
-      } else if (event instanceof StateEnded) {
-        lines.push([
-          t,
-          `${at}  ${event.name} ended after ${event.duration.toFixed(1)}s (${event.reason})`,
-        ]);
-      } else if (event instanceof CountChanged) {
-        lines.push([t, `${at}  ${event.name} = ${formatG(event.value)}`]);
-      }
+      const label = event.format();
+      if (label !== null) lines.push([t, at + "  " + label]);
     }
     if (!lines.length) return "(nothing has happened yet)";
     lines.sort((a, b) => a[0] - b[0]);

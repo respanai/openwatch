@@ -186,6 +186,9 @@ export class StateSignal extends Signal {
     return [event];
   }
 
+  override get currentValue() {
+    return this.value;
+  }
   update(observation: Observation): SignalEvent[] {
     const events: SignalEvent[] = [];
     const t = observation.t;

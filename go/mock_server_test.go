@@ -131,8 +131,8 @@ func (ms *sharedMockServer) reset(t *testing.T) {
 
 func TestSharedMockServerScenarios(t *testing.T) {
 	ms := startSharedMockServer(t)
-	kf := openwatch.SyntheticVP9Keyframe(640, 360, []byte{1, 2, 3})
-	delta := openwatch.SyntheticVP9Delta([]byte{4, 5, 6})
+	kf := SyntheticVP9Keyframe(640, 360, []byte{1, 2, 3})
+	delta := SyntheticVP9Delta([]byte{4, 5, 6})
 
 	newClient := func(t *testing.T) *openwatch.Client {
 		t.Helper()
@@ -498,8 +498,8 @@ func TestP6SendVP9DoesNotDropEncodedFrames(t *testing.T) {
 	if err := stream.SetMaxFPS(&maxFPS); err != nil {
 		t.Fatalf("SetMaxFPS: %v", err)
 	}
-	kf := openwatch.SyntheticVP9Keyframe(640, 360, []byte{1})
-	delta := openwatch.SyntheticVP9Delta([]byte{2})
+	kf := SyntheticVP9Keyframe(640, 360, []byte{1})
+	delta := SyntheticVP9Delta([]byte{2})
 
 	if !stream.ShouldSend() {
 		t.Fatalf("ShouldSend() should be true before first frame")
@@ -520,8 +520,8 @@ func TestP6SendVP9DoesNotDropEncodedFrames(t *testing.T) {
 // eviction NEVER leaves a delta frame at head.
 func TestP7ReplayBufferOversizedGOPEviction(t *testing.T) {
 	buf := openwatch.NewReplayBuffer(1024*1024, 3)
-	kf := openwatch.SyntheticVP9Keyframe(640, 360, []byte{1})
-	delta := openwatch.SyntheticVP9Delta([]byte{2})
+	kf := SyntheticVP9Keyframe(640, 360, []byte{1})
+	delta := SyntheticVP9Delta([]byte{2})
 
 	if seq, err := buf.Push(kf); err != nil || seq != 0 {
 		t.Fatalf("Push(kf 0) = (%d, %v)", seq, err)
@@ -568,8 +568,8 @@ func TestP10ConcurrentSendVP9MonotonicOrder(t *testing.T) {
 		t.Fatalf("Connect: %v", err)
 	}
 
-	kf := openwatch.SyntheticVP9Keyframe(640, 360, []byte{1})
-	delta := openwatch.SyntheticVP9Delta([]byte{2})
+	kf := SyntheticVP9Keyframe(640, 360, []byte{1})
+	delta := SyntheticVP9Delta([]byte{2})
 	if _, err := stream.SendVP9(kf); err != nil {
 		t.Fatalf("SendVP9(0): %v", err)
 	}
@@ -627,8 +627,8 @@ func TestP11CloseFlushesAcceptedFrames(t *testing.T) {
 		t.Fatalf("Connect: %v", err)
 	}
 
-	kf := openwatch.SyntheticVP9Keyframe(640, 360, []byte{1})
-	delta := openwatch.SyntheticVP9Delta([]byte{2})
+	kf := SyntheticVP9Keyframe(640, 360, []byte{1})
+	delta := SyntheticVP9Delta([]byte{2})
 	if _, err := stream.SendVP9(kf); err != nil {
 		t.Fatalf("SendVP9(0): %v", err)
 	}
@@ -822,7 +822,8 @@ func TestGO3KeepaliveDetectsSilentHalfOpenPeer(t *testing.T) {
 				return
 			}
 			if mt == websocket.BinaryMessage {
-				seq, _, err := openwatch.DecodeV2Frame(data)
+				decoded, err := openwatch.DecodeV2Frame(data)
+				seq := decoded.Seq
 				if err != nil {
 					return
 				}
@@ -866,7 +867,7 @@ func TestGO3KeepaliveDetectsSilentHalfOpenPeer(t *testing.T) {
 	}
 	defer stream.Close(ctx)
 
-	kf := openwatch.SyntheticVP9Keyframe(640, 360, []byte{1})
+	kf := SyntheticVP9Keyframe(640, 360, []byte{1})
 	if _, err := stream.SendVP9(kf); err != nil {
 		t.Fatalf("SendVP9(0): %v", err)
 	}

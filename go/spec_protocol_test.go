@@ -145,9 +145,13 @@ func runSpecVP9(t *testing.T, raw []byte) {
 			if !bytes.Equal(encoded, wantWire) {
 				t.Fatalf("encoded = %x, want %x", encoded, wantWire)
 			}
-			gotSeq, gotVP9, err := openwatch.DecodeV2Frame(wantWire)
+			decoded, err := openwatch.DecodeV2Frame(wantWire)
 			if err != nil {
 				t.Fatalf("DecodeV2Frame: %v", err)
+			}
+			gotSeq, gotVP9 := decoded.Seq, decoded.VP9
+			if decoded.TMS != tc.TMS {
+				t.Errorf("timestamp = %d, want %d", decoded.TMS, tc.TMS)
 			}
 			if gotSeq != tc.Seq {
 				t.Errorf("seq = %d, want %d", gotSeq, tc.Seq)
@@ -165,14 +169,14 @@ func runSpecVP9(t *testing.T, raw []byte) {
 			if err != nil {
 				t.Fatalf("decode wire_hex: %v", err)
 			}
-			if seq, vp9, err := openwatch.DecodeV2Frame(wire); err == nil {
-				t.Fatalf("expected error, got seq=%d vp9=%x", seq, vp9)
+			if decoded, err := openwatch.DecodeV2Frame(wire); err == nil {
+				t.Fatalf("expected error, got seq=%d vp9=%x", decoded.Seq, decoded.VP9)
 			}
 		})
 	}
 
 	t.Run("synthetic_helpers", func(t *testing.T) {
-		kf := openwatch.SyntheticVP9Keyframe(640, 480, []byte{0xaa, 0xbb})
+		kf := SyntheticVP9Keyframe(640, 480, []byte{0xaa, 0xbb})
 		info, err := openwatch.ParseVP9Header(kf)
 		if err != nil {
 			t.Fatalf("parse synthetic keyframe: %v", err)
@@ -180,7 +184,7 @@ func runSpecVP9(t *testing.T, raw []byte) {
 		if !info.IsKeyframe || info.Profile != 0 || info.Width == nil || *info.Width != 640 || info.Height == nil || *info.Height != 480 {
 			t.Fatalf("unexpected synthetic keyframe info: %+v", info)
 		}
-		delta := openwatch.SyntheticVP9Delta([]byte{0xde, 0xad})
+		delta := SyntheticVP9Delta([]byte{0xde, 0xad})
 		dInfo, err := openwatch.ParseVP9Header(delta)
 		if err != nil {
 			t.Fatalf("parse synthetic delta: %v", err)
@@ -211,8 +215,8 @@ func runSpecReplayBuffer(t *testing.T, raw []byte) {
 		t.Fatalf("unmarshal replay_buffer.json: %v", err)
 	}
 
-	kf := openwatch.SyntheticVP9Keyframe(640, 360, []byte{1, 2, 3})
-	delta := openwatch.SyntheticVP9Delta([]byte{4, 5})
+	kf := SyntheticVP9Keyframe(640, 360, []byte{1, 2, 3})
+	delta := SyntheticVP9Delta([]byte{4, 5})
 
 	extractSeqs := func(frames []openwatch.BufferedFrame) []uint64 {
 		out := make([]uint64, len(frames))

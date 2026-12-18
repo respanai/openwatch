@@ -1,4 +1,5 @@
-#include "openwatch/engine.hpp"
+#include "filter_core.hpp"
+#include "protocol.hpp"
 #include "openwatch/error.hpp"
 
 #include <algorithm>
@@ -137,7 +138,9 @@ FilterOptions FilterOptions::from_json(const nlohmann::json& j) {
     return out;
 }
 
-nlohmann::json WhereLoc::to_json() const {
+static nlohmann::json location_json(const WhereLoc& loc) {
+    const auto& point = loc.point;
+    const auto& box_coords = loc.box_coords;
     nlohmann::json obj = nlohmann::json::object();
     if (point) {
         obj["point"] = nlohmann::json::array({(*point)[0], (*point)[1]});
@@ -154,7 +157,7 @@ nlohmann::json WhereLoc::to_json() const {
     return obj;
 }
 
-std::optional<WhereLoc> WhereLoc::from_json(const nlohmann::json& j) {
+std::optional<WhereLoc> parse_where(const nlohmann::json& j) {
     if (!j.is_object()) {
         return std::nullopt;
     }
@@ -189,52 +192,62 @@ std::string StreamEvent::type_name() const {
     return "unknown";
 }
 
-nlohmann::json StreamEvent::to_json() const {
-    switch (type) {
+static StateValue state_value(const nlohmann::json& v) {
+    if (v.is_boolean()) return v.get<bool>();
+    if (v.is_string()) return v.get<std::string>();
+    return nullptr;
+}
+
+static nlohmann::json state_json(const StateValue& value) {
+    return std::visit([](const auto& v) -> nlohmann::json { return v; }, value);
+}
+
+static nlohmann::json event_json(const StreamEvent& ev) {
+    switch (ev.type) {
         case StreamEventType::StateStarted:
             return nlohmann::json{
                 {"type", "state_started"},
-                {"id", id},
-                {"name", name},
-                {"source", source},
-                {"t", t},
-                {"confirmed_t", confirmed_t},
-                {"value", value},
-                {"previous", previous},
-                {"conf", conf},
+                {"id", ev.id},
+                {"name", ev.name},
+                {"source", ev.source},
+                {"t", ev.t},
+                {"confirmed_t", ev.confirmed_t},
+                {"value", state_json(ev.value)},
+                {"previous", state_json(ev.previous)},
+                {"conf", ev.conf},
             };
         case StreamEventType::StateEnded:
             return nlohmann::json{
                 {"type", "state_ended"},
-                {"id", id},
-                {"name", name},
-                {"source", source},
-                {"t", t},
-                {"start_t", start_t},
-                {"duration", duration},
-                {"value", value},
-                {"peak_conf", peak_conf},
-                {"reason", reason},
+                {"id", ev.id},
+                {"name", ev.name},
+                {"source", ev.source},
+                {"t", ev.t},
+                {"start_t", ev.start_t},
+                {"duration", ev.duration},
+                {"value", state_json(ev.value)},
+                {"peak_conf", ev.peak_conf},
+                {"reason", ev.reason},
             };
         case StreamEventType::EventFired: {
-            nlohmann::json where_val = where_loc ? where_loc->to_json() : nlohmann::json(nullptr);
+            nlohmann::json where_val = ev.where_loc ? location_json(*ev.where_loc) : nlohmann::json(nullptr);
             return nlohmann::json{
                 {"type", "event_fired"},
-                {"name", name},
-                {"source", source},
-                {"t", t},
-                {"conf", conf},
+                {"name", ev.name},
+                {"source", ev.source},
+                {"t", ev.t},
+                {"conf", ev.conf},
                 {"where", where_val},
             };
         }
         case StreamEventType::CountChanged: {
-            nlohmann::json prev_val = count_previous ? nlohmann::json(*count_previous) : nlohmann::json(nullptr);
+            nlohmann::json prev_val = ev.count_previous ? nlohmann::json(*ev.count_previous) : nlohmann::json(nullptr);
             return nlohmann::json{
                 {"type", "count_changed"},
-                {"name", name},
-                {"source", source},
-                {"t", t},
-                {"value", count_value},
+                {"name", ev.name},
+                {"source", ev.source},
+                {"t", ev.t},
+                {"value", ev.count_value},
                 {"previous", prev_val},
             };
         }
@@ -360,7 +373,7 @@ std::vector<StreamEvent> StateMachine::end_state(
     ev.t = t;
     ev.start_t = start_t_;
     ev.duration = std::max(0.0, t - start_t_);
-    ev.value = current_.value_or(nlohmann::json(nullptr));
+    ev.value = state_value(current_.value_or(nlohmann::json(nullptr)));
     ev.peak_conf = peak_conf_;
     ev.reason = reason;
     return {std::move(ev)};
@@ -423,8 +436,8 @@ std::vector<StreamEvent> StateMachine::update_obs(const SpecObservation& obs) {
         ev.source = obs.source;
         ev.t = begin;
         ev.confirmed_t = t;
-        ev.value = value.value_or(nlohmann::json(nullptr));
-        ev.previous = std::move(previous);
+        ev.value = state_value(value.value_or(nlohmann::json(nullptr)));
+        ev.previous = state_value(previous);
         ev.conf = candidate_conf_;
         events.push_back(std::move(ev));
     }
@@ -647,14 +660,14 @@ nlohmann::json LocationMachine::current_value() const {
 }
 
 // ============================================================================
-// FilterEngine
+// FilterCore
 // ============================================================================
 
-FilterEngine::FilterEngine(const nlohmann::json& questions, const nlohmann::json& filters) {
+FilterCore::FilterCore(const nlohmann::json& questions, const nlohmann::json& filters) {
     init_from_json(questions, filters);
 }
 
-FilterEngine::FilterEngine(const std::string& questions_json, const std::string& filters_json) {
+FilterCore::FilterCore(const std::string& questions_json, const std::string& filters_json) {
     nlohmann::json q;
     try {
         q = nlohmann::json::parse(questions_json);
@@ -672,7 +685,7 @@ FilterEngine::FilterEngine(const std::string& questions_json, const std::string&
     init_from_json(q, f);
 }
 
-void FilterEngine::init_from_json(const nlohmann::json& questions, const nlohmann::json& filters) {
+void FilterCore::init_from_json(const nlohmann::json& questions, const nlohmann::json& filters) {
     if (!questions.is_array()) {
         throw_invalid_config("questions must be a JSON array");
     }
@@ -785,7 +798,7 @@ void FilterEngine::init_from_json(const nlohmann::json& questions, const nlohman
     }
 }
 
-void FilterEngine::record_events(const std::vector<StreamEvent>& emitted) {
+void FilterCore::record_events(const std::vector<StreamEvent>& emitted) {
     for (const auto& ev : emitted) {
         events_.push_back(ev);
     }
@@ -794,7 +807,7 @@ void FilterEngine::record_events(const std::vector<StreamEvent>& emitted) {
     }
 }
 
-std::vector<StreamEvent> FilterEngine::process_answer(
+std::vector<StreamEvent> FilterCore::process_answer(
     double t,
     const std::string& source,
     const nlohmann::json& ans
@@ -832,7 +845,7 @@ std::vector<StreamEvent> FilterEngine::process_answer(
         base_obs.onset = ans["onset"].get<double>();
     }
     if (ans.contains("where") && !ans["where"].is_null()) {
-        base_obs.where_loc = WhereLoc::from_json(ans["where"]);
+        base_obs.where_loc = parse_where(ans["where"]);
     }
 
     return std::visit([&](auto& machine) -> std::vector<StreamEvent> {
@@ -872,7 +885,7 @@ std::vector<StreamEvent> FilterEngine::process_answer(
     }, it->second);
 }
 
-std::vector<StreamEvent> FilterEngine::process_frame(const nlohmann::json& frame_result) {
+std::vector<StreamEvent> FilterCore::process_frame(const nlohmann::json& frame_result) {
     std::vector<StreamEvent> emitted;
     if (!frame_result.is_object()) {
         return emitted;
@@ -893,7 +906,7 @@ std::vector<StreamEvent> FilterEngine::process_frame(const nlohmann::json& frame
     return emitted;
 }
 
-std::string FilterEngine::process_result_json(const std::string& frame_result_json) {
+std::string FilterCore::process_result_json(const std::string& frame_result_json) {
     nlohmann::json j;
     try {
         j = nlohmann::json::parse(frame_result_json);
@@ -906,12 +919,12 @@ std::string FilterEngine::process_result_json(const std::string& frame_result_js
     auto emitted = process_frame(j);
     nlohmann::json arr = nlohmann::json::array();
     for (const auto& ev : emitted) {
-        arr.push_back(ev.to_json());
+        arr.push_back(event_json(ev));
     }
     return arr.dump();
 }
 
-std::vector<StreamEvent> FilterEngine::finish(const std::string& reason) {
+std::vector<StreamEvent> FilterCore::finish(const std::string& reason) {
     std::vector<StreamEvent> emitted;
     for (const auto& name : order_) {
         auto it = machines_.find(name);
@@ -926,16 +939,16 @@ std::vector<StreamEvent> FilterEngine::finish(const std::string& reason) {
     return emitted;
 }
 
-std::string FilterEngine::finish_json(const std::string& reason) {
+std::string FilterCore::finish_json(const std::string& reason) {
     auto emitted = finish(reason);
     nlohmann::json arr = nlohmann::json::array();
     for (const auto& ev : emitted) {
-        arr.push_back(ev.to_json());
+        arr.push_back(event_json(ev));
     }
     return arr.dump();
 }
 
-nlohmann::json FilterEngine::values() const {
+nlohmann::json FilterCore::values() const {
     nlohmann::json out = nlohmann::json::object();
     for (const auto& name : order_) {
         auto it = machines_.find(name);
@@ -962,11 +975,11 @@ nlohmann::json FilterEngine::values() const {
     return out;
 }
 
-std::string FilterEngine::values_json() const {
+std::string FilterCore::values_json() const {
     return values().dump();
 }
 
-nlohmann::json FilterEngine::watch_state(const std::string& id) const {
+nlohmann::json FilterCore::watch_state(const std::string& id) const {
     auto it = machines_.find(id);
     if (it == machines_.end()) {
         return nlohmann::json(nullptr);
@@ -1014,15 +1027,15 @@ nlohmann::json FilterEngine::watch_state(const std::string& id) const {
     }, it->second);
 }
 
-std::string FilterEngine::events_json() const {
+std::string FilterCore::events_json() const {
     nlohmann::json arr = nlohmann::json::array();
     for (const auto& ev : events_) {
-        arr.push_back(ev.to_json());
+        arr.push_back(event_json(ev));
     }
     return arr.dump();
 }
 
-std::string FilterEngine::timeline_text() const {
+std::string FilterCore::timeline_text() const {
     std::string out;
     char buf[256];
     for (size_t i = 0; i < events_.size(); ++i) {
@@ -1032,7 +1045,7 @@ std::string FilterEngine::timeline_text() const {
         const auto& ev = events_[i];
         switch (ev.type) {
             case StreamEventType::StateStarted: {
-                std::string val_str = ev.value.dump();
+                std::string val_str = state_json(ev.value).dump();
                 std::snprintf(buf, sizeof(buf), "%6.1fs  START  ", ev.t);
                 out += buf;
                 out += ev.name + "=" + val_str;
@@ -1070,5 +1083,35 @@ std::string FilterEngine::timeline_text() const {
     }
     return out;
 }
+
+
+std::string StreamEvent::to_json() const { return event_json(*this).dump(); }
+
+FilterEngine::FilterEngine(const std::string& questions, const std::string& filters)
+    : core_(std::make_unique<FilterCore>(questions, filters)) {}
+FilterEngine::~FilterEngine() = default;
+FilterEngine::FilterEngine(FilterEngine&&) noexcept = default;
+FilterEngine& FilterEngine::operator=(FilterEngine&&) noexcept = default;
+
+std::vector<StreamEvent> FilterEngine::process_frame(const std::string& raw) {
+    try {
+        return core_->process_frame(nlohmann::json::parse(raw));
+    } catch (const nlohmann::json::exception& e) {
+        throw OpenWatchError(ErrorCode::InvalidInput, e.what());
+    }
+}
+
+std::string FilterEngine::process_result_json(const std::string& raw) {
+    return core_->process_result_json(raw);
+}
+
+std::vector<StreamEvent> FilterEngine::finish(const std::string& reason) { return core_->finish(reason); }
+std::string FilterEngine::finish_json(const std::string& reason) { return core_->finish_json(reason); }
+Values FilterEngine::values() const { return detail::typed_values(core_->values()); }
+std::string FilterEngine::values_json() const { return core_->values_json(); }
+std::string FilterEngine::watch_state_json(const std::string& id) const { return core_->watch_state(id).dump(); }
+const std::deque<StreamEvent>& FilterEngine::events() const noexcept { return core_->events(); }
+std::string FilterEngine::events_json() const { return core_->events_json(); }
+std::string FilterEngine::timeline_text() const { return core_->timeline_text(); }
 
 } // namespace openwatch

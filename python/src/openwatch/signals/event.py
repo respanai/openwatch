@@ -45,6 +45,10 @@ class EventSignal(Signal):
     def fired(self) -> EventSelector[EventFired]:
         return EventSelector(EventFired, self.name)
 
+    @property
+    def current_value(self) -> Any:
+        return self.last_fired
+
     def update(self, observation: Observation) -> list[SignalEvent]:
         self.last = observation
         if not observation.fired:

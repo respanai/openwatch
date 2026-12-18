@@ -308,7 +308,8 @@ func (m *mockV2Server) handleWS(conn *websocket.Conn, streamID, token string, cl
 			st.lastSeqIn = &sCopy
 			m.mu.Unlock()
 		} else {
-			parsedSeq, _, err := openwatch.DecodeV2Frame(data)
+			decoded, err := openwatch.DecodeV2Frame(data)
+			parsedSeq := decoded.Seq
 			if err != nil {
 				_ = conn.WriteControl(websocket.CloseMessage,
 					websocket.FormatCloseMessage(4400, err.Error()),
@@ -386,8 +387,8 @@ func TestIntegrationFullStreamLifecycle(t *testing.T) {
 		t.Fatalf("unexpected stream ID: %q", stream.ID())
 	}
 
-	kf := openwatch.SyntheticVP9Keyframe(640, 360, []byte{1, 2, 3})
-	delta := openwatch.SyntheticVP9Delta([]byte{4, 5, 6})
+	kf := SyntheticVP9Keyframe(640, 360, []byte{1, 2, 3})
+	delta := SyntheticVP9Delta([]byte{4, 5, 6})
 
 	if seq, err := stream.SendVP9At(kf, 0); err != nil || seq != 0 {
 		t.Fatalf("SendVP9(kf) = (%d, %v), want (0, nil)", seq, err)
@@ -565,8 +566,8 @@ func TestIntegrationH4ReconnectReplayZeroDuplicates(t *testing.T) {
 	}
 	sid := stream.ID()
 
-	kf := openwatch.SyntheticVP9Keyframe(640, 360, []byte{1})
-	delta := openwatch.SyntheticVP9Delta([]byte{2})
+	kf := SyntheticVP9Keyframe(640, 360, []byte{1})
+	delta := SyntheticVP9Delta([]byte{2})
 
 	if _, err := stream.SendVP9(kf); err != nil {
 		t.Fatalf("SendVP9(0): %v", err)
@@ -649,7 +650,7 @@ func TestIntegrationH5PermanentClose4001FailsFast(t *testing.T) {
 	}
 
 	start := time.Now()
-	kf := openwatch.SyntheticVP9Keyframe(640, 360, []byte{1})
+	kf := SyntheticVP9Keyframe(640, 360, []byte{1})
 	if _, err := stream.SendVP9(kf); err != nil {
 		t.Fatalf("SendVP9(0): %v", err)
 	}

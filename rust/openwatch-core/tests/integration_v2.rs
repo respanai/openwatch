@@ -5,10 +5,13 @@ use std::time::Duration;
 #[path = "support/mock.rs"]
 mod mock;
 use mock::{MockV2Options, MockV2Server};
+#[path = "support/vp9.rs"]
+mod fixtures;
+use fixtures::{synthetic_vp9_delta, synthetic_vp9_keyframe};
 use openwatch::{
-    decode_v2_frame, encode_v2_frame, parse_vp9_header, synthetic_vp9_delta,
-    synthetic_vp9_keyframe, Answer, DebounceSpec, FilterEngine, FilterOptions, FrameResult, Kind,
-    OpenWatchClient, Question, ReplayBuffer, StreamConfig, StreamEvent, Value,
+    decode_v2_frame, encode_v2_frame, parse_vp9_header, Answer, DebounceSpec, FilterEngine,
+    FilterOptions, FrameResult, Kind, OpenWatchClient, Question, ReplayBuffer, StreamConfig,
+    StreamEvent, Value,
 };
 
 #[test]
@@ -120,7 +123,9 @@ fn v2_frame_encoding_and_replay_buffer_keyframe_alignment() {
     let delta = synthetic_vp9_delta(&[4, 5]);
 
     let encoded = encode_v2_frame(42, &kf).unwrap();
-    let (seq, payload) = decode_v2_frame(&encoded).unwrap();
+    let openwatch::V2Frame {
+        seq, vp9: payload, ..
+    } = decode_v2_frame(&encoded).unwrap();
     assert_eq!(seq, 42);
     assert_eq!(payload, kf.as_slice());
 
@@ -746,7 +751,7 @@ async fn n4_n7_n12_idle_second_drop_unknown_server_msgs_and_single_delete() {
                     while let Some(Ok(msg)) = ws.next().await {
                         match msg {
                             Message::Binary(data) => {
-                                if let Ok((seq, _)) = decode_v2_frame(&data) {
+                                if let Ok(openwatch::V2Frame { seq, .. }) = decode_v2_frame(&data) {
                                     let res = serde_json::json!({
                                         "type": "result",
                                         "seq": seq,

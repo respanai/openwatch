@@ -45,7 +45,7 @@ include(CMakePackageConfigHelpers)
 find_package(nlohmann_json 3.11.0 CONFIG QUIET)
 if(NOT nlohmann_json_FOUND)
     set(JSON_BuildTests OFF)
-    set(JSON_Install ON)
+    set(JSON_Install OFF)
     FetchContent_Declare(
         nlohmann_json
         GIT_REPOSITORY https://github.com/nlohmann/json.git
@@ -85,6 +85,8 @@ add_library(openwatch STATIC
     src/replay_buffer.cpp
     src/engine.cpp
     src/client.cpp
+    src/http.cpp
+    src/protocol.cpp
     src/vp9_source.cpp
 )
 add_library(openwatch::openwatch ALIAS openwatch)
@@ -98,9 +100,9 @@ target_include_directories(openwatch
 
 target_link_libraries(openwatch
     PUBLIC
-        nlohmann_json::nlohmann_json
         Threads::Threads
     PRIVATE
+        $<BUILD_INTERFACE:nlohmann_json::nlohmann_json>
         ixwebsocket::ixwebsocket
         OpenSSL::SSL
         OpenSSL::Crypto
@@ -134,7 +136,7 @@ option(OPENWATCH_BUILD_TESTS "Build OpenWatch C++ tests" ${_openwatch_is_top_lev
 if(OPENWATCH_BUILD_TESTS)
     enable_testing()
     add_executable(test_openwatch tests/test_openwatch.cpp)
-    target_link_libraries(test_openwatch PRIVATE openwatch::openwatch ixwebsocket::ixwebsocket)
+    target_link_libraries(test_openwatch PRIVATE nlohmann_json::nlohmann_json openwatch::openwatch ixwebsocket::ixwebsocket)
     target_compile_definitions(test_openwatch PRIVATE
         OPENWATCH_SPEC_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../spec"
     )

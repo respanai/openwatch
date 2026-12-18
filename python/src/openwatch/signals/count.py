@@ -56,6 +56,10 @@ class CountSignal(Signal):
         self._samples: deque[tuple[float, float]] = deque()
         self._level: float | None = None
 
+    @property
+    def current_value(self) -> Any:
+        return self.value
+
     def update(self, observation: Observation) -> list[SignalEvent]:
         self.last = observation
         if self.min_conf is not None and (observation.conf or 0.0) < self.min_conf:

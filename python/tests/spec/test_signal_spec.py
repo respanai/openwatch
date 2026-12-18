@@ -15,10 +15,11 @@ from typing import Any
 import pytest
 
 from openwatch.client import Where
+from openwatch.errors import OpenWatchError
 from openwatch.events import CountChanged, EventFired, SignalEvent, StateEnded, StateStarted
+from openwatch.filters import FilterEngine
 from openwatch.observations import Observation
 from openwatch.signals import CountSignal, EventSignal, LocationSignal, Signal, StateSignal
-from openwatch.streaming import FilterEngine, OpenWatchError
 
 # The cases live at the repository root, shared with the TypeScript SDK.
 SPEC_DIR = Path(__file__).resolve().parents[3] / "spec" / "signals"

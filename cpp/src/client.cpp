@@ -3,8 +3,9 @@
 #include "openwatch/replay_buffer.hpp"
 #include "openwatch/vp9.hpp"
 
-#include <ixwebsocket/IXHttpClient.h>
-#include <ixwebsocket/IXNetSystem.h>
+#include "protocol.hpp"
+#include "filter_core.hpp"
+#include "transport.hpp"
 #include <ixwebsocket/IXWebSocket.h>
 
 #include <algorithm>
@@ -24,37 +25,6 @@
 namespace openwatch {
 
 namespace {
-
-constexpr int MAX_HTTP_ATTEMPTS = 4;
-
-void ensure_net_system() {
-    static std::once_flag flag;
-    std::call_once(flag, []() { ix::initNetSystem(); });
-}
-
-std::string resolve_base_url(const std::string& explicit_url) {
-    const auto trim = [](const std::string& value) {
-        const char* whitespace = " \t\r\n\f\v";
-        const auto start = value.find_first_not_of(whitespace);
-        if (start == std::string::npos) {
-            return std::string{};
-        }
-        return value.substr(start, value.find_last_not_of(whitespace) - start + 1);
-    };
-    auto url = trim(explicit_url);
-    if (url.empty()) {
-        if (const char* value = std::getenv("OPENWATCH_BASE_URL")) {
-            url = trim(value);
-        }
-    }
-    if (url.empty()) {
-        return DEFAULT_BASE_URL;
-    }
-    while (!url.empty() && url.back() == '/') {
-        url.pop_back();
-    }
-    return url;
-}
 
 std::string url_encode_param(const std::string& value) {
     static const char* hex = "0123456789ABCDEF";
@@ -84,230 +54,12 @@ std::string build_ws_attach_url(const std::string& ws_url, const std::string& to
     return ws_url + sep + "token=" + url_encode_param(token) + "&ack=" + std::to_string(ack);
 }
 
-bool is_blank(const std::string& s) {
-    for (unsigned char c : s) {
-        if (c > ' ') {
-            return false;
-        }
-    }
-    return true;
-}
-
-ix::SocketTLSOptions default_tls_options() {
-    ix::SocketTLSOptions tls;
-    tls.caFile = "SYSTEM";
-    return tls;
-}
-
-std::string generate_idempotency_key() {
-    static constexpr char hex[] = "0123456789abcdef";
-    std::random_device rd;
-    uint64_t seed_hi = (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
-    uint64_t seed_lo = (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
-    std::mt19937_64 gen(seed_hi ^ (seed_lo * 0x9e3779b97f4a7c15ULL));
-    std::uniform_int_distribution<uint64_t> dist;
-    uint64_t hi = dist(gen);
-    uint64_t lo = dist(gen);
-    std::string out(32, '0');
-    for (int i = 0; i < 16; ++i) {
-        out[i] = hex[(hi >> ((15 - i) * 4)) & 0x0F];
-        out[16 + i] = hex[(lo >> ((15 - i) * 4)) & 0x0F];
-    }
-    return out;
-}
-
-bool is_tls_error_message(const std::string& msg) {
-    std::string lower;
-    lower.reserve(msg.size());
-    for (unsigned char c : msg) {
-        lower.push_back(static_cast<char>(std::tolower(c)));
-    }
-    return lower.find("ssl") != std::string::npos
-        || lower.find("tls") != std::string::npos
-        || lower.find("certificate") != std::string::npos
-        || lower.find("x509") != std::string::npos
-        || lower.find("verify") != std::string::npos
-        || lower.find("handshake") != std::string::npos;
-}
-
-std::optional<int64_t> parse_retry_after_ms(const ix::WebSocketHttpHeaders& headers) {
-    for (const auto& kv : headers) {
-        std::string lower = kv.first;
-        for (char& ch : lower) {
-            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        }
-        if (lower == "retry-after") {
-            try {
-                double secs = std::stod(kv.second);
-                if (std::isfinite(secs) && secs >= 0.0) {
-                    int64_t ms = static_cast<int64_t>(secs * 1000.0);
-                    return std::clamp<int64_t>(ms, 100, 5000);
-                }
-            } catch (...) {
-            }
-        }
-    }
-    return std::nullopt;
-}
-
-bool is_finite_number(const nlohmann::json& v) {
-    if (!v.is_number()) {
-        return false;
-    }
-    double d = v.get<double>();
-    return std::isfinite(d);
-}
-
-/// Strict validation of a Span-03 v2 FrameResult `answers` array (P2).
-bool validate_result_answers(const nlohmann::json& answers, std::string& err_out) {
-    if (!answers.is_array()) {
-        err_out = "result.answers must be an array";
-        return false;
-    }
-    for (size_t i = 0; i < answers.size(); ++i) {
-        const auto& a = answers[i];
-        if (!a.is_object()) {
-            err_out = "answer[" + std::to_string(i) + "] must be an object";
-            return false;
-        }
-        if (!a.contains("question") || !a["question"].is_string() || a["question"].get<std::string>().empty()) {
-            err_out = "answer[" + std::to_string(i) + "] missing valid string 'question'";
-            return false;
-        }
-        if (a.contains("confidence") && !a["confidence"].is_null() && !is_finite_number(a["confidence"])) {
-            err_out = "answer[" + std::to_string(i) + "].confidence must be a number";
-            return false;
-        }
-        if (!a.contains("value") || !a["value"].is_object()) {
-            err_out = "answer[" + std::to_string(i) + "].value must be a JSON object";
-            return false;
-        }
-        const auto& val = a["value"];
-        if (val.contains("yes_no")) {
-            if (!val["yes_no"].is_boolean()) {
-                err_out = "answer[" + std::to_string(i) + "].value.yes_no must be a boolean";
-                return false;
-            }
-        } else if (val.contains("count")) {
-            if (!is_finite_number(val["count"])) {
-                err_out = "answer[" + std::to_string(i) + "].value.count must be a number";
-                return false;
-            }
-        } else if (val.contains("moment")) {
-            if (!val["moment"].is_boolean()) {
-                err_out = "answer[" + std::to_string(i) + "].value.moment must be a boolean";
-                return false;
-            }
-        } else if (val.contains("choice")) {
-            if (!val["choice"].is_string()) {
-                err_out = "answer[" + std::to_string(i) + "].value.choice must be a string";
-                return false;
-            }
-        } else if (val.contains("points")) {
-            if (!val["points"].is_array()) {
-                err_out = "answer[" + std::to_string(i) + "].value.points must be an array";
-                return false;
-            }
-            for (const auto& pt : val["points"]) {
-                if (!pt.is_object()
-                    || !pt.contains("x") || !is_finite_number(pt["x"])
-                    || !pt.contains("y") || !is_finite_number(pt["y"])) {
-                    err_out = "answer[" + std::to_string(i) + "].value.points contains invalid point";
-                    return false;
-                }
-            }
-        } else if (val.contains("boxes")) {
-            if (!val["boxes"].is_array()) {
-                err_out = "answer[" + std::to_string(i) + "].value.boxes must be an array";
-                return false;
-            }
-            for (const auto& bx : val["boxes"]) {
-                if (!bx.is_object()
-                    || !bx.contains("x0") || !is_finite_number(bx["x0"])
-                    || !bx.contains("y0") || !is_finite_number(bx["y0"])
-                    || !bx.contains("x1") || !is_finite_number(bx["x1"])
-                    || !bx.contains("y1") || !is_finite_number(bx["y1"])) {
-                    err_out = "answer[" + std::to_string(i) + "].value.boxes contains invalid box";
-                    return false;
-                }
-            }
-        } else {
-            err_out = "answer[" + std::to_string(i) + "].value has no recognized answer variant";
-            return false;
-        }
-    }
-    return true;
-}
-
 } // namespace
 
-// ============================================================================
-// CreateStreamResponse & StreamStatus
-// ============================================================================
-
-CreateStreamResponse CreateStreamResponse::from_json(const nlohmann::json& j) {
-    if (!j.is_object() || !j.contains("id") || !j.contains("ws_url") || !j.contains("token")
-        || !j["id"].is_string() || !j["ws_url"].is_string() || !j["token"].is_string()) {
-        throw OpenWatchError(ErrorCode::Transport, "invalid create_stream response JSON");
-    }
-    CreateStreamResponse out;
-    out.id = j.at("id").get<std::string>();
-    out.ws_url = j.at("ws_url").get<std::string>();
-    out.token = j.at("token").get<std::string>();
-    if (j.contains("hold_seconds") && j["hold_seconds"].is_number_unsigned()) {
-        out.hold_seconds = j["hold_seconds"].get<uint64_t>();
-    } else if (j.contains("hold_seconds") && j["hold_seconds"].is_number_integer()) {
-        int64_t v = j["hold_seconds"].get<int64_t>();
-        out.hold_seconds = v > 0 ? static_cast<uint64_t>(v) : DEFAULT_HOLD_SECONDS;
-    } else {
-        out.hold_seconds = DEFAULT_HOLD_SECONDS;
-    }
-    return out;
-}
-
-nlohmann::json CreateStreamResponse::to_json() const {
-    return nlohmann::json{
-        {"id", id},
-        {"ws_url", ws_url},
-        {"token", token},
-        {"hold_seconds", hold_seconds},
-    };
-}
-
-StreamStatus StreamStatus::from_json(const nlohmann::json& j) {
-    if (!j.is_object() || !j.contains("id") || !j["id"].is_string()) {
-        throw OpenWatchError(ErrorCode::Transport, "invalid get_stream response JSON");
-    }
-    StreamStatus out;
-    out.id = j.at("id").get<std::string>();
-    if (j.contains("status") && j["status"].is_string()) {
-        out.status = j["status"].get<std::string>();
-    }
-    if (j.contains("last_seq_in") && j["last_seq_in"].is_number_unsigned()) {
-        out.last_seq_in = j["last_seq_in"].get<uint64_t>();
-    }
-    if (j.contains("last_result_out") && j["last_result_out"].is_number_unsigned()) {
-        out.last_result_out = j["last_result_out"].get<uint64_t>();
-    }
-    if (j.contains("delay_ms") && j["delay_ms"].is_number()) {
-        out.delay_ms = j["delay_ms"].get<double>();
-    }
-    if (j.contains("elapsed_s") && j["elapsed_s"].is_number()) {
-        out.elapsed_s = j["elapsed_s"].get<double>();
-    }
-    return out;
-}
-
-nlohmann::json StreamStatus::to_json() const {
-    nlohmann::json j = nlohmann::json::object();
-    j["id"] = id;
-    j["status"] = status ? nlohmann::json(*status) : nlohmann::json(nullptr);
-    j["last_seq_in"] = last_seq_in ? nlohmann::json(*last_seq_in) : nlohmann::json(nullptr);
-    j["last_result_out"] = last_result_out ? nlohmann::json(*last_result_out) : nlohmann::json(nullptr);
-    j["delay_ms"] = delay_ms ? nlohmann::json(*delay_ms) : nlohmann::json(nullptr);
-    j["elapsed_s"] = elapsed_s ? nlohmann::json(*elapsed_s) : nlohmann::json(nullptr);
-    return j;
-}
+using detail::is_finite_number;
+using detail::validate_result_answers;
+using detail::ensure_net_system;
+using detail::default_tls_options;
 
 // ============================================================================
 // LiveStream::Impl
@@ -348,7 +100,8 @@ struct LiveStream::Impl {
     mutable std::mutex shared_mu;
     std::map<std::string, uint64_t> dropped_frames;
     ReplayBuffer replay;
-    FilterEngine engine;
+    std::mutex engine_mu;
+    FilterCore engine;
     uint64_t next_image_seq = 0;
     const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
     uint64_t last_ms = 0;
@@ -397,7 +150,7 @@ struct LiveStream::Impl {
     uint64_t current_gen = 0;
     std::thread worker_thread;
 
-    Impl(OpenWatchClient c, CreateStreamResponse cr, FilterEngine eng)
+    Impl(OpenWatchClient c, CreateStreamResponse cr, FilterCore eng)
         : client(std::move(c)),
           created(std::move(cr)),
           replay(),
@@ -477,6 +230,29 @@ struct LiveStream::Impl {
             last_err = *err;
         }
         closed = true;
+    }
+
+    std::optional<nlohmann::json> pop_result(int64_t timeout_ms) {
+        std::unique_lock<std::mutex> lk(result_mu);
+        auto is_ready = [&]() {
+            return !result_queue.empty() || result_closed;
+        };
+        if (timeout_ms < 0) {
+            result_cv.wait(lk, is_ready);
+        } else {
+            result_cv.wait_for(lk, std::chrono::milliseconds(timeout_ms), is_ready);
+        }
+        if (result_queue.empty()) {
+            return std::nullopt;
+        }
+        auto item = std::move(result_queue.front());
+        result_queue.pop_front();
+        lk.unlock();
+
+        if (auto* err = std::get_if<OpenWatchError>(&item)) {
+            throw *err;
+        }
+        return std::get<nlohmann::json>(std::move(item));
     }
 
     void push_result(ResultItem item) {
@@ -562,135 +338,128 @@ struct LiveStream::Impl {
     }
 
     /// P5: Wait for BOTH WebSocket Open AND initial server `{"type":"ack","seq":N}` before returning.
-    void attach_initial() {
-        ensure_net_system();
-        std::string url = build_ws_attach_url(created.ws_url, created.token, 0);
-        current_gen = 1;
-        ws = start_ws_socket(url, current_gen);
 
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(WS_CONNECT_TIMEOUT_S);
-        bool opened = false;
-        std::unique_lock<std::mutex> lk(loop_mu);
-        while (true) {
-            bool predicate = loop_cv.wait_until(lk, deadline, [&]() {
-                return !inbox.empty();
-            });
-            if (!predicate) {
-                lk.unlock();
-                ws->stop();
-                ws.reset();
-                OpenWatchError err(
-                    ErrorCode::Transport,
-                    opened ? "WebSocket timed out waiting for initial server ack"
-                           : "WebSocket initial connect timed out"
-                );
-                mark_terminal(StreamState::Failed, err);
-                throw err;
-            }
+    using Clock = std::chrono::steady_clock;
 
+    // Only consume through the ack. Later messages in the same batch stay in
+    // the inbox for normal dispatch. Ignore late callbacks from older sockets.
+    std::optional<uint64_t> connect_and_await_ack(
+        const std::string& url, Clock::time_point deadline, bool resume
+    ) {
+        if (ws) {
+            ws->stop();
+            ws.reset();
+        }
+        {
+            std::lock_guard<std::mutex> lock(loop_mu);
+            inbox.clear();
+        }
+        ws = start_ws_socket(url, ++current_gen);
+        while (Clock::now() < deadline) {
+            std::unique_lock<std::mutex> lock(loop_mu);
+            if (!loop_cv.wait_until(lock, deadline, [&] {
+                return !inbox.empty() || (resume && (force_stop || end_requested));
+            })) break;
+            if (resume && (force_stop || end_requested)) return std::nullopt;
             WsEvent ev = std::move(inbox.front());
             inbox.pop_front();
-            if (ev.gen != current_gen) {
-                continue;
-            }
-            if (ev.kind == WsEventKind::Open) {
-                opened = true;
-                continue;
-            }
+            lock.unlock();
+
+            if (ev.gen != current_gen || ev.kind == WsEventKind::Open) continue;
             if (ev.kind == WsEventKind::Close) {
-                lk.unlock();
-                ws->stop();
-                ws.reset();
-                OpenWatchError err = make_ws_close_error(ev.close_code, ev.reason);
-                mark_terminal(StreamState::Failed, err);
-                throw err;
+                if (resume && ev.close_code == 1000) return std::nullopt;
+                throw make_ws_close_error(ev.close_code, ev.reason);
             }
             if (ev.kind == WsEventKind::Error) {
-                lk.unlock();
-                ws->stop();
-                ws.reset();
-                OpenWatchError err(ErrorCode::Transport, "WebSocket connect failed: " + ev.reason);
-                mark_terminal(StreamState::Failed, err);
-                throw err;
+                throw OpenWatchError(ErrorCode::Transport, "WebSocket connect failed: " + ev.reason);
             }
-            if (ev.kind == WsEventKind::Text) {
-                lk.unlock();
-                nlohmann::json msg;
-                try {
-                    msg = nlohmann::json::parse(ev.text);
-                } catch (const std::exception& e) {
-                    ws->stop();
-                    ws.reset();
-                    OpenWatchError err(
-                        ErrorCode::Protocol,
-                        std::string("malformed initial server JSON: ") + e.what(),
-                        std::nullopt,
-                        std::nullopt,
-                        "protocol_error",
-                        false
-                    );
-                    mark_terminal(StreamState::Failed, err);
-                    throw err;
+            try {
+                auto [type, msg] = detail::parse_message(ev.text);
+                if (type == "ack") return msg.at("seq").get<uint64_t>();
+                if (type == "ended" && resume) return std::nullopt;
+                if (type == "ended" || type == "result" || type == "error") {
+                    throw OpenWatchError(ErrorCode::Protocol, "unexpected message before ack: " + type);
                 }
-                if (!msg.is_object() || !msg.contains("type") || !msg["type"].is_string()) {
-                    ws->stop();
-                    ws.reset();
-                    OpenWatchError err(
-                        ErrorCode::Protocol,
-                        "malformed initial server message: missing string 'type'",
-                        std::nullopt,
-                        std::nullopt,
-                        "protocol_error",
-                        false
-                    );
-                    mark_terminal(StreamState::Failed, err);
-                    throw err;
-                }
-                std::string mtype = msg["type"].get<std::string>();
-                if (mtype == "ack") {
-                    if (msg.contains("seq") && msg["seq"].is_number_unsigned()) {
-                        uint64_t initial_ack_seq = msg["seq"].get<uint64_t>();
-                        {
-                            std::lock_guard<std::mutex> slk(shared_mu);
-                            replay.apply_server_ack(initial_ack_seq);
-                            stream_state = StreamState::Open;
-                        }
-                        break;
-                    }
-                    ws->stop();
-                    ws.reset();
-                    OpenWatchError err(
-                        ErrorCode::Protocol,
-                        "malformed initial server ack: missing non-negative integer 'seq'",
-                        std::nullopt,
-                        std::nullopt,
-                        "protocol_error",
-                        false
-                    );
-                    mark_terminal(StreamState::Failed, err);
-                    throw err;
-                }
-                if (mtype != "result" && mtype != "ended") {
-                    // N7: Ignore unrecognized forward-compatible server message types.
-                    lk.lock();
-                    continue;
-                }
-                ws->stop();
-                ws.reset();
-                OpenWatchError err(
-                    ErrorCode::Protocol,
-                    "expected initial server ack, got message type '" + mtype + "'",
-                    std::nullopt,
-                    std::nullopt,
-                    "protocol_error",
-                    false
-                );
-                mark_terminal(StreamState::Failed, err);
-                throw err;
+            } catch (const nlohmann::json::exception& e) {
+                throw OpenWatchError(ErrorCode::Protocol, std::string("invalid attach JSON: ") + e.what());
             }
         }
+        throw OpenWatchError(ErrorCode::Transport, "WebSocket timed out waiting for initial server ack");
+    }
 
+    void attach_initial() {
+        ensure_net_system();
+        try {
+            const auto url = build_ws_attach_url(created.ws_url, created.token, 0);
+            const auto deadline = Clock::now() + std::chrono::seconds(WS_CONNECT_TIMEOUT_S);
+            const auto ack = connect_and_await_ack(url, deadline, false);
+            std::lock_guard<std::mutex> lock(shared_mu);
+            replay.apply_server_ack(ack.value());
+            stream_state = StreamState::Open;
+        } catch (const OpenWatchError& err) {
+            if (ws) ws->stop();
+            ws.reset();
+            mark_terminal(StreamState::Failed, err);
+            throw;
+        }
         worker_thread = std::thread([this]() { run_ws_loop(); });
+    }
+
+    bool resume(Clock::time_point deadline, uint64_t image_base,
+                std::optional<uint64_t>& replayed_up_to, uint64_t& ack) {
+        auto delay = std::chrono::milliseconds(150);
+        while (Clock::now() < deadline) {
+            {
+                std::unique_lock<std::mutex> lock(loop_mu);
+                const auto wake = std::min(Clock::now() + delay, deadline);
+                if (loop_cv.wait_until(lock, wake, [&] { return end_requested || force_stop; })) {
+                    return false;
+                }
+            }
+            if (Clock::now() >= deadline) break;
+            delay = std::min(delay * 2, std::chrono::milliseconds(3000));
+            uint64_t client_ack;
+            {
+                std::lock_guard<std::mutex> lock(shared_mu);
+                client_ack = replay.client_ack();
+            }
+            auto url = build_ws_attach_url(created.ws_url, created.token, client_ack);
+            if (image_base > 0) {
+                url += "&image_base=" + std::to_string(image_base)
+                    + "&image_elapsed_ms=" + std::to_string(elapsed_ms());
+            }
+            try {
+                const auto limit = Clock::now() + std::chrono::seconds(WS_CONNECT_TIMEOUT_S);
+                const auto result = connect_and_await_ack(url, std::min(limit, deadline), true);
+                if (!result) return false;
+                ack = *result;
+            } catch (const OpenWatchError& err) {
+                if (err.retryable()) continue;
+                throw;
+            }
+
+            std::vector<BufferedFrame> frames;
+            {
+                std::lock_guard<std::mutex> lock(shared_mu);
+                replay.apply_server_ack(ack);
+                frames = replay.frames_from(ack);
+            }
+            bool sent = true;
+            for (const auto& frame : frames) {
+                auto encoded = encode_v2_frame(frame.seq, frame.vp9, frame.t_ms);
+                const std::string bytes(reinterpret_cast<const char*>(encoded.data()), encoded.size());
+                if (!ws->sendBinary(bytes).success) {
+                    sent = false;
+                    break;
+                }
+            }
+            if (!sent) continue;
+            if (!frames.empty() && (!replayed_up_to || frames.back().seq > *replayed_up_to)) {
+                replayed_up_to = frames.back().seq;
+            }
+            return true;
+        }
+        throw OpenWatchError(ErrorCode::Transport, "failed to reconnect within hold_seconds");
     }
 
     void run_ws_loop() {
@@ -745,316 +514,20 @@ struct LiveStream::Impl {
 
         while (true) {
             if (reconnecting) {
-                if (!reconnect_deadline.has_value()) {
-                    reconnect_deadline = clock::now() + std::chrono::seconds(hold_secs);
-                    std::lock_guard<std::mutex> slk(shared_mu);
-                    pre_drop_client_ack = replay.client_ack();
-                    pre_drop_server_ack = replay.server_ack();
-                }
-                uint32_t attempt = 0;
-                bool reconnected = false;
-                bool clean_ended = false;
-                std::optional<OpenWatchError> fatal_err;
-
-                while (clock::now() < *reconnect_deadline) {
-                    {
-                        std::lock_guard<std::mutex> lk(loop_mu);
-                        if (end_requested || force_stop) {
-                            clean_ended = true;
-                            break;
-                        }
-                    }
-
-                    ++attempt;
-                    uint64_t backoff_ms = std::min<uint64_t>(
-                        3000,
-                        150ULL * (1ULL << std::min<uint32_t>(attempt - 1, 5))
-                    );
-                    auto now = clock::now();
-                    if (now >= *reconnect_deadline) {
+                uint64_t ack = 0;
+                try {
+                    if (!resume(reconnect_deadline.value(), image_base, replayed_up_to, ack)) {
+                        finish_clean();
                         break;
                     }
-                    auto sleep_until = std::min(
-                        now + std::chrono::milliseconds(backoff_ms),
-                        *reconnect_deadline
-                    );
-
-                    {
-                        std::unique_lock<std::mutex> lk(loop_mu);
-                        loop_cv.wait_until(lk, sleep_until, [&]() {
-                            return end_requested || force_stop;
-                        });
-                        if (end_requested || force_stop) {
-                            clean_ended = true;
-                            break;
-                        }
-                    }
-
-                    if (clock::now() >= *reconnect_deadline) {
-                        break;
-                    }
-
-                    if (ws) {
-                        ws->stop();
-                        ws.reset();
-                    }
-
-                    uint64_t c_ack = 0;
-                    {
-                        std::lock_guard<std::mutex> lk(shared_mu);
-                        c_ack = replay.client_ack();
-                    }
-
-                    std::string url;
-                    try {
-                        url = build_ws_attach_url(created.ws_url, created.token, c_ack);
-                        if (image_base > 0) {
-                            url += "&image_base=" + std::to_string(image_base)
-                                + "&image_elapsed_ms=" + std::to_string(elapsed_ms());
-                        }
-                    } catch (const OpenWatchError& e) {
-                        fatal_err = e;
-                        break;
-                    }
-
-                    ++current_gen;
-                    const uint64_t gen = current_gen;
-                    {
-                        std::lock_guard<std::mutex> lk(loop_mu);
-                        inbox.clear();
-                    }
-                    ws = start_ws_socket(url, gen);
-
-                    // Phase 1: wait for Open (or Close/Error) up to min(WS_CONNECT_TIMEOUT_S, remaining).
-                    auto attempt_deadline = std::min(
-                        clock::now() + std::chrono::seconds(WS_CONNECT_TIMEOUT_S),
-                        *reconnect_deadline
-                    );
-                    bool opened = false;
-                    bool abort_attempt = false;
-
-                    while (!opened && !abort_attempt && clock::now() < attempt_deadline) {
-                        std::unique_lock<std::mutex> lk(loop_mu);
-                        bool got = loop_cv.wait_until(lk, attempt_deadline, [&]() {
-                            return end_requested || force_stop || !inbox.empty();
-                        });
-                        if (end_requested || force_stop) {
-                            clean_ended = true;
-                            abort_attempt = true;
-                            break;
-                        }
-                        if (!got) {
-                            abort_attempt = true;
-                            break;
-                        }
-                        while (!inbox.empty()) {
-                            WsEvent ev = std::move(inbox.front());
-                            inbox.pop_front();
-                            if (ev.gen != gen) {
-                                continue;
-                            }
-                            if (ev.kind == WsEventKind::Open) {
-                                opened = true;
-                                break;
-                            }
-                            if (ev.kind == WsEventKind::Close) {
-                                if (ev.close_code == 1000) {
-                                    clean_ended = true;
-                                } else if (!is_retryable_close_code(ev.close_code)) {
-                                    fatal_err = make_ws_close_error(ev.close_code, ev.reason);
-                                }
-                                abort_attempt = true;
-                                break;
-                            }
-                            if (ev.kind == WsEventKind::Error) {
-                                abort_attempt = true;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (clean_ended || fatal_err.has_value()) {
-                        break;
-                    }
-                    if (!opened) {
-                        continue;
-                    }
-
-                    // Phase 2: wait for server's reattach Ack (or Ended / permanent Close).
-                    auto ack_deadline = std::min(
-                        clock::now() + std::chrono::seconds(WS_CONNECT_TIMEOUT_S),
-                        *reconnect_deadline
-                    );
-                    while (clock::now() < ack_deadline) {
-                        std::unique_lock<std::mutex> lk(loop_mu);
-                        bool got = loop_cv.wait_until(lk, ack_deadline, [&]() {
-                            return end_requested || force_stop || !inbox.empty();
-                        });
-                        if (end_requested || force_stop) {
-                            clean_ended = true;
-                            break;
-                        }
-                        if (!got) {
-                            break;
-                        }
-                        WsEvent ev = std::move(inbox.front());
-                        inbox.pop_front();
-                        lk.unlock();
-
-                        if (ev.gen != gen) {
-                            continue;
-                        }
-                        if (ev.kind == WsEventKind::Close) {
-                            if (ev.close_code == 1000) {
-                                clean_ended = true;
-                            } else if (!is_retryable_close_code(ev.close_code)) {
-                                fatal_err = make_ws_close_error(ev.close_code, ev.reason);
-                            }
-                            break;
-                        }
-                        if (ev.kind == WsEventKind::Error) {
-                            break;
-                        }
-                        if (ev.kind == WsEventKind::Text) {
-                            nlohmann::json msg;
-                            try {
-                                msg = nlohmann::json::parse(ev.text);
-                            } catch (const std::exception& e) {
-                                fatal_err = OpenWatchError(
-                                    ErrorCode::Protocol,
-                                    std::string("malformed JSON on reattach: ") + e.what(),
-                                    std::nullopt,
-                                    std::nullopt,
-                                    "protocol_error",
-                                    false
-                                );
-                                break;
-                            }
-                            if (!msg.is_object() || !msg.contains("type") || !msg["type"].is_string()) {
-                                fatal_err = OpenWatchError(
-                                    ErrorCode::Protocol,
-                                    "malformed server message on reattach: missing string 'type'",
-                                    std::nullopt,
-                                    std::nullopt,
-                                    "protocol_error",
-                                    false
-                                );
-                                break;
-                            }
-                            std::string mtype = msg["type"].get<std::string>();
-                            if (mtype == "ack") {
-                                if (!msg.contains("seq") || !msg["seq"].is_number_unsigned()) {
-                                    fatal_err = OpenWatchError(
-                                        ErrorCode::Protocol,
-                                        "malformed server ack on reattach: missing non-negative integer 'seq'",
-                                        std::nullopt,
-                                        std::nullopt,
-                                        "protocol_error",
-                                        false
-                                    );
-                                    break;
-                                }
-                                uint64_t server_ack_seq = msg["seq"].get<uint64_t>();
-                                std::vector<std::vector<uint8_t>> to_replay;
-                                std::optional<uint64_t> max_seq;
-                                {
-                                    std::lock_guard<std::mutex> slk(shared_mu);
-                                    replay.apply_server_ack(server_ack_seq);
-                                    auto frames = replay.frames_from(server_ack_seq);
-                                    if (!frames.empty()) {
-                                        max_seq = frames.back().seq;
-                                    }
-                                    to_replay.reserve(frames.size());
-                                    for (const auto& f : frames) {
-                                        try {
-                                            to_replay.push_back(encode_v2_frame(f.seq, f.vp9, f.t_ms));
-                                        } catch (const std::exception& error) {
-                                            fatal_err = OpenWatchError(
-                                                ErrorCode::Protocol, "cannot replay VP9 frame " +
-                                                std::to_string(f.seq) + ": " + error.what());
-                                            break;
-                                        }
-                                    }
-                                }
-                                if (fatal_err) break;
-                                bool send_ok = true;
-                                for (const auto& enc : to_replay) {
-                                    std::string bin(
-                                        reinterpret_cast<const char*>(enc.data()),
-                                        enc.size()
-                                    );
-                                    auto info = ws->sendBinary(bin);
-                                    if (!info.success) {
-                                        send_ok = false;
-                                        break;
-                                    }
-                                }
-                                if (send_ok) {
-                                    if (max_seq.has_value()) {
-                                        replayed_up_to = replayed_up_to.has_value()
-                                            ? std::max(*replayed_up_to, *max_seq)
-                                            : *max_seq;
-                                    }
-                                    // P3: Only reset persistent deadline if server_ack made forward progress!
-                                    if (server_ack_seq > pre_drop_server_ack) {
-                                        reconnect_deadline.reset();
-                                    }
-                                    reconnected = true;
-                                }
-                                break;
-                            } else if (mtype == "ended") {
-                                if ((msg.contains("reason") && !msg["reason"].is_null() && !msg["reason"].is_string())
-                                    || (msg.contains("duration_s") && !msg["duration_s"].is_null()
-                                        && !is_finite_number(msg["duration_s"]))) {
-                                    fatal_err = OpenWatchError(
-                                        ErrorCode::Protocol,
-                                        "malformed server ended message on reattach",
-                                        std::nullopt,
-                                        std::nullopt,
-                                        "protocol_error",
-                                        false
-                                    );
-                                    break;
-                                }
-                                clean_ended = true;
-                                break;
-                            } else if (mtype == "result") {
-                                fatal_err = OpenWatchError(
-                                    ErrorCode::Protocol,
-                                    "unexpected server message on reattach: '" + mtype + "'",
-                                    std::nullopt,
-                                    std::nullopt,
-                                    "protocol_error",
-                                    false
-                                );
-                                break;
-                            } else {
-                                // N7: Ignore unrecognized forward-compatible server message types.
-                                continue;
-                            }
-                        }
-                    }
-
-                    if (reconnected || clean_ended || fatal_err.has_value()) {
-                        break;
-                    }
-                }
-
-                if (fatal_err.has_value()) {
-                    fail_stream(*fatal_err);
+                } catch (const OpenWatchError& err) {
+                    fail_stream(err);
+                    break;
+                } catch (const std::exception& err) {
+                    fail_stream(OpenWatchError(ErrorCode::Protocol, err.what()));
                     break;
                 }
-                if (clean_ended) {
-                    finish_clean();
-                    break;
-                }
-                if (!reconnected) {
-                    fail_stream(OpenWatchError(
-                        ErrorCode::Transport,
-                        "failed to reconnect within hold_seconds"
-                    ));
-                    break;
-                }
+                if (ack > pre_drop_server_ack) reconnect_deadline.reset();
                 reconnecting = false;
                 last_attached_at = clock::now();
                 set_state(StreamState::Open);
@@ -1112,33 +585,8 @@ struct LiveStream::Impl {
                 }
                 if (ev.kind == WsEventKind::Text) {
                     try {
-                        nlohmann::json msg = nlohmann::json::parse(ev.text);
-                        if (!msg.is_object() || !msg.contains("type") || !msg["type"].is_string()) {
-                            fail_stream(OpenWatchError(
-                                ErrorCode::Protocol,
-                                "malformed server message: expected JSON object with string 'type'",
-                                std::nullopt,
-                                std::nullopt,
-                                "protocol_error",
-                                false
-                            ));
-                            fatal_done = true;
-                            break;
-                        }
-                        std::string mtype = msg["type"].get<std::string>();
+                        auto [mtype, msg] = detail::parse_message(ev.text);
                         if (mtype == "ack") {
-                            if (!msg.contains("seq") || !msg["seq"].is_number_unsigned()) {
-                                fail_stream(OpenWatchError(
-                                    ErrorCode::Protocol,
-                                    "malformed server ack: missing non-negative integer 'seq'",
-                                    std::nullopt,
-                                    std::nullopt,
-                                    "protocol_error",
-                                    false
-                                ));
-                                fatal_done = true;
-                                break;
-                            }
                             uint64_t seq = msg["seq"].get<uint64_t>();
                             {
                                 std::lock_guard<std::mutex> slk(shared_mu);
@@ -1250,11 +698,14 @@ struct LiveStream::Impl {
                                     const auto it = timestamps.find(input);
                                     fr["t"] = static_cast<double>(it == timestamps.end() ? elapsed_ms() : it->second) / 1000.0;
                                     replay.record_result_received(seq);
-                                    emitted = engine.process_frame(fr);
                                 }
                             }
                             if (is_duplicate) {
                                 continue;
+                            }
+                            {
+                                std::lock_guard<std::mutex> lock(engine_mu);
+                                emitted = engine.process_frame(fr);
                             }
                             // P3: Genuine new frame result advances client_ack -> forward progress made.
                             if (reconnect_deadline.has_value() && (seq + 1) > pre_drop_client_ack) {
@@ -1263,20 +714,6 @@ struct LiveStream::Impl {
                             push_events(emitted);
                             push_result(std::move(fr));
                         } else if (mtype == "ended") {
-                            if ((msg.contains("reason") && !msg["reason"].is_null() && !msg["reason"].is_string())
-                                || (msg.contains("duration_s") && !msg["duration_s"].is_null()
-                                    && !is_finite_number(msg["duration_s"]))) {
-                                fail_stream(OpenWatchError(
-                                    ErrorCode::Protocol,
-                                    "malformed server ended message",
-                                    std::nullopt,
-                                    std::nullopt,
-                                    "protocol_error",
-                                    false
-                                ));
-                                fatal_done = true;
-                                break;
-                            }
                             finish_clean();
                             clean_done = true;
                             break;
@@ -1442,6 +879,9 @@ struct LiveStream::Impl {
                 stream_state = StreamState::Closed;
             }
             closed = true;
+        }
+        {
+            std::lock_guard<std::mutex> lock(engine_mu);
             final_events = engine.finish("stream_ended");
         }
         // P8: Preserve terminal state_ended events even if event_queue was full!
@@ -1723,35 +1163,18 @@ std::optional<uint64_t> LiveStream::send_image(const std::vector<uint8_t>& image
     return seq;
 }
 
-std::optional<nlohmann::json> LiveStream::receive_result(int64_t timeout_ms) {
+std::optional<FrameResult> LiveStream::receive_result(int64_t timeout_ms) {
     auto impl = impl_;
-    if (!impl) {
-        return std::nullopt;
-    }
-    std::unique_lock<std::mutex> lk(impl->result_mu);
-    auto is_ready = [&]() {
-        return !impl->result_queue.empty() || impl->result_closed;
-    };
-    if (timeout_ms < 0) {
-        impl->result_cv.wait(lk, is_ready);
-    } else {
-        impl->result_cv.wait_for(lk, std::chrono::milliseconds(timeout_ms), is_ready);
-    }
-    if (impl->result_queue.empty()) {
-        return std::nullopt;
-    }
-    auto item = std::move(impl->result_queue.front());
-    impl->result_queue.pop_front();
-    lk.unlock();
-
-    if (auto* err = std::get_if<OpenWatchError>(&item)) {
-        throw *err;
-    }
-    return std::get<nlohmann::json>(std::move(item));
+    if (!impl) return std::nullopt;
+    auto raw = impl->pop_result(timeout_ms);
+    if (!raw) return std::nullopt;
+    return detail::typed_result(*raw);
 }
 
 std::optional<std::string> LiveStream::receive_result_json(int64_t timeout_ms) {
-    auto res = receive_result(timeout_ms);
+    auto impl = impl_;
+    if (!impl) return std::nullopt;
+    auto res = impl->pop_result(timeout_ms);
     if (!res.has_value()) {
         return std::nullopt;
     }
@@ -1785,20 +1208,23 @@ std::optional<std::string> LiveStream::receive_event_json(int64_t timeout_ms) {
     if (!ev.has_value()) {
         return std::nullopt;
     }
-    return ev->to_json().dump();
+    return ev->to_json();
 }
 
-nlohmann::json LiveStream::values() const {
+Values LiveStream::values() const {
     auto impl = impl_;
     if (!impl) {
-        return nlohmann::json::object();
+        return {};
     }
-    std::lock_guard<std::mutex> lk(impl->shared_mu);
-    return impl->engine.values();
+    std::lock_guard<std::mutex> lk(impl->engine_mu);
+    return detail::typed_values(impl->engine.values());
 }
 
 std::string LiveStream::values_json() const {
-    return values().dump();
+    auto impl = impl_;
+    if (!impl) return "{}";
+    std::lock_guard<std::mutex> lock(impl->engine_mu);
+    return impl->engine.values_json();
 }
 
 std::string LiveStream::events_json() const {
@@ -1806,7 +1232,7 @@ std::string LiveStream::events_json() const {
     if (!impl) {
         return "[]";
     }
-    std::lock_guard<std::mutex> lk(impl->shared_mu);
+    std::lock_guard<std::mutex> lk(impl->engine_mu);
     return impl->engine.events_json();
 }
 
@@ -1815,7 +1241,7 @@ std::string LiveStream::timeline_text() const {
     if (!impl) {
         return {};
     }
-    std::lock_guard<std::mutex> lk(impl->shared_mu);
+    std::lock_guard<std::mutex> lk(impl->engine_mu);
     return impl->engine.timeline_text();
 }
 
@@ -1869,349 +1295,24 @@ void LiveStream::close() {
     }
 }
 
-// ============================================================================
-// OpenWatchClient
-// ============================================================================
-
-OpenWatchClient::OpenWatchClient(const std::string& api_key, const std::string& base_url)
-    : api_key_(api_key),
-      base_url_(resolve_base_url(base_url)) {
-    ensure_net_system();
-    if (base_url_.rfind("http://", 0) != 0 && base_url_.rfind("https://", 0) != 0) {
-        throw OpenWatchError(
-            ErrorCode::InvalidConfig,
-            "base_url must start with http:// or https://, got '" + base_url_ + "'"
-        );
-    }
-}
-
-void OpenWatchClient::validate_config(const nlohmann::json& config) {
-    if (!config.is_object()) {
-        throw OpenWatchError(ErrorCode::InvalidConfig, "stream config must be a JSON object");
-    }
-    if (config.contains("model") && !config["model"].is_string()) {
-        throw OpenWatchError(ErrorCode::InvalidConfig, "model must be a string");
-    }
-    std::string model = config.contains("model")
-        ? config["model"].get<std::string>()
-        : std::string(DEFAULT_MODEL);
-    if (is_blank(model)) {
-        throw OpenWatchError(ErrorCode::InvalidConfig, "model must not be empty");
-    }
-    if (config.contains("answers_per_s")) {
-        const auto& rates = config["answers_per_s"];
-        static const std::set<std::string> kinds{"yes_no", "count", "choice", "points", "boxes", "moment"};
-        if (!rates.is_object()) throw OpenWatchError(ErrorCode::InvalidConfig, "invalid rates");
-        for (const auto& [kind, rate] : rates.items()) {
-            if (!kinds.count(kind) || !rate.is_number_integer() || rate < 0 || rate > 255) {
-                throw OpenWatchError(ErrorCode::InvalidConfig, "invalid per-kind rate");
-            }
-        }
-    }
-    if (config.contains("res") && !config["res"].is_number_integer()) {
-        throw OpenWatchError(ErrorCode::InvalidConfig, "res must be an integer > 0");
-    }
-    int res = config.contains("res") ? config["res"].get<int>() : 640;
-    if (res <= 0 || res > 65535) {
-        throw OpenWatchError(ErrorCode::InvalidConfig, "res must be > 0");
-    }
-    if (!config.contains("questions") || !config["questions"].is_array() || config["questions"].empty()) {
-        throw OpenWatchError(ErrorCode::InvalidConfig, "at least one question is required");
-    }
-
-    std::set<std::string> seen;
-    for (const auto& q : config["questions"]) {
-        if (!q.is_object()) {
-            throw OpenWatchError(ErrorCode::InvalidConfig, "each question must be an object");
-        }
-        if (!q.contains("id") || !q["id"].is_string() || is_blank(q["id"].get<std::string>())) {
-            throw OpenWatchError(ErrorCode::InvalidConfig, "question id must not be empty");
-        }
-        std::string id = q["id"].get<std::string>();
-        if (!seen.insert(id).second) {
-            throw OpenWatchError(ErrorCode::InvalidConfig, "duplicate question id '" + id + "'");
-        }
-        if (!q.contains("text") || !q["text"].is_string() || is_blank(q["text"].get<std::string>())) {
-            throw OpenWatchError(
-                ErrorCode::InvalidConfig,
-                "question '" + id + "' text must not be empty"
-            );
-        }
-        if (!q.contains("type")) {
-            throw OpenWatchError(
-                ErrorCode::InvalidConfig,
-                "question '" + id + "' missing type"
-            );
-        }
-        // CP3: Reject unknown question types and duplicate choices.
-        const auto& kind = q["type"];
-        if (kind.is_string()) {
-            std::string ks = kind.get<std::string>();
-            if (ks != "yes_no" && ks != "count" && ks != "moment" && ks != "points" && ks != "boxes") {
-                throw OpenWatchError(
-                    ErrorCode::InvalidConfig,
-                    "question '" + id + "' has unknown type '" + ks + "'"
-                );
-            }
-        } else if (kind.is_object()) {
-            if (kind.size() != 1) {
-                throw OpenWatchError(
-                    ErrorCode::InvalidConfig,
-                    "question '" + id + "' tagged type object must have exactly one key"
-                );
-            }
-            if (kind.contains("choice")) {
-                const auto& opts = kind["choice"];
-                if (!opts.is_array() || opts.size() < MIN_CHOICE_OPTIONS || opts.size() > MAX_CHOICE_OPTIONS) {
-                    throw OpenWatchError(
-                        ErrorCode::InvalidConfig,
-                        "choice question '" + id + "' requires 2..32 non-empty options"
-                    );
-                }
-                std::set<std::string> seen_opts;
-                for (const auto& o : opts) {
-                    if (!o.is_string() || is_blank(o.get<std::string>())) {
-                        throw OpenWatchError(
-                            ErrorCode::InvalidConfig,
-                            "choice question '" + id + "' requires non-empty string options"
-                        );
-                    }
-                    std::string opt_str = o.get<std::string>();
-                    if (!seen_opts.insert(opt_str).second) {
-                        throw OpenWatchError(
-                            ErrorCode::InvalidConfig,
-                            "choice question '" + id + "' contains duplicate option '" + opt_str + "'"
-                        );
-                    }
-                }
-            } else if (kind.contains("points")) {
-                if (!kind["points"].is_object() && !kind["points"].is_null()) {
-                    throw OpenWatchError(
-                        ErrorCode::InvalidConfig,
-                        "points question '" + id + "' options must be an object"
-                    );
-                }
-            } else if (kind.contains("boxes")) {
-                if (!kind["boxes"].is_object() && !kind["boxes"].is_null()) {
-                    throw OpenWatchError(
-                        ErrorCode::InvalidConfig,
-                        "boxes question '" + id + "' options must be an object"
-                    );
-                }
-            } else {
-                throw OpenWatchError(
-                    ErrorCode::InvalidConfig,
-                    "question '" + id + "' has unknown tagged type"
-                );
-            }
-        } else {
-            throw OpenWatchError(
-                ErrorCode::InvalidConfig,
-                "question '" + id + "' has invalid type"
-            );
-        }
-    }
-}
-
-CreateStreamResponse OpenWatchClient::create_stream(const nlohmann::json& config) const {
-    validate_config(config);
-
-    std::string url = base_url_ + "/v1/streams";
-    auto body = config;
-    body.erase("fps");
-    std::string payload = body.dump();
-    std::string idempotency_key = generate_idempotency_key();
-
-    for (int attempt = 0; attempt < MAX_HTTP_ATTEMPTS; ++attempt) {
-        ix::HttpClient http(false);
-        if (base_url_.rfind("https://", 0) == 0) {
-            http.setTLSOptions(default_tls_options());
-        }
-        auto args = http.createRequest();
-        args->connectTimeout = WS_CONNECT_TIMEOUT_S;
-        args->transferTimeout = HTTP_REQUEST_TIMEOUT_S;
-        args->compress = false;
-        args->extraHeaders["Content-Type"] = "application/json";
-        args->extraHeaders["Idempotency-Key"] = idempotency_key;
-        if (!api_key_.empty()) {
-            args->extraHeaders["Authorization"] = "Bearer " + api_key_;
-        }
-
-        auto resp = http.post(url, payload, args);
-        if (!resp) {
-            // N3: Never retry POST /v1/streams on ambiguous transport failures.
-            throw OpenWatchError(ErrorCode::Transport, "HTTP POST /v1/streams returned null response");
-        }
-        if (resp->errorCode != ix::HttpErrorCode::Ok) {
-            // N3: Never retry POST /v1/streams on transport timeouts or TLS errors.
-            throw OpenWatchError(
-                ErrorCode::Transport,
-                "HTTP POST /v1/streams transport error: " + resp->errorMsg
-            );
-        }
-        if (resp->statusCode >= 400) {
-            // N3: Only retry explicit non-creation responses (429 / 503); never retry 500/502/504.
-            if ((resp->statusCode == 429 || resp->statusCode == 503) && attempt + 1 < MAX_HTTP_ATTEMPTS) {
-                int64_t delay_ms = parse_retry_after_ms(resp->headers).value_or(200LL << attempt);
-                std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
-                continue;
-            }
-            throw error_from_http(resp->statusCode, resp->body);
-        }
-        try {
-            return CreateStreamResponse::from_json(nlohmann::json::parse(resp->body));
-        } catch (const OpenWatchError&) {
-            throw;
-        } catch (const std::exception& e) {
-            throw OpenWatchError(
-                ErrorCode::Transport,
-                std::string("invalid create_stream JSON: ") + e.what()
-            );
-        }
-    }
-    throw OpenWatchError(ErrorCode::Transport, "HTTP POST /v1/streams exhausted retries");
-}
-
-CreateStreamResponse OpenWatchClient::create_stream(const std::string& config_json) const {
-    nlohmann::json cfg;
-    try {
-        cfg = nlohmann::json::parse(config_json);
-    } catch (const std::exception& e) {
-        throw OpenWatchError(
-            ErrorCode::InvalidConfig,
-            std::string("invalid config JSON: ") + e.what()
-        );
-    }
-    return create_stream(cfg);
-}
-
-StreamStatus OpenWatchClient::get_stream(const std::string& stream_id) const {
-    std::string url = base_url_ + "/v1/streams/" + stream_id;
-
-    for (int attempt = 0; attempt < MAX_HTTP_ATTEMPTS; ++attempt) {
-        ix::HttpClient http(false);
-        if (base_url_.rfind("https://", 0) == 0) {
-            http.setTLSOptions(default_tls_options());
-        }
-        auto args = http.createRequest();
-        args->connectTimeout = WS_CONNECT_TIMEOUT_S;
-        args->transferTimeout = HTTP_REQUEST_TIMEOUT_S;
-        args->compress = false;
-        if (!api_key_.empty()) {
-            args->extraHeaders["Authorization"] = "Bearer " + api_key_;
-        }
-
-        auto resp = http.get(url, args);
-        if (!resp) {
-            if (attempt + 1 < MAX_HTTP_ATTEMPTS) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(200LL << attempt));
-                continue;
-            }
-            throw OpenWatchError(ErrorCode::Transport, "HTTP GET /v1/streams returned null response");
-        }
-        if (resp->errorCode != ix::HttpErrorCode::Ok) {
-            if (!is_tls_error_message(resp->errorMsg) && attempt + 1 < MAX_HTTP_ATTEMPTS) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(200LL << attempt));
-                continue;
-            }
-            throw OpenWatchError(
-                ErrorCode::Transport,
-                "HTTP GET /v1/streams transport error: " + resp->errorMsg
-            );
-        }
-        if (resp->statusCode >= 400) {
-            if (is_retryable_http_status(resp->statusCode) && attempt + 1 < MAX_HTTP_ATTEMPTS) {
-                int64_t delay_ms = parse_retry_after_ms(resp->headers).value_or(200LL << attempt);
-                std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
-                continue;
-            }
-            throw error_from_http(resp->statusCode, resp->body);
-        }
-        try {
-            return StreamStatus::from_json(nlohmann::json::parse(resp->body));
-        } catch (const OpenWatchError&) {
-            throw;
-        } catch (const std::exception& e) {
-            throw OpenWatchError(
-                ErrorCode::Transport,
-                std::string("invalid get_stream JSON: ") + e.what()
-            );
-        }
-    }
-    throw OpenWatchError(ErrorCode::Transport, "HTTP GET /v1/streams exhausted retries");
-}
-
-void OpenWatchClient::delete_stream_with_timeout(
-    const std::string& stream_id,
-    int timeout_secs,
-    bool retry
-) const {
-    std::string url = base_url_ + "/v1/streams/" + stream_id;
-    const int effective_timeout = retry
-        ? std::max(timeout_secs, 1)
-        : std::clamp(timeout_secs, 1, END_DRAIN_TIMEOUT_S);
-    const int max_attempts = retry ? MAX_HTTP_ATTEMPTS : 1;
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(effective_timeout);
-
-    for (int attempt = 0; attempt < max_attempts; ++attempt) {
-        ix::HttpClient http(false);
-        if (base_url_.rfind("https://", 0) == 0) {
-            http.setTLSOptions(default_tls_options());
-        }
-        auto args = http.createRequest();
-        args->connectTimeout = std::min(effective_timeout, END_DRAIN_TIMEOUT_S);
-        args->transferTimeout = effective_timeout;
-        args->compress = false;
-        if (!api_key_.empty()) {
-            args->extraHeaders["Authorization"] = "Bearer " + api_key_;
-        }
-
-        auto resp = http.Delete(url, args);
-        if (!resp) {
-            if (attempt + 1 < max_attempts && std::chrono::steady_clock::now() < deadline) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(150LL << attempt));
-                continue;
-            }
-            throw OpenWatchError(ErrorCode::Transport, "HTTP DELETE /v1/streams returned null response");
-        }
-        if (resp->errorCode != ix::HttpErrorCode::Ok) {
-            if (!is_tls_error_message(resp->errorMsg)
-                && attempt + 1 < max_attempts
-                && std::chrono::steady_clock::now() < deadline) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(150LL << attempt));
-                continue;
-            }
-            throw OpenWatchError(
-                ErrorCode::Transport,
-                "HTTP DELETE /v1/streams transport error: " + resp->errorMsg
-            );
-        }
-        if (resp->statusCode >= 400 && resp->statusCode != 404) {
-            if (is_retryable_http_status(resp->statusCode)
-                && attempt + 1 < max_attempts
-                && std::chrono::steady_clock::now() < deadline) {
-                int64_t delay_ms = parse_retry_after_ms(resp->headers).value_or(150LL << attempt);
-                std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
-                continue;
-            }
-            throw error_from_http(resp->statusCode, resp->body);
-        }
-        return;
-    }
-}
-
-void OpenWatchClient::delete_stream(const std::string& stream_id) const {
-    delete_stream_with_timeout(stream_id, HTTP_REQUEST_TIMEOUT_S, true);
-}
-
 LiveStream OpenWatchClient::connect(
-    const nlohmann::json& config,
-    const nlohmann::json& filters
+    const std::string& config_json,
+    const std::string& filters_json
 ) const {
-    validate_config(config);
-    FilterEngine engine(config.at("questions"), filters);
-
-    CreateStreamResponse created = create_stream(config);
+    auto cfg = detail::parse_config(config_json);
+    nlohmann::json flt = nlohmann::json::object();
+    if (!filters_json.empty()) {
+        try {
+            flt = nlohmann::json::parse(filters_json);
+        } catch (const std::exception& e) {
+            throw OpenWatchError(
+                ErrorCode::InvalidConfig,
+                std::string("invalid filters JSON: ") + e.what()
+            );
+        }
+    }
+    FilterCore engine(cfg.at("questions"), flt);
+    auto created = post_stream(cfg.dump());
     auto impl = std::make_shared<LiveStream::Impl>(*this, created, std::move(engine));
     try {
         impl->attach_initial();
@@ -2224,33 +1325,6 @@ LiveStream OpenWatchClient::connect(
         throw;
     }
     return LiveStream(std::move(impl));
-}
-
-LiveStream OpenWatchClient::connect(
-    const std::string& config_json,
-    const std::string& filters_json
-) const {
-    nlohmann::json cfg;
-    try {
-        cfg = nlohmann::json::parse(config_json);
-    } catch (const std::exception& e) {
-        throw OpenWatchError(
-            ErrorCode::InvalidConfig,
-            std::string("invalid config JSON: ") + e.what()
-        );
-    }
-    nlohmann::json flt = nlohmann::json::object();
-    if (!filters_json.empty()) {
-        try {
-            flt = nlohmann::json::parse(filters_json);
-        } catch (const std::exception& e) {
-            throw OpenWatchError(
-                ErrorCode::InvalidConfig,
-                std::string("invalid filters JSON: ") + e.what()
-            );
-        }
-    }
-    return connect(cfg, flt);
 }
 
 } // namespace openwatch

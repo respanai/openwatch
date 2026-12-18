@@ -32,6 +32,9 @@ class SignalEvent:
     source: str  # the model weight that produced the underlying answers
     verification: Verification | None = None
 
+    def format(self) -> str | None:
+        return None
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class EventFired(SignalEvent):
@@ -41,6 +44,9 @@ class EventFired(SignalEvent):
 
     conf: float
     where: Where | None = None
+
+    def format(self) -> str | None:
+        return f"{self.name} happened (conf {self.conf:.2f})"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -58,6 +64,10 @@ class StateStarted(SignalEvent):
     previous: Any
     confirmed_t: float
     conf: float
+
+    def format(self) -> str | None:
+        label = "began" if self.value is True else f"became {self.value!r}"
+        return f"{self.name} {label}"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -80,6 +90,9 @@ class StateEnded(SignalEvent):
     def duration(self) -> float:
         return (self.t or self.start_t) - self.start_t
 
+    def format(self) -> str | None:
+        return f"{self.name} ended after {self.duration:.1f}s ({self.reason})"
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CountChanged(SignalEvent):
@@ -89,3 +102,6 @@ class CountChanged(SignalEvent):
 
     value: float
     previous: float | None
+
+    def format(self) -> str | None:
+        return f"{self.name} = {self.value:g}"

@@ -4,16 +4,10 @@ import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { StateStarted } from "../../src/index.js";
-import {
-  OpenWatch,
-  OpenWatchError,
-  Vp9ReplayBuffer,
-  decodeFrame,
-  encodeFrame,
-  parseVp9Header,
-  syntheticVp9Delta,
-  syntheticVp9Keyframe,
-} from "../../src/streaming.js";
+import { OpenWatch } from "../../src/api.js";
+import { OpenWatchError } from "../../src/error.js";
+import { Vp9ReplayBuffer, decodeFrame, encodeFrame, parseVp9Header } from "../../src/vp9.js";
+import { syntheticVp9Delta, syntheticVp9Keyframe } from "../fakes/vp9.js";
 
 function sendWsFrame(socket: Duplex, opcode: number, payload: string | Buffer) {
   if (socket.destroyed || !socket.writable) return;

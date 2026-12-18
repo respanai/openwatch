@@ -34,6 +34,10 @@ class LocationSignal(Signal):
     def point(self) -> tuple[float, float] | None:
         return self.last.where.point if self.last and self.last.where else None
 
+    @property
+    def current_value(self) -> Any:
+        return list(self.last.value or []) if self.last else []
+
     def update(self, observation: Observation) -> list[SignalEvent]:
         if self.min_conf is None or (observation.conf or 0.0) >= self.min_conf:
             self.last = observation

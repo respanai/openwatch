@@ -26,21 +26,14 @@ import pytest
 from aiohttp import WSMsgType, web
 from PIL import Image
 
+from fakes.vp9 import synthetic_vp9_delta, synthetic_vp9_keyframe
 from openwatch import Vp9FrameEncoder
+from openwatch.api import OpenWatch
+from openwatch.errors import OpenWatchError
 from openwatch.events import CountChanged, EventFired, StateEnded, StateStarted
-from openwatch.streaming import (
-    FilterEngine,
-    OpenWatch,
-    OpenWatchError,
-    Vp9Source,
-    decode_frame,
-    encode_frame,
-    encode_video_to_vp9_frames,
-    is_vp9_keyframe,
-    parse_vp9_header,
-    synthetic_vp9_delta,
-    synthetic_vp9_keyframe,
-)
+from openwatch.filters import FilterEngine
+from openwatch.media import Vp9Source, encode_video_to_vp9_frames
+from openwatch.vp9 import decode_frame, encode_frame, is_vp9_keyframe, parse_vp9_header
 
 
 @dataclass
@@ -176,7 +169,7 @@ async def run_mock_v2_server(
                     seq = image_seq
                     image_seq += 1
                 else:
-                    seq, _vp9 = decode_frame(raw)
+                    seq, _t_ms, _vp9 = decode_frame(raw)
                 conn_seqs.append(seq)
                 state.last_seq_in = max(state.last_seq_in, seq)
 
@@ -289,7 +282,7 @@ def test_vp9_header_and_v2_framing() -> None:
     assert is_vp9_keyframe(delta) is False
 
     wire = encode_frame(42, kf)
-    seq, payload = decode_frame(wire)
+    seq, _t_ms, payload = decode_frame(wire)
     assert seq == 42
     assert payload == kf
 
@@ -925,7 +918,7 @@ async def test_v2_idle_stream_stale_reconnect_deadline_n4_and_unknown_type_n7() 
         # Third connection: answer frames normally.
         async for msg in ws:
             if msg.type == WSMsgType.BINARY:
-                seq, _ = decode_frame(bytes(msg.data))
+                seq, _t_ms, _ = decode_frame(bytes(msg.data))
                 await ws.send_json(
                     {
                         "type": "result",
@@ -1007,7 +1000,7 @@ async def test_v2_bad_probs_protocol_error_before_ack_and_concurrent_waiters_p2_
         await ws.send_json({"type": "ack", "seq": 0})
         async for msg in ws:
             if msg.type == WSMsgType.BINARY:
-                seq, _ = decode_frame(bytes(msg.data))
+                seq, _t_ms, _ = decode_frame(bytes(msg.data))
                 if send_bad_probs:
                     await ws.send_json(
                         {

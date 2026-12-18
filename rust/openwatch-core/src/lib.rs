@@ -29,6 +29,6 @@ pub use protocol::{
 pub use replay_buffer::{BufferedFrame, ReplayBuffer};
 pub use vp9::{
     decode_v2_frame, encode_v2_frame, encode_v2_frame_at, is_vp9_keyframe, parse_vp9_header,
-    synthetic_vp9_delta, synthetic_vp9_keyframe, Vp9FrameInfo, FRAME_HEADER_BYTES,
+    V2Frame, Vp9FrameInfo, FRAME_HEADER_BYTES,
 };
 pub use vp9_source::{Vp9Backend, Vp9Source, Vp9SourceOptions};

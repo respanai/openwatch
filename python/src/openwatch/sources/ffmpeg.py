@@ -188,7 +188,62 @@ class VideoFile(_FFmpegSource):
         return f"VideoFile({self.path!r})"
 
 
-class LiveStream(_FFmpegSource):
+class _LiveCapture(_FFmpegSource):
+    """Shared clock and restart policy for continuously captured JPEG frames."""
+
+    live = True
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        max_width: int,
+        quality: int,
+        ffmpeg: str,
+        reconnect: bool = True,
+        max_backoff: float = 30.0,
+    ) -> None:
+        super().__init__(max_width=max_width, quality=quality, ffmpeg=ffmpeg)
+        self.url = url
+        self.reconnect = reconnect
+        self.max_backoff = max_backoff
+        self.reconnects = 0
+
+    def _sanitize_stderr(self, stderr: str) -> str:
+        safe = redact_url(self.url)
+        return stderr.replace(self.url, safe) if safe != self.url else stderr
+
+    async def frames(self, fps: float) -> AsyncGenerator[Frame, None]:
+        start: float | None = None
+        last_t = -1.0
+        index = 0
+        backoff = 1.0
+        safe_url = redact_url(self.url)
+        while True:
+            error: Exception | None = None
+            try:
+                async with contextlib.aclosing(self._images(fps)) as images:
+                    async for image in images:
+                        now = time.monotonic()
+                        start = now if start is None else start
+                        t = max(round(now - start, 3), round(last_t + 0.001, 3))
+                        last_t = t
+                        backoff = 1.0
+                        yield Frame(image, t=t, index=index)
+                        index += 1
+            except RuntimeError as exc:  # ffmpeg exited with an error
+                error = exc
+            if not self.reconnect or start is None:
+                if error is not None:
+                    raise error
+                return
+            log.warning("live feed %s ended (%s); reconnecting in %.0fs", safe_url, error, backoff)
+            self.reconnects += 1
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, self.max_backoff)
+
+
+class LiveStream(_LiveCapture):
     """A live camera or network feed: RTSP/RTSPS, HLS, DASH, HTTP-MJPEG, HTTP-FLV, RTMP/RTMPS,
     SRT, UDP/RTP MPEG-TS, and local capture devices.
 
@@ -199,8 +254,6 @@ class LiveStream(_FFmpegSource):
     If the feed drops after producing frames, ffmpeg restarts with exponential
     backoff (up to ``max_backoff`` seconds) while ``t`` keeps counting cleanly.
     """
-
-    live = True
 
     def __init__(
         self,
@@ -217,8 +270,14 @@ class LiveStream(_FFmpegSource):
         max_backoff: float = 30.0,
         ffmpeg: str = "ffmpeg",
     ) -> None:
-        super().__init__(max_width=max_width, quality=quality, ffmpeg=ffmpeg)
-        self.url = url
+        super().__init__(
+            url,
+            max_width=max_width,
+            quality=quality,
+            ffmpeg=ffmpeg,
+            reconnect=reconnect,
+            max_backoff=max_backoff,
+        )
         self.input_args = list(input_args)
         if headers:
             for k, v in headers.items():
@@ -230,13 +289,6 @@ class LiveStream(_FFmpegSource):
         self.rtsp_transport = rtsp_transport
         self.io_timeout = float(io_timeout)
         self.low_latency = low_latency
-        self.reconnect = reconnect
-        self.max_backoff = max_backoff
-        self.reconnects = 0
-
-    def _sanitize_stderr(self, stderr: str) -> str:
-        safe = redact_url(self.url)
-        return stderr.replace(self.url, safe) if safe != self.url else stderr
 
     def _input_args(self) -> list[str]:
         args = list(self.input_args)
@@ -292,40 +344,11 @@ class LiveStream(_FFmpegSource):
 
         return [*args, "-i", self.url]
 
-    async def frames(self, fps: float) -> AsyncGenerator[Frame, None]:
-        start: float | None = None
-        last_t = -1.0
-        index = 0
-        backoff = 1.0
-        safe_url = redact_url(self.url)
-        while True:
-            error: Exception | None = None
-            try:
-                async with contextlib.aclosing(self._images(fps)) as images:
-                    async for image in images:
-                        now = time.monotonic()
-                        start = now if start is None else start
-                        t = max(round(now - start, 3), round(last_t + 0.001, 3))
-                        last_t = t
-                        backoff = 1.0
-                        yield Frame(image, t=t, index=index)
-                        index += 1
-            except RuntimeError as exc:  # ffmpeg exited with an error
-                error = exc
-            if not self.reconnect or start is None:
-                if error is not None:
-                    raise error
-                return
-            log.warning("live feed %s ended (%s); reconnecting in %.0fs", safe_url, error, backoff)
-            self.reconnects += 1
-            await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, self.max_backoff)
-
     def __repr__(self) -> str:
         return f"LiveStream({redact_url(self.url)!r})"
 
 
-class Webcam(LiveStream):
+class Webcam(_LiveCapture):
     """Local USB/CSI camera: avfoundation on macOS, v4l2 on Linux, DirectShow on Windows."""
 
     def __init__(
@@ -350,7 +373,11 @@ class Webcam(LiveStream):
         else:
             url = device if isinstance(device, str) else f"/dev/video{device}"
             args = ["-f", "v4l2", "-framerate", str(capture_fps)]
-        super().__init__(url, max_width=max_width, input_args=args, ffmpeg=ffmpeg)
+        super().__init__(url, max_width=max_width, quality=3, ffmpeg=ffmpeg)
+        self.input_args = args
+
+    def _input_args(self) -> list[str]:
+        return [*self.input_args, "-fflags", "nobuffer", "-i", self.url]
 
     def __repr__(self) -> str:
         return f"Webcam({self.url!r})"

@@ -111,18 +111,18 @@ class ProtocolSpecConformanceTest {
             assertEquals(OpenWatchException.ErrorCode.INVALID_VP9, ex.code(), desc);
         }
 
-        byte[] kf = Vp9.syntheticKeyframe(1280, 720, new byte[]{1, 2, 3});
+        byte[] kf = Vp9Fixtures.syntheticKeyframe(1280, 720, new byte[]{1, 2, 3});
         Vp9.Vp9FrameInfo kfInfo = Vp9.parseHeader(kf);
         assertTrue(kfInfo.isKeyframe());
         assertEquals(1280, kfInfo.width());
         assertEquals(720, kfInfo.height());
-        assertFalse(Vp9.isKeyframe(Vp9.syntheticDelta(new byte[]{4, 5})));
+        assertFalse(Vp9.isKeyframe(Vp9Fixtures.syntheticDelta(new byte[]{4, 5})));
     }
 
     private void verifyReplayBufferSpec(Map<String, Object> root) {
         List<Object> cases = Json.asList(root.get("cases"));
-        byte[] kf = Vp9.syntheticKeyframe(640, 360, new byte[]{0x11});
-        byte[] delta = Vp9.syntheticDelta(new byte[]{0x22});
+        byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{0x11});
+        byte[] delta = Vp9Fixtures.syntheticDelta(new byte[]{0x22});
 
         for (Object item : cases) {
             Map<String, Object> c = Json.asMap(item);

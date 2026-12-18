@@ -62,6 +62,9 @@ export class CountSignal extends Signal {
     this.level = null;
   }
 
+  override get currentValue() {
+    return this.value;
+  }
   update(observation: Observation): SignalEvent[] {
     this.last = observation;
     if (this.minConf !== null && (observation.conf ?? 0) < this.minConf) return [];

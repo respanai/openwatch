@@ -18,17 +18,13 @@ from typing import Any
 import httpx
 import pytest
 
+from fakes.vp9 import synthetic_vp9_delta, synthetic_vp9_keyframe
+from openwatch.api import OpenWatch
 from openwatch.client.ws import WebSocketClosed, WebSocketConnection, default_ws_connect
+from openwatch.errors import OpenWatchError
 from openwatch.events import SignalEvent, StateEnded, Verification
 from openwatch.signals.verify import VerifierContext
-from openwatch.streaming import (
-    MAX_EVENT_QUEUE,
-    MAX_RESULT_QUEUE,
-    OpenWatch,
-    OpenWatchError,
-    synthetic_vp9_delta,
-    synthetic_vp9_keyframe,
-)
+from openwatch.transport import MAX_EVENT_QUEUE, MAX_RESULT_QUEUE
 
 MOCK_SERVER_PATH = Path(__file__).resolve().parents[3] / "spec" / "mock-server" / "server.mjs"
 

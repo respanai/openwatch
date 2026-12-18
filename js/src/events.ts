@@ -1,3 +1,4 @@
+import { formatG, repr } from "./internal/py.js";
 import type { Where } from "./client/types.js";
 import { now } from "./internal/async.js";
 
@@ -37,6 +38,9 @@ export class SignalEvent {
     this.source = init.source;
     this.verification = init.verification ?? null;
   }
+  format(): string | null {
+    return null;
+  }
 }
 
 /** A moment fired. `t` is when it began (its onset). */
@@ -49,6 +53,9 @@ export class EventFired extends SignalEvent {
     super(init);
     this.conf = init.conf;
     this.where = init.where ?? null;
+  }
+  override format(): string {
+    return this.name + " happened (conf " + this.conf.toFixed(2) + ")";
   }
 }
 
@@ -81,6 +88,9 @@ export class StateStarted extends SignalEvent {
     this.previous = init.previous;
     this.confirmedT = init.confirmedT;
     this.conf = init.conf;
+  }
+  override format(): string {
+    return this.name + (this.value === true ? " began" : " became " + repr(this.value));
   }
 }
 
@@ -120,6 +130,9 @@ export class StateEnded extends SignalEvent {
   get duration(): number {
     return (this.t || this.startT) - this.startT;
   }
+  override format(): string {
+    return this.name + " ended after " + this.duration.toFixed(1) + "s (" + this.reason + ")";
+  }
 }
 
 /** A count moved to a new level (after smoothing and deadband). */
@@ -132,6 +145,9 @@ export class CountChanged extends SignalEvent {
     super(init);
     this.value = init.value;
     this.previous = init.previous;
+  }
+  override format(): string {
+    return this.name + " = " + formatG(this.value);
   }
 }
 

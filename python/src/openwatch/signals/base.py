@@ -80,6 +80,9 @@ class Signal(ABC):
         """
         from .verify import AskVerifier
 
+        if self.kind not in ("yes_no", "choice", "moment"):
+            raise TypeError("verification requires a state or moment signal")
+
         if isinstance(check, Mapping):
             self.verifier = AskVerifier(check, accept=accept, min_conf=min_conf)
         elif callable(check):
@@ -94,6 +97,19 @@ class Signal(ABC):
     @property
     def name(self) -> str:
         return self._name
+
+    @property
+    @abstractmethod
+    def current_value(self) -> Any:
+        """Snapshot of the current filtered value."""
+
+    def can_deliver(self, t: float) -> bool:
+        """Check delivery eligibility without consuming a rate-limit slot."""
+        return True
+
+    def admit(self, t: float) -> bool:
+        """Commit delivery after verification."""
+        return True
 
     @abstractmethod
     def update(self, observation: Observation) -> list[SignalEvent]:

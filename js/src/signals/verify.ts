@@ -5,7 +5,7 @@
  * handlers see it. {@link AskVerifier} calls the application-provided context.
  */
 
-import type { Answer } from "../streaming.js";
+import type { Answer } from "../protocol.js";
 import type { SignalEvent, Verification } from "../events.js";
 import { truthy } from "../internal/py.js";
 import { questionKind, validateQuestion, type Question } from "../questions.js";

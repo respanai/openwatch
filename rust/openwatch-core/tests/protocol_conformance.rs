@@ -12,12 +12,14 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
+#[path = "support/vp9.rs"]
+mod fixtures;
+use fixtures::{synthetic_vp9_delta, synthetic_vp9_keyframe};
 use openwatch::{
     classify_close_code, decode_v2_frame, encode_v2_frame_at, error_from_http, parse_vp9_header,
-    synthetic_vp9_delta, synthetic_vp9_keyframe, Question, ReplayBuffer, ServerMsg, StreamState,
-    ACK_INTERVAL_S, DEFAULT_HOLD_SECONDS, END_DRAIN_TIMEOUT_S, HTTP_REQUEST_TIMEOUT_S,
-    HTTP_RETRY_STATUSES, MAX_EVENT_QUEUE, MAX_OUTBOUND_QUEUE, MAX_RESULT_QUEUE,
-    WS_CONNECT_TIMEOUT_S,
+    Question, ReplayBuffer, ServerMsg, StreamState, ACK_INTERVAL_S, DEFAULT_HOLD_SECONDS,
+    END_DRAIN_TIMEOUT_S, HTTP_REQUEST_TIMEOUT_S, HTTP_RETRY_STATUSES, MAX_EVENT_QUEUE,
+    MAX_OUTBOUND_QUEUE, MAX_RESULT_QUEUE, WS_CONNECT_TIMEOUT_S,
 };
 use serde_json::Value;
 
@@ -100,8 +102,13 @@ fn verify_vp9(spec: &Value) {
             "[vp9 framing: {desc}] wire mismatch"
         );
 
-        let (decoded_seq, decoded_vp9) = decode_v2_frame(&expected_wire)
+        let openwatch::V2Frame {
+            seq: decoded_seq,
+            t_ms,
+            vp9: decoded_vp9,
+        } = decode_v2_frame(&expected_wire)
             .unwrap_or_else(|e| panic!("[vp9 framing: {desc}] decode failed: {e}"));
+        assert_eq!(t_ms, case["t_ms"].as_u64().unwrap());
         assert_eq!(
             decoded_seq, seq,
             "[vp9 framing: {desc}] decoded seq mismatch"

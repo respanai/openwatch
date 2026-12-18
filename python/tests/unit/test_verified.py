@@ -99,3 +99,8 @@ async def test_verify_with_v2_question_and_answer() -> None:
     assert events[0].verification == Verification(
         passed=True, answer=True, conf=0.8, detail="Still open?", source="test ask"
     )
+
+
+def test_count_does_not_support_onset_verification() -> None:
+    with pytest.raises(TypeError, match="state or moment"):
+        engine("count").signal("door").verify({"id": "check", "type": "yes_no", "text": "Open?"})

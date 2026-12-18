@@ -37,6 +37,9 @@ export class LocationSignal extends Signal {
     return this.last?.where?.point ?? null;
   }
 
+  override get currentValue() {
+    return this.kind === "points" ? this.point : this.box;
+  }
   update(observation: Observation): SignalEvent[] {
     if (this.minConf === null || (observation.conf ?? 0) >= this.minConf) this.last = observation;
     return [];

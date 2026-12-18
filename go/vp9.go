@@ -223,64 +223,21 @@ func EncodeV2FrameAt(seq uint64, vp9 []byte, tMS uint64) ([]byte, error) {
 	return out, nil
 }
 
-// DecodeV2Frame decodes a Span-03 protocol v2 binary WebSocket frame into (seq, vp9).
-func DecodeV2Frame(payload []byte) (uint64, []byte, error) {
+// V2Frame holds a decoded header and a view of the original payload.
+type V2Frame struct {
+	Seq uint64
+	TMS uint64
+	VP9 []byte
+}
+
+// DecodeV2Frame validates a complete binary message and retains its timestamp.
+func DecodeV2Frame(payload []byte) (V2Frame, error) {
 	if len(payload) <= FrameHeaderBytes {
-		return 0, nil, fmt.Errorf("%w: binary frame too short (%d bytes; expected > %d)", ErrInvalidVP9, len(payload), FrameHeaderBytes)
+		return V2Frame{}, fmt.Errorf("%w: binary frame too short (%d bytes; expected > %d)", ErrInvalidVP9, len(payload), FrameHeaderBytes)
 	}
-	seq := binary.BigEndian.Uint64(payload[:FrameHeaderBytes])
 	vp9 := payload[FrameHeaderBytes:]
 	if _, err := ParseVP9Header(vp9); err != nil {
-		return 0, nil, err
+		return V2Frame{}, err
 	}
-	return seq, vp9, nil
-}
-
-// SyntheticVP9Keyframe constructs a minimal valid VP9 profile 0 keyframe for tests.
-func SyntheticVP9Keyframe(width, height uint16, extra []byte) []byte {
-	var bits []uint8
-	pushBits := func(val uint32, count int) {
-		for i := count - 1; i >= 0; i-- {
-			bits = append(bits, uint8((val>>uint(i))&1))
-		}
-	}
-
-	pushBits(0b10, 2) // frame_marker = 2
-	pushBits(0, 2)    // profile = 0
-	pushBits(0, 1)    // show_existing_frame = 0
-	pushBits(0, 1)    // frame_type = 0 (keyframe)
-	pushBits(1, 1)    // show_frame = 1
-	pushBits(0, 1)    // error_resilient = 0
-	pushBits(0x49, 8)
-	pushBits(0x83, 8)
-	pushBits(0x42, 8)
-	pushBits(0, 3) // color_space = 0
-	pushBits(0, 1) // color_range = 0
-	var wMinus1, hMinus1 uint32
-	if width > 0 {
-		wMinus1 = uint32(width - 1)
-	}
-	if height > 0 {
-		hMinus1 = uint32(height - 1)
-	}
-	pushBits(wMinus1, 16)
-	pushBits(hMinus1, 16)
-
-	numBytes := (len(bits) + 7) / 8
-	out := make([]byte, numBytes, numBytes+len(extra))
-	for i, bit := range bits {
-		if bit != 0 {
-			out[i/8] |= 1 << uint(7-(i%8))
-		}
-	}
-	out = append(out, extra...)
-	return out
-}
-
-// SyntheticVP9Delta constructs a minimal valid VP9 profile 0 delta (inter) frame for tests.
-func SyntheticVP9Delta(extra []byte) []byte {
-	out := make([]byte, 3, 3+len(extra))
-	out[0] = 0x86
-	out = append(out, extra...)
-	return out
+	return V2Frame{Seq: binary.BigEndian.Uint64(payload[:8]), TMS: binary.BigEndian.Uint64(payload[8:16]), VP9: vp9}, nil
 }
