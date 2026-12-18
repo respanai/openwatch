@@ -136,6 +136,7 @@ async fn concurrent_close_drains_once_and_wakes_readers() {
         tokio::time::timeout(Duration::from_secs(1), stream.receive_event(None))
             .await
             .unwrap()
+            .unwrap()
             .is_none()
     );
     http.abort();

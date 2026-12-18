@@ -26,8 +26,8 @@ export class Stream {
   private readonly questionKinds = new Map<string, AnswerValueKey>();
   private ws: WebSocket;
   private readonly log = new SendLog();
-  private readonly results = new BoundedQueue<FrameResult | Error>(LIMITS.max_result_queue);
-  private readonly notifications = new BoundedQueue<SignalEvent | Error>(
+  private readonly results = new BoundedQueue<FrameResult>(LIMITS.max_result_queue);
+  private readonly notifications = new BoundedQueue<SignalEvent>(
     LIMITS.max_event_queue,
     (event) => event instanceof StateEnded,
   );
@@ -189,18 +189,12 @@ export class Stream {
     return seq;
   }
 
-  async receive(timeoutMs?: number): Promise<FrameResult | null> {
-    const next = await this.results.receive(timeoutMs);
-    if (next instanceof Error) {
-      throw next;
-    }
-    return next;
+  receive(timeoutMs?: number): Promise<FrameResult | null> {
+    return this.results.receive(timeoutMs);
   }
 
-  async receiveEvent(timeoutMs?: number): Promise<SignalEvent | null> {
-    const item = await this.notifications.receive(timeoutMs);
-    if (item instanceof Error) throw item;
-    return item;
+  receiveEvent(timeoutMs?: number): Promise<SignalEvent | null> {
+    return this.notifications.receive(timeoutMs);
   }
 
   async *events(): AsyncGenerator<SignalEvent, void, void> {
@@ -299,11 +293,8 @@ export class Stream {
 
   private finishDelivery(error: OpenWatchError | null): void {
     this.clearAckTimer();
-    for (const event of this.filterEngine.finish("stream_ended")) {
-      this.notifications.push(event, true);
-    }
+    this.notifications.close(error, this.filterEngine.finish("stream_ended"));
     this.results.close(error);
-    this.notifications.close(error);
     this.drainResolve?.();
   }
 

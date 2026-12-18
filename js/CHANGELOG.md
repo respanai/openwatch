@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.1.0-alpha.8] (unreleased)
 
+- Receive deadlines now reject with code `timeout`. Zero polls immediately. Only clean end resolves to `null`.
 - AnswerValue accepts exactly one answer kind. Filter aliases are normalized once and incompatible signal declarations fail before stream creation.
 - Brief negative samples following a rejected onset respect the off debounce and no longer trigger repeated verification.
 - Preserve results arriving with the attach acknowledgement. Propagate standalone server errors through result and event readers.

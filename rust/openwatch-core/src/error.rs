@@ -108,6 +108,9 @@ pub enum OpenWatchError {
     #[error("transport error: {0}")]
     Transport(String),
 
+    #[error("receive timed out")]
+    Timeout,
+
     #[error("stream closed")]
     Closed,
 }
@@ -131,7 +134,7 @@ impl OpenWatchError {
                 Some(status) => matches!(status, 429 | 500 | 502 | 503 | 504),
                 None => code.is_retryable(),
             },
-            Self::Transport(_) => true,
+            Self::Transport(_) | Self::Timeout => true,
             Self::InvalidVp9(_) | Self::InvalidConfig(_) | Self::Protocol(_) | Self::Closed => {
                 false
             }
@@ -145,6 +148,7 @@ impl OpenWatchError {
             Self::InvalidVp9(_) | Self::InvalidConfig(_) => "invalid_request",
             Self::Protocol(_) => "protocol_error",
             Self::Transport(_) => "transport",
+            Self::Timeout => "timeout",
             Self::Closed => "closed",
         }
     }

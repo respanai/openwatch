@@ -19,6 +19,7 @@ public class OpenWatchException extends RuntimeException {
         OUT_OF_CREDITS("out_of_credits"),
         RATE_LIMITED("rate_limited"),
         SERVER_ERROR("server_error"),
+        TIMEOUT("timeout"),
         TRANSPORT("transport"),
         CLOSED("closed");
 
@@ -86,7 +87,7 @@ public class OpenWatchException extends RuntimeException {
     }
 
     private static boolean defaultRetryable(ErrorCode code) {
-        return code == ErrorCode.TRANSPORT
+        return code == ErrorCode.TIMEOUT || code == ErrorCode.TRANSPORT
                 || code == ErrorCode.RATE_LIMITED
                 || code == ErrorCode.SERVER_ERROR;
     }

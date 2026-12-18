@@ -338,6 +338,14 @@ std::vector<StreamEvent> StateMachine::end_state(
     return {std::move(ev)};
 }
 
+std::vector<StreamEvent> StateMachine::answer(Observation obs, const nlohmann::json& value) {
+    auto it = value.find(is_yes_no_ ? "yes_no" : "choice");
+    if (it == value.end()) return {};
+    if (!it->is_null() && !(is_yes_no_ ? it->is_boolean() : it->is_string())) return {};
+    obs.value = *it;
+    return update_obs(obs);
+}
+
 std::vector<StreamEvent> StateMachine::update_obs(const Observation& obs) {
     std::vector<StreamEvent> events;
     double t = obs.t;
@@ -426,6 +434,17 @@ EventMachine::EventMachine(std::string name, const FilterOptions& opts)
     }
 }
 
+nlohmann::json EventMachine::current_value() const {
+    return last_fired_ ? nlohmann::json(*last_fired_) : nlohmann::json(nullptr);
+}
+
+std::vector<StreamEvent> EventMachine::answer(Observation obs, const nlohmann::json& value) {
+    auto it = value.find("moment");
+    if (it == value.end() || !it->is_boolean()) return {};
+    obs.fired = it->get<bool>();
+    return update_obs(obs, gate_);
+}
+
 std::vector<StreamEvent> EventMachine::update_obs(const Observation& obs, bool apply_throttle) {
     if (!obs.fired.has_value() || !*obs.fired) {
         return {};
@@ -473,6 +492,17 @@ CountMachine::CountMachine(std::string name, const FilterOptions& opts)
     if (window_ < 0.0 || deadband_ < 0.0) {
         throw_invalid_config("window and deadband must be >= 0");
     }
+}
+
+nlohmann::json CountMachine::current_value() const {
+    return level_ ? nlohmann::json(*level_) : nlohmann::json(nullptr);
+}
+
+std::vector<StreamEvent> CountMachine::answer(Observation obs, const nlohmann::json& value) {
+    auto it = value.find("count");
+    if (it == value.end()) return {};
+    obs.value = *it;
+    return update_obs(obs);
 }
 
 std::vector<StreamEvent> CountMachine::update_obs(const Observation& obs) {
@@ -549,18 +579,14 @@ LocationMachine::LocationMachine(bool is_points, const FilterOptions& opts)
     : is_points_(is_points),
       min_conf_(opts.min_conf) {}
 
-void LocationMachine::update_v2(
-    const nlohmann::json& value,
-    double conf,
-    const std::optional<WhereLoc>& where_loc
-) {
-    if (min_conf_.has_value() && conf < *min_conf_) {
-        return;
+std::vector<StreamEvent> LocationMachine::answer(Observation obs, const nlohmann::json& value) {
+    if (min_conf_.has_value() && obs.conf.value_or(0.0) < *min_conf_) {
+        return {};
     }
-    if (where_loc.has_value()) {
-        last_box_ = where_loc->box_coords;
-        last_point_ = where_loc->point;
-        return;
+    if (obs.where_loc.has_value()) {
+        last_box_ = obs.where_loc->box_coords;
+        last_point_ = obs.where_loc->point;
+        return {};
     }
     if (value.is_object()) {
         if (value.contains("points") && value["points"].is_array()) {
@@ -575,7 +601,7 @@ void LocationMachine::update_v2(
             } else {
                 last_point_.reset();
             }
-            return;
+            return {};
         }
         if (value.contains("boxes") && value["boxes"].is_array()) {
             boxes_ = value["boxes"];
@@ -593,12 +619,13 @@ void LocationMachine::update_v2(
             } else {
                 last_box_.reset();
             }
-            return;
+            return {};
         }
     }
     // Missing or null location clears last known location.
     last_box_.reset();
     last_point_.reset();
+    return {};
 }
 
 nlohmann::json LocationMachine::current_value() const {
@@ -753,40 +780,8 @@ std::vector<StreamEvent> FilterCore::process_answer(
         base_obs.where_loc = parse_where(ans["where"]);
     }
 
-    return std::visit([&](auto& machine) -> std::vector<StreamEvent> {
-        using T = std::decay_t<decltype(machine)>;
-        if constexpr (std::is_same_v<T, StateMachine>) {
-            if (machine.is_yes_no() && val.is_object() && val.contains("yes_no")
-                && (val["yes_no"].is_boolean() || val["yes_no"].is_null())) {
-                Observation obs = base_obs;
-                obs.value = val["yes_no"];
-                return machine.update_obs(obs);
-            }
-            if (!machine.is_yes_no() && val.is_object() && val.contains("choice")
-                && (val["choice"].is_string() || val["choice"].is_null())) {
-                Observation obs = base_obs;
-                obs.value = val["choice"];
-                return machine.update_obs(obs);
-            }
-            return {};
-        } else if constexpr (std::is_same_v<T, EventMachine>) {
-            if (val.is_object() && val.contains("moment") && val["moment"].is_boolean()) {
-                Observation obs = base_obs;
-                obs.fired = val["moment"].get<bool>();
-                return machine.update_obs(obs, machine.gate());
-            }
-            return {};
-        } else if constexpr (std::is_same_v<T, CountMachine>) {
-            if (val.is_object() && val.contains("count")) {
-                Observation obs = base_obs;
-                obs.value = val["count"];
-                return machine.update_obs(obs);
-            }
-            return {};
-        } else if constexpr (std::is_same_v<T, LocationMachine>) {
-            machine.update_v2(val, conf, base_obs.where_loc);
-            return {};
-        }
+    return std::visit([&](auto& machine) {
+        return machine.answer(std::move(base_obs), val);
     }, it->second);
 }
 
@@ -858,22 +853,7 @@ nlohmann::json FilterCore::values() const {
         if (it == machines_.end()) {
             continue;
         }
-        out[name] = std::visit([](const auto& machine) -> nlohmann::json {
-            using T = std::decay_t<decltype(machine)>;
-            if constexpr (std::is_same_v<T, StateMachine>) {
-                return machine.current_value();
-            } else if constexpr (std::is_same_v<T, EventMachine>) {
-                return machine.last_fired()
-                    ? nlohmann::json(*machine.last_fired())
-                    : nlohmann::json(nullptr);
-            } else if constexpr (std::is_same_v<T, CountMachine>) {
-                return machine.level()
-                    ? nlohmann::json(*machine.level())
-                    : nlohmann::json(nullptr);
-            } else if constexpr (std::is_same_v<T, LocationMachine>) {
-                return machine.current_value();
-            }
-        }, it->second);
+        out[name] = std::visit([](const auto& machine) { return machine.current_value(); }, it->second);
     }
     return out;
 }

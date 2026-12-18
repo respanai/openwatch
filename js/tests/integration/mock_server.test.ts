@@ -308,6 +308,9 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
       metadata: { scenario: "clean_close_1000" },
     });
 
+    await expect(stream.receive(0)).rejects.toMatchObject({ code: "timeout" });
+    await expect(stream.receiveEvent(2)).rejects.toMatchObject({ code: "timeout" });
+
     stream.sendVp9(kf);
     stream.sendVp9(delta);
 
@@ -346,6 +349,9 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     });
     await stream.close();
     expect(stream.error?.code).toBe("fatal_credits");
+    await expect(stream.receive(0)).rejects.toBe(stream.error);
+    await expect(stream.receiveEvent(0)).rejects.toBe(stream.error);
+    await expect(stream.receive(0)).rejects.toBe(stream.error);
   });
 
   it("keeps all boxes in values and exposes the first center", async () => {

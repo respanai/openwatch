@@ -320,13 +320,16 @@ class MockServerIntegrationTest {
 
         try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
              OpenWatchStream stream = client.connect(config)) {
+            assertEquals(OpenWatchException.ErrorCode.TIMEOUT,
+                    assertThrows(OpenWatchException.class, () -> stream.receiveResult(0)).code());
+            assertEquals(OpenWatchException.ErrorCode.TIMEOUT,
+                    assertThrows(OpenWatchException.class, () -> stream.receiveEvent(2)).code());
             stream.sendVp9(kf);
             stream.sendVp9(delta);
 
             assertTrue(stream.receiveResult(5_000).isPresent());
             assertTrue(stream.receiveResult(5_000).isPresent());
-            // Next receiveResult(0) must return empty cleanly on server ended + 1000.
-            assertTrue(stream.receiveResult(0).isEmpty());
+            assertTrue(stream.receiveResult(5_000).isEmpty());
 
             assertEquals(OpenWatchStream.State.CLOSED, stream.state());
             assertTrue(stream.lastError().isEmpty());
@@ -366,9 +369,19 @@ class MockServerIntegrationTest {
             assertEquals(err, assertThrows(OpenWatchException.class, () -> stream.receiveResult(5_000)));
             // Sending after failure must fail immediately.
             assertThrows(OpenWatchException.class, () -> stream.sendVp9(delta));
-            // receiveEvent(0) terminates cleanly.
-            assertTrue(stream.receiveEvent(0).isEmpty());
+            assertEquals(err, assertThrows(OpenWatchException.class, () -> stream.receiveEvent(0)));
         }
+    }
+
+    @Test
+    void fullQueueDrainsAllFinalItemsBeforeFailure() {
+        var queue = new DeliveryQueue<Integer>(1);
+        var failure = new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL, "failed");
+        queue.push(1);
+        queue.close(failure, List.of(2, 3));
+        queue.close(null, List.of());
+        for (int n = 1; n <= 3; n++) assertEquals(n, queue.receive(0).orElseThrow());
+        assertEquals(failure, assertThrows(OpenWatchException.class, () -> queue.receive(0)));
     }
 
     @Test
@@ -379,6 +392,10 @@ class MockServerIntegrationTest {
             var stream = client.connect(config);
             stream.close();
             assertEquals(OpenWatchException.ErrorCode.OUT_OF_CREDITS, stream.lastError().orElseThrow().code());
+            var failure = stream.lastError().orElseThrow();
+            assertEquals(failure, assertThrows(OpenWatchException.class, () -> stream.receiveResult(0)));
+            assertEquals(failure, assertThrows(OpenWatchException.class, () -> stream.receiveEvent(0)));
+            assertEquals(failure, assertThrows(OpenWatchException.class, () -> stream.receiveResult(0)));
         }
     }
 
@@ -422,7 +439,7 @@ class MockServerIntegrationTest {
                 assertEquals(OpenWatchException.ErrorCode.PROTOCOL, err.code());
                 assertEquals(OpenWatchStream.State.FAILED, stream.state());
                 assertTrue(stream.lastError().isPresent());
-                assertTrue(stream.receiveEvent(0).isEmpty());
+                assertEquals(err, assertThrows(OpenWatchException.class, () -> stream.receiveEvent(0)));
             }
         }
     }

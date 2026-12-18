@@ -41,11 +41,14 @@ func TestEventQueuePreservesPendingEnds(t *testing.T) {
 	q.push(&StreamEvent{})
 	q.push(&StreamEvent{Type: EventStateEnded, ID: "b"})
 	q.push(&StreamEvent{})
-	q.close(nil)
-	for _, id := range []string{"a", "b"} {
+	q.close(context.Canceled, StreamEvent{Type: EventStateEnded, ID: "final"})
+	for _, id := range []string{"a", "b", "final"} {
 		ev, err := q.recv(context.Background())
 		if err != nil || ev.ID != id {
 			t.Fatalf("want end %s, got %v, %v", id, ev, err)
 		}
+	}
+	if _, err := q.recv(context.Background()); err != context.Canceled {
+		t.Fatalf("terminal error: %v", err)
 	}
 }

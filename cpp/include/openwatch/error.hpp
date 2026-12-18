@@ -27,6 +27,7 @@ enum class ErrorCode {
     InvalidConfig,
     Protocol,
     Transport,
+    Timeout,
     Server,
     Closed,
     Other,
@@ -59,6 +60,7 @@ inline std::string error_type_name(ErrorCode code) {
         case ErrorCode::InvalidVp9:      return "invalid_request";
         case ErrorCode::InvalidConfig:   return "invalid_request";
         case ErrorCode::Protocol:        return "protocol_error";
+        case ErrorCode::Timeout:         return "timeout";
         case ErrorCode::Transport:       return "transport";
         case ErrorCode::Server:          return "server_error";
         case ErrorCode::Closed:          return "closed";
@@ -112,7 +114,7 @@ private:
         if (ws_close_code.has_value()) {
             return detail::retryable_close(*ws_close_code);
         }
-        return code == ErrorCode::Transport || code == ErrorCode::NoRoom || code == ErrorCode::Server;
+        return code == ErrorCode::Timeout || code == ErrorCode::Transport || code == ErrorCode::NoRoom || code == ErrorCode::Server;
     }
 
     ErrorCode code_;

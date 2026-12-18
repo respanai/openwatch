@@ -49,7 +49,7 @@ class StateMachine {
 public:
     StateMachine(std::string name, bool is_yes_no, const FilterOptions& opts);
 
-    bool is_yes_no() const noexcept { return is_yes_no_; }
+    std::vector<StreamEvent> answer(Observation obs, const nlohmann::json& value);
     bool active() const noexcept;
     std::optional<double> since() const noexcept;
     nlohmann::json current_value() const;
@@ -89,7 +89,8 @@ public:
 
     std::optional<double> last_fired() const noexcept { return last_fired_; }
     uint64_t count() const noexcept { return count_; }
-    bool gate() const noexcept { return gate_; }
+    std::vector<StreamEvent> answer(Observation obs, const nlohmann::json& value);
+    nlohmann::json current_value() const;
 
     std::vector<StreamEvent> update_obs(const Observation& obs, bool apply_throttle = true);
     bool admit(double t) noexcept;
@@ -109,6 +110,8 @@ public:
     CountMachine(std::string name, const FilterOptions& opts);
 
     std::optional<double> level() const noexcept { return level_; }
+    std::vector<StreamEvent> answer(Observation obs, const nlohmann::json& value);
+    nlohmann::json current_value() const;
 
     std::vector<StreamEvent> update_obs(const Observation& obs);
 
@@ -129,11 +132,7 @@ public:
     std::optional<std::array<double, 4>> last_box() const noexcept { return last_box_; }
     std::optional<std::array<double, 2>> last_point() const noexcept { return last_point_; }
 
-    void update_v2(
-        const nlohmann::json& value,
-        double conf,
-        const std::optional<WhereLoc>& where_loc = std::nullopt
-    );
+    std::vector<StreamEvent> answer(Observation obs, const nlohmann::json& value);
     nlohmann::json current_value() const;
 
 private:

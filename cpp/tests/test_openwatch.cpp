@@ -1,6 +1,7 @@
 #include "vp9_fixtures.hpp"
 #include "openwatch.hpp"
 #include "../src/filter_core.hpp"
+#include "../src/delivery_queue.hpp"
 #include "../src/protocol.hpp"
 #include "../src/replay_buffer.hpp"
 #include "../src/close_codes.hpp"
@@ -743,6 +744,20 @@ void test_all_signal_specs_autodiscovered_via_v2_engine() {
 // 3. Standalone FilterEngine & 10,000-Event Cap Test
 // ============================================================================
 
+void test_delivery_drains_before_failure() {
+    openwatch::detail::DeliveryQueue<int> queue(1);
+    queue.push(1);
+    queue.close(openwatch::OpenWatchError(openwatch::ErrorCode::Protocol, "failed"), {2, 3});
+    queue.close();
+    for (int expected : {1, 2, 3}) OW_CHECK(queue.receive(0) == expected);
+    try {
+        (void)queue.receive(0);
+        OW_CHECK(false);
+    } catch (const openwatch::OpenWatchError& e) {
+        OW_CHECK(e.code() == openwatch::ErrorCode::Protocol);
+    }
+}
+
 void test_filter_engine_and_bounded_events() {
     const std::string questions = R"([
         {"id": "door", "text": "is the door open?", "type": "yes_no"},
@@ -794,7 +809,7 @@ void test_filter_engine_and_bounded_events() {
     auto closed = engine.finish_json("stream_ended");
     OW_CHECK(closed.find("state_ended") != std::string::npos);
 
-    // LocationMachine::update_v2 must not throw on non-numeric x/y/x0..y1
+    // LocationMachine::answer must not throw on non-numeric x/y/x0..y1
     openwatch::FilterEngine loc_eng(R"([
         {"id": "pts", "text": "pts?", "type": {"points": {"heatmap": false}}},
         {"id": "bxs", "text": "bxs?", "type": {"boxes": {"heatmap": false}}}
@@ -966,6 +981,15 @@ void test_shared_mock_server_scenarios() {
         stream.close();
         auto error = stream.last_error();
         OW_CHECK(error && error->code() == openwatch::ErrorCode::OutOfCredits);
+        for (bool event : {false, true, false}) {
+            try {
+                if (event) (void)stream.receive_event(0);
+                else (void)stream.receive_result(0);
+                OW_CHECK(false);
+            } catch (const openwatch::OpenWatchError& e) {
+                OW_CHECK(e.code() == openwatch::ErrorCode::OutOfCredits);
+            }
+        }
     }
 
     // 1. normal (+ max_fps never drops VP9, concurrent senders, flush on close)
@@ -1122,6 +1146,18 @@ void test_shared_mock_server_scenarios() {
     // 6. clean_close_1000
     {
         auto stream = client.connect(make_scenario_config("clean_close_1000").dump());
+        try {
+            (void)stream.receive_result(0);
+            OW_CHECK(false);
+        } catch (const openwatch::OpenWatchError& e) {
+            OW_CHECK(e.code() == openwatch::ErrorCode::Timeout);
+        }
+        try {
+            (void)stream.receive_event(2);
+            OW_CHECK(false);
+        } catch (const openwatch::OpenWatchError& e) {
+            OW_CHECK(e.code() == openwatch::ErrorCode::Timeout);
+        }
         OW_CHECK(stream.send_vp9(kf) == 0);
         OW_CHECK(stream.send_vp9(delta) == 1);
 
@@ -1838,6 +1874,7 @@ int main() {
     test_all_protocol_specs_autodiscovered();
     test_all_signal_specs_autodiscovered_via_v2_engine();
     test_filter_engine_and_bounded_events();
+    test_delivery_drains_before_failure();
     test_shared_mock_server_scenarios();
     test_p2_malformed_raw_server_json_never_terminates();
     test_live_send_image_ingress();

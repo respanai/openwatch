@@ -272,6 +272,10 @@ async def test_mock_scenario_clean_close_1000_p1(mock_server_url: str) -> None:
             metadata={"scenario": "clean_close_1000"},
         ) as stream,
     ):
+        with pytest.raises(TimeoutError):
+            await stream.receive(wait_s=0)
+        with pytest.raises(TimeoutError):
+            await stream.receive_event(wait_s=0.002)
         assert await stream.send_vp9(kf) == 0
         assert await stream.send_vp9(delta) == 1
 
@@ -663,3 +667,7 @@ async def test_fatal_close_during_drain(mock_server_url: str) -> None:
         await stream.close()
         assert stream.error is not None
         assert stream.error.code == "out_of_credits"
+        for read in (stream.receive, stream.receive_event, stream.receive):
+            with pytest.raises(OpenWatchError) as exc:
+                await read(wait_s=0)
+            assert exc.value is stream.error

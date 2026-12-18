@@ -72,9 +72,13 @@ func (q *boundedQueue[T]) push(res *T) {
 	}
 }
 
-func (q *boundedQueue[T]) close(termErr error) {
+func (q *boundedQueue[T]) close(termErr error, final ...T) {
 	q.mu.Lock()
 	if !q.closed {
+		// Final events are bounded by the active signals, outside the live limit.
+		for i := range final {
+			q.items = append(q.items, &final[i])
+		}
 		q.closed = true
 		q.termErr = termErr
 		close(q.done)

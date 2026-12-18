@@ -286,13 +286,16 @@ public final class FilterEngine {
             }
 
             @Override public EventType type() { return EventType.STATE_STARTED; }
-        }
 
-        static StreamEvent stateStarted(
-                String id, String name, String source, double t, double confirmedT,
-                Object value, Object previous, double conf
-        ) {
-            return new StateStarted(id, name, source, t, confirmedT, value, previous, conf);
+            @Override public Map<String, Object> toMap() {
+                var m = fields(this);
+                m.put("id", id());
+                m.put("value", value());
+                m.put("previous", previous());
+                m.put("confirmed_t", confirmedT());
+                m.put("conf", conf());
+                return m;
+            }
         }
 
         record StateEnded(
@@ -304,13 +307,17 @@ public final class FilterEngine {
             }
 
             @Override public EventType type() { return EventType.STATE_ENDED; }
-        }
 
-        static StreamEvent stateEnded(
-                String id, String name, String source, double t, double startT, double duration,
-                Object value, double peakConf, String reason
-        ) {
-            return new StateEnded(id, name, source, t, startT, duration, value, peakConf, reason);
+            @Override public Map<String, Object> toMap() {
+                var m = fields(this);
+                m.put("id", id());
+                m.put("value", value());
+                m.put("start_t", startT());
+                m.put("peak_conf", peakConf());
+                m.put("reason", reason());
+                m.put("duration", duration());
+                return m;
+            }
         }
 
         record EventFired(
@@ -321,12 +328,13 @@ public final class FilterEngine {
             }
 
             @Override public EventType type() { return EventType.EVENT_FIRED; }
-        }
 
-        static StreamEvent eventFired(
-                String name, String source, double t, double conf, WhereLoc whereLoc
-        ) {
-            return new EventFired(name, source, t, conf, whereLoc);
+            @Override public Map<String, Object> toMap() {
+                var m = fields(this);
+                m.put("conf", conf());
+                m.put("where", whereLoc() != null ? whereLoc().toMap() : null);
+                return m;
+            }
         }
 
         record CountChanged(
@@ -337,49 +345,23 @@ public final class FilterEngine {
             }
 
             @Override public EventType type() { return EventType.COUNT_CHANGED; }
-        }
 
-        static StreamEvent countChanged(
-                String name, String source, double t, double value, Double previous
-        ) {
-            return new CountChanged(name, source, t, value, previous);
-        }
-
-        default Map<String, Object> toMap() {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("type", type().wireName());
-            m.put("t", t());
-            m.put("name", name());
-            m.put("source", source());
-            switch (type()) {
-                case STATE_STARTED -> {
-                    var event = (StateStarted) this;
-                    m.put("id", event.id());
-                    m.put("value", event.value());
-                    m.put("previous", event.previous());
-                    m.put("confirmed_t", event.confirmedT());
-                    m.put("conf", event.conf());
-                }
-                case STATE_ENDED -> {
-                    var event = (StateEnded) this;
-                    m.put("id", event.id());
-                    m.put("value", event.value());
-                    m.put("start_t", event.startT());
-                    m.put("peak_conf", event.peakConf());
-                    m.put("reason", event.reason());
-                    m.put("duration", event.duration());
-                }
-                case EVENT_FIRED -> {
-                    var event = (EventFired) this;
-                    m.put("conf", event.conf());
-                    m.put("where", event.whereLoc() != null ? event.whereLoc().toMap() : null);
-                }
-                case COUNT_CHANGED -> {
-                    var event = (CountChanged) this;
-                    m.put("value", event.value());
-                    m.put("previous", event.previous());
-                }
+            @Override public Map<String, Object> toMap() {
+                var m = fields(this);
+                m.put("value", value());
+                m.put("previous", previous());
+                return m;
             }
+        }
+
+        Map<String, Object> toMap();
+
+        private static Map<String, Object> fields(StreamEvent event) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("type", event.type().wireName());
+            m.put("t", event.t());
+            m.put("name", event.name());
+            m.put("source", event.source());
             return m;
         }
 
@@ -555,7 +537,7 @@ public final class FilterEngine {
             String id = stateId;
             stateId = null;
             double dur = Math.max(0.0, t - startT);
-            return List.of(StreamEvent.stateEnded(
+            return List.of(new StreamEvent.StateEnded(
                     id, name, source, t, startT, dur, current, peakConf, reason
             ));
         }
@@ -606,7 +588,7 @@ public final class FilterEngine {
                 stateId = id;
                 startT = begin;
                 peakConf = candidateConf;
-                events.add(StreamEvent.stateStarted(
+                events.add(new StreamEvent.StateStarted(
                         id, name, obs.source, begin, t, value, previous, candidateConf
                 ));
             }
@@ -686,7 +668,7 @@ public final class FilterEngine {
             if (applyThrottle && !admit(onset)) {
                 return List.of();
             }
-            return List.of(StreamEvent.eventFired(name, obs.source, onset, conf, obs.whereLoc));
+            return List.of(new StreamEvent.EventFired(name, obs.source, onset, conf, obs.whereLoc));
         }
 
         public boolean admit(double t) {
@@ -787,7 +769,7 @@ public final class FilterEngine {
             }
             Double previous = level;
             level = nextLevel;
-            return List.of(StreamEvent.countChanged(name, obs.source, obs.t, nextLevel, previous));
+            return List.of(new StreamEvent.CountChanged(name, obs.source, obs.t, nextLevel, previous));
         }
 
         private static Double parseNumeric(Object raw) {
@@ -1040,59 +1022,37 @@ public final class FilterEngine {
      * All recorded events serialized as a JSON array.
      */
     public String eventsJson() {
-        return eventsToJson(events());
+        return Json.stringify(events.stream().map(StreamEvent::toMap).toList());
     }
 
     /**
      * Render a human- and LLM-readable timeline summary ({@code stream.timeline.to_text()}).
      */
     public String timelineText() {
-        StringBuilder sb = new StringBuilder();
-        boolean first = true;
-        for (StreamEvent ev : events) {
-            if (!first) sb.append('\n');
-            first = false;
-            switch (ev.type()) {
-                case STATE_STARTED -> sb.append(String.format(
-                        Locale.US, "%6.1fs  START  %s=%s (conf=%.2f)",
-                        ev.t(), ev.name(), Json.stringify(((StreamEvent.StateStarted) ev).value()), ((StreamEvent.StateStarted) ev).conf()
-                ));
-                case STATE_ENDED -> sb.append(String.format(
-                        Locale.US, "%6.1fs  END    %s (%.1fs, %s)",
-                        ev.t(), ev.name(), ((StreamEvent.StateEnded) ev).duration(), ((StreamEvent.StateEnded) ev).reason()
-                ));
-                case EVENT_FIRED -> sb.append(String.format(
-                        Locale.US, "%6.1fs  FIRED  %s (conf=%.2f)",
-                        ev.t(), ev.name(), ((StreamEvent.EventFired) ev).conf()
-                ));
-                case COUNT_CHANGED -> {
-                    String prev = ((StreamEvent.CountChanged) ev).previous() == null ? "none" : formatCount(((StreamEvent.CountChanged) ev).previous());
-                    sb.append(String.format(
-                            Locale.US, "%6.1fs  COUNT  %s: %s -> %s",
-                            ev.t(), ev.name(), prev, formatCount(((StreamEvent.CountChanged) ev).value())
-                    ));
-                }
+        var lines = new java.util.StringJoiner("\n");
+        for (StreamEvent event : events) {
+            if (event instanceof StreamEvent.StateStarted e) {
+                lines.add(String.format(Locale.US, "%6.1fs  START  %s=%s (conf=%.2f)",
+                        e.t(), e.name(), Json.stringify(e.value()), e.conf()));
+            } else if (event instanceof StreamEvent.StateEnded e) {
+                lines.add(String.format(Locale.US, "%6.1fs  END    %s (%.1fs, %s)",
+                        e.t(), e.name(), e.duration(), e.reason()));
+            } else if (event instanceof StreamEvent.EventFired e) {
+                lines.add(String.format(Locale.US, "%6.1fs  FIRED  %s (conf=%.2f)",
+                        e.t(), e.name(), e.conf()));
+            } else if (event instanceof StreamEvent.CountChanged e) {
+                String prev = e.previous() == null ? "none" : formatCount(e.previous());
+                lines.add(String.format(Locale.US, "%6.1fs  COUNT  %s: %s -> %s",
+                        e.t(), e.name(), prev, formatCount(e.value())));
             }
         }
-        return sb.toString();
+        return lines.toString();
     }
 
-    private static String formatCount(Object v) {
-        if (v instanceof Number n) {
-            double d = n.doubleValue();
-            if (d == Math.rint(d) && Math.abs(d) < 1e15) {
-                return Long.toString((long) d);
-            }
-            return Double.toString(d);
+    private static String formatCount(double value) {
+        if (value == Math.rint(value) && Math.abs(value) < 1e15) {
+            return Long.toString((long) value);
         }
-        return String.valueOf(v);
-    }
-
-    private static String eventsToJson(List<StreamEvent> list) {
-        List<Map<String, Object>> maps = new ArrayList<>(list.size());
-        for (StreamEvent ev : list) {
-            maps.add(ev.toMap());
-        }
-        return Json.stringify(maps);
+        return Double.toString(value);
     }
 }

@@ -2,6 +2,7 @@
 
 ## [0.1.0-alpha.8] (unreleased)
 
+- Zero polls, negative waits indefinitely, and expired reads throw `TIMEOUT`. Both readers drain before reporting terminal errors. Use event record constructors in place of static factories.
 - Use typed results and events in place of JSON convenience methods. Read answer and event fields on the matching record. Successful sendVp9 calls return a long.
 - The JSON codec, replay buffer, close-code policy and individual filter machines are package-private.
 - The socket session handles heartbeat, reconnect and replay. A socket that completes after a timeout or interruption is closed.

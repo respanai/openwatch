@@ -194,6 +194,14 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		if err := stream.Close(ctx); !errors.As(err, &failure) || failure.Code != openwatch.ErrorCodeOutOfCredits {
 			t.Fatalf("expected credit failure, got %v", err)
 		}
+		for i := 0; i < 2; i++ {
+			if _, err := stream.ReceiveResult(ctx); !errors.Is(err, failure) {
+				t.Fatalf("terminal result error: %v", err)
+			}
+			if _, err := stream.ReceiveEvent(ctx); !errors.Is(err, failure) {
+				t.Fatalf("terminal event error: %v", err)
+			}
+		}
 	})
 
 	t.Run("drop_during_drain", func(t *testing.T) {
@@ -384,6 +392,16 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		stream, err := client.Connect(ctx, scenarioCfg("clean_close_1000", nil), nil)
 		if err != nil {
 			t.Fatalf("Connect: %v", err)
+		}
+		poll, stop := context.WithTimeout(ctx, 0)
+		defer stop()
+		if _, err := stream.ReceiveResult(poll); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("poll on idle stream: %v", err)
+		}
+		wait, stopWait := context.WithTimeout(ctx, 2*time.Millisecond)
+		defer stopWait()
+		if _, err := stream.ReceiveEvent(wait); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("event timeout: %v", err)
 		}
 		if _, err := stream.SendVP9(kf); err != nil {
 			t.Fatalf("SendVP9(0): %v", err)

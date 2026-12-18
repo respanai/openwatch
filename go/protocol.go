@@ -572,6 +572,22 @@ type FrameResult struct {
 	LatencyMS float64  `json:"latency_ms"`
 }
 
+// frameResult normalizes the wire error without losing structured per-frame failures.
+func (msg *serverMsg) frameResult(t float64) *FrameResult {
+	frame := &FrameResult{ClientSeq: msg.ClientSeq, Seq: msg.Seq, T: t, Answers: msg.Answers, LatencyMS: msg.LatencyMS}
+	if frame.Answers == nil {
+		frame.Answers = []Answer{}
+	}
+	if len(msg.Error) != 0 && !isJSONNull(msg.Error) {
+		var message string
+		if json.Unmarshal(msg.Error, &message) != nil {
+			message = string(msg.Error)
+		}
+		frame.Error = &message
+	}
+	return frame
+}
+
 func isJSONNull(raw json.RawMessage) bool {
 	t := bytes.TrimSpace(raw)
 	return len(t) == 0 || bytes.Equal(t, []byte("null"))

@@ -4,11 +4,11 @@ import asyncio
 import contextlib
 import json
 import time
-from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Generic, TypeVar
+from typing import Any
 
+from ._delivery import DeliveryQueue
 from ._websocket import (
     WebSocketClosed,
     WebSocketConnection,
@@ -78,50 +78,6 @@ def validate_max_fps(value: float | None) -> float | None:
     raise OpenWatchError(f"max_fps must be finite and > 0, got {value!r}", code="invalid_config")
 
 
-_T = TypeVar("_T")
-
-
-class _DeliveryQueue(Generic[_T]):
-    """Bound the live backlog and drain final events before surfacing terminal errors."""
-
-    def __init__(self, capacity: int) -> None:
-        self.maxsize = capacity
-        self._items: deque[_T] = deque()
-        self._ready = asyncio.Event()
-        self._closed = False
-        self._error: OpenWatchError | None = None
-
-    def qsize(self) -> int:
-        return len(self._items)
-
-    def push(self, item: _T) -> None:
-        if len(self._items) == self.maxsize:
-            self._items.popleft()
-        self._items.append(item)
-        self._ready.set()
-
-    def close(self, error: OpenWatchError | None, final: Iterable[_T] = ()) -> None:
-        # Final events are bounded by the active signals. Keep the live backlog intact.
-        self._items.extend(final)
-        self._closed = True
-        self._error = error
-        self._ready.set()
-
-    async def receive(self, wait_s: float | None) -> _T | None:
-        try:
-            async with asyncio.timeout(wait_s):
-                while not self._items and not self._closed:
-                    self._ready.clear()
-                    await self._ready.wait()
-        except TimeoutError:
-            return None
-        if self._items:
-            return self._items.popleft()
-        if self._error is not None:
-            raise self._error
-        return None
-
-
 class Stream:
     """Async pure-Python Span-03 protocol v2 WebSocket stream.
 
@@ -174,8 +130,8 @@ class Stream:
         self._close_event = asyncio.Event()
         self._send_ready = asyncio.Event()
         self._cmd_queue: asyncio.Queue[_OutboundCmd] = asyncio.Queue(maxsize=MAX_OUTBOUND_QUEUE)
-        self._result_queue = _DeliveryQueue[dict[str, Any]](MAX_RESULT_QUEUE)
-        self._event_queue = _DeliveryQueue[SignalEvent](MAX_EVENT_QUEUE)
+        self._result_queue = DeliveryQueue[dict[str, Any]](MAX_RESULT_QUEUE)
+        self._event_queue = DeliveryQueue[SignalEvent](MAX_EVENT_QUEUE)
         self._worker: asyncio.Task[None]
 
     def _start(self, ws: WebSocketConnection) -> None:
@@ -306,7 +262,7 @@ class Stream:
         return seq
 
     async def receive(self, *, wait_s: float | None = None) -> dict[str, Any] | None:
-        """Wait for the next raw ``FrameResult`` dict, or ``None`` on timeout/clean end.
+        """Return the next result or None at clean end. A deadline raises TimeoutError.
 
         Raises the stream's terminal :class:`OpenWatchError` on failure (preserved across calls).
         """
@@ -321,7 +277,7 @@ class Stream:
             yield res
 
     async def receive_event(self, *, wait_s: float | None = None) -> SignalEvent | None:
-        """Wait for the next filtered :class:`SignalEvent`, or ``None`` on timeout/end."""
+        """Return the next event with the same timeout and end semantics as receive()."""
         return await self._event_queue.receive(wait_s)
 
     async def events(self) -> AsyncIterator[SignalEvent]:

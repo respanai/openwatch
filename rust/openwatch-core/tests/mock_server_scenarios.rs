@@ -312,6 +312,15 @@ async fn mock_scenario_clean_close_1000_rejects_further_sends_p1_p14() {
         .await
         .unwrap();
 
+    assert!(matches!(
+        stream.receive_result(Some(Duration::ZERO)).await,
+        Err(OpenWatchError::Timeout)
+    ));
+    assert!(matches!(
+        stream.receive_event(Some(Duration::from_millis(2))).await,
+        Err(OpenWatchError::Timeout)
+    ));
+
     let kf = synthetic_vp9_keyframe(640, 480, &[1]);
     let delta = synthetic_vp9_delta(&[2]);
 
@@ -622,17 +631,17 @@ async fn failed_drain_reports_error_to_all_callers_and_finalizes_events() {
         stream.send_vp9(synthetic_vp9_delta(&[2])).unwrap();
         let wait = Some(Duration::from_secs(3));
         assert!(matches!(
-            stream.receive_event(wait).await,
+            stream.receive_event(wait).await.unwrap(),
             Some(openwatch::StreamEvent::StateStarted { .. })
         ));
         let (a, b) = tokio::join!(stream.close(), stream.close());
         assert!(a.is_err() && b.is_err());
         assert_eq!(stream.state(), StreamState::Failed);
         assert!(matches!(
-            stream.receive_event(wait).await,
+            stream.receive_event(wait).await.unwrap(),
             Some(openwatch::StreamEvent::StateEnded { .. })
         ));
-        assert!(stream.receive_event(wait).await.is_none());
+        assert!(stream.receive_event(wait).await.is_err());
     }
 }
 
@@ -724,4 +733,15 @@ async fn fatal_close_code_survives_drain() {
             ..
         })
     ));
+    for _ in 0..2 {
+        let poll = Some(Duration::ZERO);
+        assert_eq!(
+            stream.receive_result(poll).await.unwrap_err().error_type(),
+            "out_of_credits"
+        );
+        assert_eq!(
+            stream.receive_event(poll).await.unwrap_err().error_type(),
+            "out_of_credits"
+        );
+    }
 }

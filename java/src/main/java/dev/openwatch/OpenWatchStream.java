@@ -7,8 +7,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -52,44 +50,6 @@ public final class OpenWatchStream implements AutoCloseable {
         }
     }
 
-    private static final class ResultItem {
-        static final ResultItem END = new ResultItem(null, null, true);
-
-        final Protocol.FrameResult result;
-        final OpenWatchException error;
-        final boolean isEnd;
-
-        private ResultItem(Protocol.FrameResult result, OpenWatchException error, boolean isEnd) {
-            this.result = result;
-            this.error = error;
-            this.isEnd = isEnd;
-        }
-
-        static ResultItem ofResult(Protocol.FrameResult r) {
-            return new ResultItem(r, null, false);
-        }
-
-        static ResultItem ofError(OpenWatchException e) {
-            return new ResultItem(null, e, false);
-        }
-    }
-
-    private static final class EventItem {
-        static final EventItem END = new EventItem(null, true);
-
-        final FilterEngine.StreamEvent event;
-        final boolean isEnd;
-
-        private EventItem(FilterEngine.StreamEvent event, boolean isEnd) {
-            this.event = event;
-            this.isEnd = isEnd;
-        }
-
-        static EventItem ofEvent(FilterEngine.StreamEvent e) {
-            return new EventItem(e, false);
-        }
-    }
-
     private final OpenWatchClient client;
     private final HttpClient http;
     private final Protocol.CreateStreamResponse created;
@@ -109,8 +69,9 @@ public final class OpenWatchStream implements AutoCloseable {
     private final Object closeMonitor = new Object();
     private final CountDownLatch closeCompleteLatch = new CountDownLatch(1);
     private final LinkedBlockingQueue<LoopEvent> loopQueue = new LinkedBlockingQueue<>();
-    private final BlockingQueue<ResultItem> resultQueue = new ArrayBlockingQueue<>(MAX_RESULT_QUEUE + 2);
-    private final ArrayBlockingQueue<EventItem> eventQueue = new ArrayBlockingQueue<>(MAX_EVENT_QUEUE + 64);
+    private final DeliveryQueue<Protocol.FrameResult> results = new DeliveryQueue<>(MAX_RESULT_QUEUE);
+    private final DeliveryQueue<FilterEngine.StreamEvent> notifications = new DeliveryQueue<>(MAX_EVENT_QUEUE);
+
     private final Thread workerThread;
 
     private OpenWatchStream(
@@ -246,64 +207,16 @@ public final class OpenWatchStream implements AutoCloseable {
     }
 
     /**
-     * Wait for the next {@link Protocol.FrameResult}.
-     *
-     * @param timeoutMs timeout in milliseconds ({@code <= 0} waits indefinitely).
-     * @return frame result, or empty on timeout or clean stream end.
-     * @throws OpenWatchException if the stream failed with a fatal error.
+     * Read a result. Zero polls, negative waits indefinitely. Empty means clean end.
+     * @throws OpenWatchException on timeout (TIMEOUT) or terminal failure
      */
     public Optional<Protocol.FrameResult> receiveResult(long timeoutMs) {
-        ResultItem item;
-        try {
-            if (timeoutMs <= 0L) {
-                item = resultQueue.take();
-            } else {
-                item = resultQueue.poll(timeoutMs, TimeUnit.MILLISECONDS);
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "interrupted waiting for result", e);
-        }
-        if (item == null) {
-            return Optional.empty();
-        }
-        if (item.isEnd) {
-            resultQueue.offer(ResultItem.END);
-            if (lastError != null) throw lastError;
-            return Optional.empty();
-        }
-        if (item.error != null) {
-            throw item.error;
-        }
-        return Optional.of(item.result);
+        return results.receive(timeoutMs);
     }
 
-    /**
-     * Wait for the next filtered {@link FilterEngine.StreamEvent}.
-     *
-     * <p>Returns {@link Optional#empty()} cleanly once the stream ends or fails, even when
-     * {@code timeoutMs <= 0}.
-     *
-     * @param timeoutMs timeout in milliseconds ({@code <= 0} waits indefinitely until event or stream end).
-     * @return semantic event, or empty on timeout or stream end.
-     */
+    /** Same timeout and end semantics as {@link #receiveResult(long)}. */
     public Optional<FilterEngine.StreamEvent> receiveEvent(long timeoutMs) {
-        try {
-            EventItem item = (timeoutMs <= 0L)
-                    ? eventQueue.take()
-                    : eventQueue.poll(timeoutMs, TimeUnit.MILLISECONDS);
-            if (item == null) {
-                return Optional.empty();
-            }
-            if (item.isEnd) {
-                eventQueue.offer(EventItem.END);
-                return Optional.empty();
-            }
-            return Optional.of(item.event);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "interrupted waiting for event", e);
-        }
+        return notifications.receive(timeoutMs);
     }
 
     public Map<String, Object> values() {
@@ -465,53 +378,10 @@ public final class OpenWatchStream implements AutoCloseable {
     }
 
     private void failStream(OpenWatchException err) {
-        boolean firstFailure;
         synchronized (stateLock) {
-            firstFailure = (state != State.FAILED);
-            if (firstFailure) {
-                lastError = err;
-                state = State.FAILED;
-            }
-        }
-        if (firstFailure) {
-            enqueueTerminalResult(ResultItem.ofError(err));
-        }
-    }
-
-    private void enqueueResult(Protocol.FrameResult fr) {
-        while (resultQueue.size() >= MAX_RESULT_QUEUE) {
-            resultQueue.poll();
-        }
-        resultQueue.offer(ResultItem.ofResult(fr));
-    }
-
-    private void enqueueTerminalResult(ResultItem item) {
-        while (!resultQueue.offer(item)) {
-            ResultItem dropped = resultQueue.poll();
-            if (dropped != null && (dropped.error != null || dropped.isEnd)) {
-                // Never drop an existing terminal error or END sentinel.
-                resultQueue.offer(dropped);
-                break;
-            }
-        }
-    }
-
-    private void enqueueEvent(FilterEngine.StreamEvent ev) {
-        while (eventQueue.size() >= MAX_EVENT_QUEUE) {
-            eventQueue.poll();
-        }
-        eventQueue.offer(EventItem.ofEvent(ev));
-    }
-
-    private void enqueueTerminalEvent(FilterEngine.StreamEvent ev) {
-        while (!eventQueue.offer(EventItem.ofEvent(ev))) {
-            eventQueue.poll();
-        }
-    }
-
-    private void enqueueEventEnd() {
-        while (!eventQueue.offer(EventItem.END)) {
-            eventQueue.poll();
+            if (state == State.FAILED) return;
+            lastError = err;
+            state = State.FAILED;
         }
     }
 
@@ -644,9 +514,9 @@ public final class OpenWatchStream implements AutoCloseable {
                 emitted = engine.processFrame(fr);
             }
             for (FilterEngine.StreamEvent se : emitted) {
-                enqueueEvent(se);
+                notifications.push(se);
             }
-            enqueueResult(fr);
+            results.push(fr);
         }
 
         private boolean onMessage(WsText wt) {
@@ -804,11 +674,8 @@ public final class OpenWatchStream implements AutoCloseable {
                 synchronized (engine) {
                     finalEvents = engine.finish("stream_ended");
                 }
-                for (FilterEngine.StreamEvent ev : finalEvents) {
-                    enqueueTerminalEvent(ev);
-                }
-                enqueueEventEnd();
-                enqueueTerminalResult(ResultItem.END);
+                notifications.close(lastError, finalEvents);
+                results.close(lastError, List.of());
                 synchronized (closeMonitor) {
                     workerExited = true;
                     if (endingLatch != null) {

@@ -12,6 +12,19 @@ The application owns capture. A [local source](../guides/vp9-source.md) can enco
 
 The SDK validates result messages, suppresses duplicate sequence numbers and associates answers with questions. The filter engine converts answers into observations and derives state changes and events. Required verifiers run before event publication. Applications can read raw answers or consume the filtered [event stream](../concepts/events.md).
 
+### Receive deadlines and end of stream
+
+Result and event readers follow the same rules. A zero deadline polls the queue. A timeout leaves the stream open and consumes nothing. Retry the read without resending a frame. On shutdown, each reader drains its own backlog, including final state events. Subsequent reads report the same terminal failure or clean end.
+
+| SDK | Poll for a result | Timeout | Clean end | Wait indefinitely |
+| --- | --- | --- | --- | --- |
+| Python | `await stream.receive(wait_s=0)` | `TimeoutError` | `None` | Omit `wait_s` |
+| TypeScript | `await stream.receive(0)` | `OpenWatchError` with code `timeout` | `null` | Omit the timeout |
+| Go | `stream.ReceiveResult(ctx)` with a zero-duration deadline | `context.DeadlineExceeded` | `io.EOF` | Use a context without a deadline |
+| Rust | `stream.receive_result(Some(Duration::ZERO)).await` | `Err(OpenWatchError::Timeout)` | `Ok(None)` | Pass `None` |
+| Java | `stream.receiveResult(0)` | `OpenWatchException` with code `TIMEOUT` | `Optional.empty()` | Pass `-1` |
+| C++ | `stream.receive_result(0)` | `OpenWatchError` with code `Timeout` | `std::nullopt` | Pass `-1` |
+
 ## Reconnecting and closing
 
 After a retryable failure, the SDK reattaches within the server hold window. VP9 replay uses the original sequence and timestamp. Encoding failures stop replay to prevent a sequence gap. Image sends have no local VP9 replay buffer. Use `client_seq` for matching.
@@ -24,12 +37,12 @@ The public clients compose the following modules. Paths are relative to each SDK
 
 | SDK | Wire format and validation | VP9 and replay | Connection and delivery | Filters and timeline |
 | --- | --- | --- | --- | --- |
-| Python | `protocol.py`, `errors.py` | `send_log.py`, `vp9.py`, `ffmpeg.py`, `media.py` | `api.py`, `_websocket.py`, `transport.py`, `stream.py` | `answer.py`, `filters.py`, `signals/`, `timeline.py` |
+| Python | `protocol.py`, `errors.py` | `send_log.py`, `vp9.py`, `ffmpeg.py`, `media.py` | `api.py`, `_websocket.py`, `transport.py`, `stream.py`, `_delivery.py` | `answer.py`, `filters.py`, `signals/`, `timeline.py` |
 | TypeScript | `protocol.ts`, `error.ts` | `internal/send-log.ts`, `vp9.ts`, `webcodecs.ts`, `node.ts` | `api.ts`, `transport.ts`, `stream.ts`, `queue.ts` | `filters.ts`, `signals/`, `timeline.ts` |
 | Go | `protocol.go`, `errors.go`, `close_codes.go` | `send_log.go`, `vp9.go`, `replay_buffer.go` | `client.go`, `transport.go`, `stream.go`, `worker.go`, `reconnect.go`, `queue.go` | `engine.go`, `state.go` |
-| Java | `Protocol.java`, `ServerMessage.java`, `OpenWatchException.java` | `SendLog.java`, `Vp9.java`, `ReplayBuffer.java` | `OpenWatchClient.java`, `WebSocketTransport.java`, `ReconnectWindow.java`, `OpenWatchStream.java` | `FilterEngine.java` |
+| Java | `Protocol.java`, `ServerMessage.java`, `OpenWatchException.java` | `SendLog.java`, `Vp9.java`, `ReplayBuffer.java` | `OpenWatchClient.java`, `WebSocketTransport.java`, `ReconnectWindow.java`, `OpenWatchStream.java`, `DeliveryQueue.java` | `FilterEngine.java` |
 | Rust | `protocol.rs`, `error.rs` | `client/send_log.rs`, `vp9.rs`, `replay_buffer.rs` | `client.rs`, `client/{transport,reconnect,queue,delivery}.rs` | `engine.rs` |
-| C++ | `protocol.cpp`, `error.hpp` | `send_log.hpp`, `vp9.cpp`, `replay_buffer.cpp` | `http.cpp`, `client.cpp`, `reconnect_window.hpp`, `transport.hpp` | `engine.cpp`, `filter_core.hpp` |
+| C++ | `protocol.cpp`, `error.hpp` | `send_log.hpp`, `vp9.cpp`, `replay_buffer.cpp` | `http.cpp`, `client.cpp`, `reconnect_window.hpp`, `transport.hpp`, `delivery_queue.hpp` | `engine.cpp`, `filter_core.hpp` |
 
 When changing a wire field, add a vector to [the shared protocol fixtures](../../spec/protocol/) and exercise both encoding and decoding. A new socket must acknowledge before replay begins. A repeated acknowledgement alone cannot renew the reconnect window. Keep expensive filter snapshots and timeline formatting outside the lock that protects outbound sequence numbers and replay state.
 
@@ -37,6 +50,8 @@ When changing a wire field, add a vector to [the shared protocol fixtures](../..
 
 ### Changes in alpha.8
 
+- Handle [receive timeouts separately from clean end](#receive-deadlines-and-end-of-stream). Java callers that used zero to wait indefinitely should pass `-1`. In Rust, `receive_event` now returns `Result<Option<StreamEvent>>`. Check the error before matching the event.
+- Construct Java events with the matching record constructor, such as `new StreamEvent.StateStarted(...)`. The four static event factories have been removed.
 - Send images and raw VP9 on separate streams. A mixed send fails locally before assigning a sequence.
 - Use finite, non-negative durations and a minimum confidence between 0 and 1. Question IDs must be unique.
 - Read the last state from the `StateEnded` event after finish. Live yes/no and choice signals become inactive and their current value is cleared.

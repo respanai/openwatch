@@ -61,3 +61,12 @@ lack `client_seq`. Image input is not replayed.
 
 After sending `end`, read through all queued results. An abnormal WebSocket
 closure before `ended` surfaces as a terminal transport error after those results.
+
+## Reading results and events
+
+A receive deadline only limits the current read. Zero checks for an immediately
+available item. An empty open queue reports a timeout. After the queue drains,
+a clean shutdown returns the language's end marker and a failed shutdown reports
+its error on every read. Final state endings follow the live event backlog even
+at capacity. See [receive deadlines](architecture.md#receive-deadlines-and-end-of-stream)
+for the return types and errors in each SDK.

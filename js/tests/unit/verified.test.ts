@@ -74,8 +74,7 @@ it("keeps pending ends when full and appends final ends on close", async () => {
   queue.push(end!);
   queue.push(start!);
   queue.push(start!);
-  queue.push(end!, true);
-  queue.close();
+  queue.close(null, [end!]);
   expect(await queue.receive()).toBe(end);
   expect(await queue.receive()).toBe(start);
   expect(await queue.receive()).toBe(end);
@@ -83,7 +82,7 @@ it("keeps pending ends when full and appends final ends on close", async () => {
 });
 it("removes expired readers and wakes all remaining readers on close", async () => {
   const queue = new BoundedQueue<Error>(1);
-  expect(await queue.receive(1)).toBeNull();
+  await expect(queue.receive(1)).rejects.toMatchObject({ code: "timeout" });
   const first = queue.receive(),
     second = queue.receive(),
     third = queue.receive();
@@ -91,7 +90,10 @@ it("removes expired readers and wakes all remaining readers on close", async () 
     terminal = new Error("closed");
   queue.push(item);
   queue.close(terminal);
-  expect(await Promise.all([first, second, third])).toEqual([item, terminal, terminal]);
+  await expect(first).resolves.toBe(item);
+  await expect(second).rejects.toBe(terminal);
+  await expect(third).rejects.toBe(terminal);
+  await expect(queue.receive(0)).rejects.toBe(terminal);
 });
 afterEach(() => vi.unstubAllEnvs());
 it("prefers explicit credentials, then RESPAN_API_KEY", () => {

@@ -100,7 +100,7 @@ impl Session {
                     self.events
                         .push_preserving(ev, |e| matches!(e, StreamEvent::StateEnded { .. }));
                 }
-                self.results.push_preserving(Ok(frame), Result::is_err);
+                self.results.push_preserving(frame, |_| false);
             }
             ServerMsg::Error { code, message } => {
                 return Err(OpenWatchError::from_server(&code, message))

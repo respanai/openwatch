@@ -1,6 +1,7 @@
 #include "openwatch/client.hpp"
 #include "close_codes.hpp"
 #include "send_log.hpp"
+#include "delivery_queue.hpp"
 #include "reconnect_window.hpp"
 #include "openwatch/vp9.hpp"
 
@@ -21,7 +22,6 @@
 #include <random>
 #include <set>
 #include <thread>
-#include <variant>
 
 namespace openwatch {
 
@@ -42,11 +42,6 @@ std::string build_ws_attach_url(const std::string& ws_url, const std::string& to
 
 using detail::ensure_net_system;
 using detail::default_tls_options;
-
-// ============================================================================
-// LiveStream::Impl
-// ============================================================================
-// Strict lock hierarchy: close_mu -> shared_mu -> loop_mu -> (result_mu | event_mu)
 
 struct LiveStream::Impl {
     enum class WsEventKind {
@@ -69,8 +64,6 @@ struct LiveStream::Impl {
         std::optional<uint64_t> seq;
         std::vector<uint8_t> encoded;
     };
-
-    using ResultItem = std::variant<detail::ReceivedFrame, OpenWatchError>;
 
     OpenWatchClient client;
     CreateStreamResponse created;
@@ -149,17 +142,8 @@ struct LiveStream::Impl {
         return enqueue(log.image(), {std::nullopt, std::move(bytes)});
     }
 
-    // Protected by result_mu: incoming FrameResults or fatal errors + closed flag
-    std::mutex result_mu;
-    std::condition_variable result_cv;
-    std::deque<ResultItem> result_queue;
-    bool result_closed = false;
-
-    // Protected by event_mu: emitted semantic StreamEvents + closed flag
-    std::mutex event_mu;
-    std::condition_variable event_cv;
-    std::deque<StreamEvent> event_queue;
-    bool event_closed = false;
+    detail::DeliveryQueue<detail::ReceivedFrame> results{MAX_RESULT_QUEUE};
+    detail::DeliveryQueue<StreamEvent> events{MAX_EVENT_QUEUE};
 
     // Owned exclusively by initial attach (before worker starts) and then by worker_thread
     std::unique_ptr<ix::WebSocket> ws;
@@ -246,75 +230,6 @@ struct LiveStream::Impl {
             last_err = *err;
         }
         closed = true;
-    }
-
-    std::optional<detail::ReceivedFrame> pop_result(int64_t timeout_ms) {
-        std::unique_lock<std::mutex> lk(result_mu);
-        auto is_ready = [&]() {
-            return !result_queue.empty() || result_closed;
-        };
-        if (timeout_ms < 0) {
-            result_cv.wait(lk, is_ready);
-        } else {
-            result_cv.wait_for(lk, std::chrono::milliseconds(timeout_ms), is_ready);
-        }
-        if (result_queue.empty()) {
-            return std::nullopt;
-        }
-        auto item = std::move(result_queue.front());
-        result_queue.pop_front();
-        lk.unlock();
-
-        if (auto* err = std::get_if<OpenWatchError>(&item)) {
-            throw *err;
-        }
-        return std::get<detail::ReceivedFrame>(std::move(item));
-    }
-
-    void push_result(ResultItem item) {
-        {
-            std::lock_guard<std::mutex> lk(result_mu);
-            while (result_queue.size() >= MAX_RESULT_QUEUE) {
-                auto it = std::find_if(result_queue.begin(), result_queue.end(), [](const ResultItem& r) {
-                    return !std::holds_alternative<OpenWatchError>(r);
-                });
-                if (it == result_queue.end()) break;
-                result_queue.erase(it);
-            }
-            result_queue.push_back(std::move(item));
-        }
-        result_cv.notify_all();
-    }
-
-    void push_events(const std::vector<StreamEvent>& evs, bool preserve_terminal = false) {
-        if (evs.empty()) {
-            return;
-        }
-        {
-            std::lock_guard<std::mutex> lk(event_mu);
-            for (const auto& ev : evs) {
-                if (event_queue.size() >= MAX_EVENT_QUEUE) {
-                    if (preserve_terminal) {
-                        auto it = std::find_if(
-                            event_queue.begin(),
-                            event_queue.end(),
-                            [](const StreamEvent& existing) {
-                                return !std::holds_alternative<StateEnded>(existing);
-                            }
-                        );
-                        if (it != event_queue.end()) {
-                            event_queue.erase(it);
-                        } else {
-                            event_queue.pop_front();
-                        }
-                    } else {
-                        event_queue.pop_front();
-                    }
-                }
-                event_queue.push_back(ev);
-            }
-        }
-        event_cv.notify_all();
     }
 
     OpenWatchError make_ws_close_error(int code, const std::string& reason) const {
@@ -539,8 +454,8 @@ struct LiveStream::Impl {
                 std::lock_guard<std::mutex> lock(owner.engine_mu);
                 emitted = owner.engine.process_frame(frame.fields);
             }
-            owner.push_events(emitted);
-            owner.push_result(std::move(frame));
+            for (auto& ev : emitted) owner.events.push(std::move(ev));
+            owner.results.push(std::move(frame));
         }
 
         bool dispatch(const WsEvent& ev) {
@@ -649,51 +564,33 @@ struct LiveStream::Impl {
             mark_terminal(StreamState::Closed);
         } catch (const OpenWatchError& err) {
             mark_terminal(StreamState::Failed, err);
-            push_result(err);
         } catch (const std::exception& e) {
             OpenWatchError err(ErrorCode::Protocol, std::string("malformed server message: ") + e.what(),
                                std::nullopt, std::nullopt, "protocol_error", false);
             mark_terminal(StreamState::Failed, err);
-            push_result(err);
         }
         if (ws) {
             ws->stop();
             ws.reset();
         }
 
+        std::optional<OpenWatchError> failure;
+        {
+            std::lock_guard lock(shared_mu);
+            failure = last_err;
+        }
         std::vector<StreamEvent> final_events;
         {
-            std::lock_guard<std::mutex> slk(shared_mu);
-            if (stream_state != StreamState::Failed) {
-                stream_state = StreamState::Closed;
-            }
-            closed = true;
-        }
-        {
-            std::lock_guard<std::mutex> lock(engine_mu);
+            std::lock_guard lock(engine_mu);
             final_events = engine.finish("stream_ended");
         }
-        // Preserve terminal state_ended events even if event_queue was full!
-        push_events(final_events, /*preserve_terminal=*/true);
-
-        // Update closed flags UNDER result_mu and event_mu before notifying condvars!
+        events.close(failure, std::move(final_events));
+        results.close(failure);
         {
-            std::lock_guard<std::mutex> lk(loop_mu);
+            std::lock_guard lock(loop_mu);
             worker_done = true;
         }
         done_cv.notify_all();
-
-        {
-            std::lock_guard<std::mutex> lk(result_mu);
-            result_closed = true;
-        }
-        result_cv.notify_all();
-
-        {
-            std::lock_guard<std::mutex> lk(event_mu);
-            event_closed = true;
-        }
-        event_cv.notify_all();
     }
 
     void close_stream() {
@@ -742,16 +639,8 @@ struct LiveStream::Impl {
                 std::lock_guard<std::mutex> lk(loop_mu);
                 worker_done = true;
             }
-            {
-                std::lock_guard<std::mutex> lk(result_mu);
-                result_closed = true;
-            }
-            result_cv.notify_all();
-            {
-                std::lock_guard<std::mutex> lk(event_mu);
-                event_closed = true;
-            }
-            event_cv.notify_all();
+            results.close();
+            events.close();
         }
 
         if (!delete_sent) {
@@ -828,14 +717,14 @@ std::optional<uint64_t> LiveStream::send_image(const std::vector<uint8_t>& bytes
 
 std::optional<FrameResult> LiveStream::receive_result(int64_t timeout_ms) {
     if (!impl_) return std::nullopt;
-    auto raw = impl_->pop_result(timeout_ms);
+    auto raw = impl_->results.receive(timeout_ms);
     if (!raw) return std::nullopt;
     return std::move(raw->result);
 }
 
 std::optional<std::string> LiveStream::receive_result_json(int64_t timeout_ms) {
     if (!impl_) return std::nullopt;
-    auto res = impl_->pop_result(timeout_ms);
+    auto res = impl_->results.receive(timeout_ms);
     if (!res.has_value()) {
         return std::nullopt;
     }
@@ -844,21 +733,7 @@ std::optional<std::string> LiveStream::receive_result_json(int64_t timeout_ms) {
 
 std::optional<StreamEvent> LiveStream::receive_event(int64_t timeout_ms) {
     if (!impl_) return std::nullopt;
-    std::unique_lock<std::mutex> lk(impl_->event_mu);
-    auto is_ready = [&]() {
-        return !impl_->event_queue.empty() || impl_->event_closed;
-    };
-    if (timeout_ms < 0) {
-        impl_->event_cv.wait(lk, is_ready);
-    } else {
-        impl_->event_cv.wait_for(lk, std::chrono::milliseconds(timeout_ms), is_ready);
-    }
-    if (impl_->event_queue.empty()) {
-        return std::nullopt;
-    }
-    auto ev = std::move(impl_->event_queue.front());
-    impl_->event_queue.pop_front();
-    return ev;
+    return impl_->events.receive(timeout_ms);
 }
 
 std::optional<std::string> LiveStream::receive_event_json(int64_t timeout_ms) {

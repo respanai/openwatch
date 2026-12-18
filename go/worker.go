@@ -130,10 +130,7 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 		s.engineMu.Lock()
 		finalEvents := s.engine.Finish("stream_ended")
 		s.engineMu.Unlock()
-		for _, ev := range finalEvents {
-			s.events.push(&ev)
-		}
-		s.events.close(termErr)
+		s.events.close(termErr, finalEvents...)
 		s.results.close(termErr)
 	}()
 
@@ -299,52 +296,26 @@ func (w *streamWorker) receive(ev wsReadEvent, ok, ending bool) bool {
 
 func (w *streamWorker) deliver(msg *serverMsg) error {
 	s := w.Stream
-	input := msg.Seq
-	if msg.ClientSeq != nil {
-		input = *msg.ClientSeq
-	}
-	s.mu.Lock()
-	t := s.log.resultTime(input)
-	s.mu.Unlock()
-	var errPtr *string
-	if len(msg.Error) > 0 && string(msg.Error) != "null" {
-		var sErr string
-		if err := json.Unmarshal(msg.Error, &sErr); err == nil {
-			errPtr = &sErr
-		} else {
-			raw := string(msg.Error)
-			errPtr = &raw
+	for _, ans := range msg.Answers {
+		if err := s.engine.validateAnswerKind(ans); err != nil {
+			return err
 		}
 	}
-	answers := msg.Answers
-	if answers == nil {
-		answers = []Answer{}
-	}
-	fr := &FrameResult{
-		ClientSeq: msg.ClientSeq,
-		Seq:       msg.Seq,
-		T:         t,
-		Answers:   answers,
-		Error:     errPtr,
-		LatencyMS: msg.LatencyMS,
-	}
-
 	s.mu.Lock()
-	// Validate every answer value type matches its declared Question Kind.
-	for _, ans := range answers {
-		if kindErr := s.engine.validateAnswerKind(ans); kindErr != nil {
-			s.mu.Unlock()
-			return kindErr
-		}
-	}
-	// Drop duplicate results (seq < client_ack) BEFORE filter evaluation & delivery.
 	if msg.Seq < s.log.replay.ClientAck() {
 		s.mu.Unlock()
 		return nil
 	}
+	input := msg.Seq
+	if msg.ClientSeq != nil {
+		input = *msg.ClientSeq
+	}
+	t := s.log.resultTime(input)
 	s.log.replay.RecordResultReceived(msg.Seq)
 	newClientAck := s.log.replay.ClientAck()
 	s.mu.Unlock()
+
+	fr := msg.frameResult(t)
 	s.engineMu.Lock()
 	emitted := s.engine.ProcessFrame(fr)
 	s.engineMu.Unlock()
