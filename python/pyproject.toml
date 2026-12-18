@@ -30,7 +30,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-media = ["openwatch-media==0.1.0a7"]
+media = ["openwatch-media==0.1.0a8"]
 
 [project.urls]
 Homepage = "https://openwatch.dev"

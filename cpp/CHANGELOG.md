@@ -1,0 +1,7 @@
+# Changelog
+
+## [0.1.0-alpha.8] (unreleased)
+
+- Use OpenWatchClient, LiveStream and OpenWatchError. Successful send_vp9 calls return a sequence number directly. Binary decoders and replay buffers are internal.
+- StreamEvent is a C++17 variant. Read it with std::visit or std::get_if and serialize it with event_to_json.
+- Connection sessions own retry and replay state. The SDK reports server errors and checks moved-from handles.

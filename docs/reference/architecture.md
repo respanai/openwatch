@@ -39,6 +39,8 @@ The alpha SDKs now keep replay buffers, close-code tables, individual filter mac
 
 ### Python and TypeScript
 
+A custom Python `ws_connect` callable now takes only the attachment URL. The default connector handles the HTTP upgrade and reports its status directly.
+
 Import `Where` and `VerifierContext` from the package root. In Python, use signal selectors such as `door.started`, `door.ended` and `entry.fired` in place of importing `EventSelector` from the root. Both SDKs accept verifiers on state and moment signals. Counts and locations have no onset to verify.
 
 TypeScript's `AnswerValue` contains exactly one answer kind. Pass signal options directly when creating a signal. The SDK normalizes aliases such as `min_conf` internally. The `imageBytes` adapter remains available from `openwatch`.
