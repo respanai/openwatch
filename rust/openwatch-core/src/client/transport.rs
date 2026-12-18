@@ -74,6 +74,9 @@ async fn await_ack(ws: &mut WsStream, deadline: Instant, resuming: bool) -> Resu
                         "stream ended before initial ack: {reason}"
                     )));
                 }
+                Ok(ServerMsg::Error { code, message }) => {
+                    return Err(OpenWatchError::from_server(&code, message))
+                }
                 Ok(ServerMsg::Result { .. }) => {
                     return Err(OpenWatchError::Protocol(
                         "expected initial server ack, received unexpected message".to_string(),

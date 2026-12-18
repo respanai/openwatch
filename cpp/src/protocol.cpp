@@ -54,88 +54,51 @@ bool is_finite_number(const nlohmann::json& v) {
     return std::isfinite(d);
 }
 
-/// Strict validation of a Span-03 v2 FrameResult `answers` array.
-static bool validate_result_answers(const nlohmann::json& answers, std::string& err_out) {
-    if (!answers.is_array()) {
-        err_out = "result.answers must be an array";
-        return false;
+static Answer parse_answer(const nlohmann::json& item) {
+    if (!item.is_object() || !item.contains("question") || !item["question"].is_string() ||
+        item["question"].get_ref<const std::string&>().empty() || !item.contains("value") || !item["value"].is_object()) {
+        throw OpenWatchError(ErrorCode::Protocol, "answer needs a question and value");
     }
-    for (size_t i = 0; i < answers.size(); ++i) {
-        const auto& a = answers[i];
-        if (!a.is_object()) {
-            err_out = "answer[" + std::to_string(i) + "] must be an object";
-            return false;
-        }
-        if (!a.contains("question") || !a["question"].is_string() || a["question"].get<std::string>().empty()) {
-            err_out = "answer[" + std::to_string(i) + "] missing valid string 'question'";
-            return false;
-        }
-        if (a.contains("confidence") && !a["confidence"].is_null() && !is_finite_number(a["confidence"])) {
-            err_out = "answer[" + std::to_string(i) + "].confidence must be a number";
-            return false;
-        }
-        if (!a.contains("value") || !a["value"].is_object()) {
-            err_out = "answer[" + std::to_string(i) + "].value must be a JSON object";
-            return false;
-        }
-        const auto& val = a["value"];
-        if (val.contains("yes_no")) {
-            if (!val["yes_no"].is_boolean()) {
-                err_out = "answer[" + std::to_string(i) + "].value.yes_no must be a boolean";
-                return false;
-            }
-        } else if (val.contains("count")) {
-            if (!is_finite_number(val["count"])) {
-                err_out = "answer[" + std::to_string(i) + "].value.count must be a number";
-                return false;
-            }
-        } else if (val.contains("moment")) {
-            if (!val["moment"].is_boolean()) {
-                err_out = "answer[" + std::to_string(i) + "].value.moment must be a boolean";
-                return false;
-            }
-        } else if (val.contains("choice")) {
-            if (!val["choice"].is_string()) {
-                err_out = "answer[" + std::to_string(i) + "].value.choice must be a string";
-                return false;
-            }
-        } else if (val.contains("points")) {
-            if (!val["points"].is_array()) {
-                err_out = "answer[" + std::to_string(i) + "].value.points must be an array";
-                return false;
-            }
-            for (const auto& pt : val["points"]) {
-                if (!pt.is_object()
-                    || !pt.contains("x") || !is_finite_number(pt["x"])
-                    || !pt.contains("y") || !is_finite_number(pt["y"])) {
-                    err_out = "answer[" + std::to_string(i) + "].value.points contains invalid point";
-                    return false;
-                }
-            }
-        } else if (val.contains("boxes")) {
-            if (!val["boxes"].is_array()) {
-                err_out = "answer[" + std::to_string(i) + "].value.boxes must be an array";
-                return false;
-            }
-            for (const auto& bx : val["boxes"]) {
-                if (!bx.is_object()
-                    || !bx.contains("x0") || !is_finite_number(bx["x0"])
-                    || !bx.contains("y0") || !is_finite_number(bx["y0"])
-                    || !bx.contains("x1") || !is_finite_number(bx["x1"])
-                    || !bx.contains("y1") || !is_finite_number(bx["y1"])) {
-                    err_out = "answer[" + std::to_string(i) + "].value.boxes contains invalid box";
-                    return false;
-                }
-            }
-        } else {
-            err_out = "answer[" + std::to_string(i) + "].value has no recognized answer variant";
-            return false;
-        }
+    const auto& wrapped = item["value"];
+    Answer answer{item["question"], "", nullptr, std::nullopt};
+    if (item.contains("confidence") && !item["confidence"].is_null()) {
+        if (!is_finite_number(item["confidence"])) throw OpenWatchError(ErrorCode::Protocol, "invalid confidence");
+        answer.confidence = item["confidence"].get<double>();
     }
-    return true;
+    for (const char* key : {"yes_no", "count", "moment", "choice", "points", "boxes"}) {
+        if (!wrapped.contains(key)) continue;
+        if (!answer.kind.empty()) throw OpenWatchError(ErrorCode::Protocol, "ambiguous answer kind");
+        answer.kind = key;
+    }
+    if (answer.kind.empty()) throw OpenWatchError(ErrorCode::Protocol, "missing answer kind");
+    const auto& v = wrapped.at(answer.kind);
+    if (answer.kind == "points" || answer.kind == "boxes") {
+        if (!v.is_array()) throw OpenWatchError(ErrorCode::Protocol, "expected locations array");
+        std::vector<Location> locations;
+        locations.reserve(v.size());
+        for (const auto& p : v) {
+            auto coord = [&](const char* key) {
+                if (!p.contains(key) || !is_finite_number(p[key]))
+                    throw OpenWatchError(ErrorCode::Protocol, "invalid location coordinate");
+                return p[key].get<double>();
+            };
+            if (answer.kind == "points") locations.emplace_back(Point{coord("x"), coord("y")});
+            else locations.emplace_back(Box{coord("x0"), coord("y0"), coord("x1"), coord("y1")});
+        }
+        answer.value = std::move(locations);
+    } else if (answer.kind == "count" && is_finite_number(v)) {
+        answer.value = v.get<double>();
+    } else if (answer.kind == "choice" && v.is_string()) {
+        answer.value = v.get<std::string>();
+    } else if ((answer.kind == "yes_no" || answer.kind == "moment") && v.is_boolean()) {
+        answer.value = v.get<bool>();
+    } else {
+        throw OpenWatchError(ErrorCode::Protocol, "invalid answer value for " + answer.kind);
+    }
+    return answer;
 }
 
-nlohmann::json parse_result(nlohmann::json fields) {
+ReceivedFrame parse_result(nlohmann::json fields) {
     if (!fields.contains("seq") || !fields["seq"].is_number_unsigned()) {
         throw OpenWatchError(ErrorCode::Protocol, "expected non-negative result seq");
     }
@@ -147,10 +110,12 @@ nlohmann::json parse_result(nlohmann::json fields) {
     auto& error = fields["error"];
     if (!error.is_null() && !error.is_string()) error = error.dump();
     if (!fields.contains("answers") && !error.is_null()) fields["answers"] = nlohmann::json::array();
-    std::string reason;
-    if (!validate_result_answers(fields["answers"], reason)) {
-        throw OpenWatchError(ErrorCode::Protocol, reason);
-    }
+    if (!fields["answers"].is_array()) throw OpenWatchError(ErrorCode::Protocol, "expected answers array");
+    FrameResult frame{};
+    frame.seq = fields.at("seq");
+    frame.latency_ms = latency;
+    if (!error.is_null()) frame.error = error.get<std::string>();
+    for (const auto& item : fields["answers"]) frame.answers.push_back(parse_answer(item));
     nlohmann::json result{
         {"seq", fields["seq"]}, {"latency_ms", latency},
         {"answers", std::move(fields["answers"])}, {"error", std::move(error)},
@@ -159,9 +124,10 @@ nlohmann::json parse_result(nlohmann::json fields) {
         if (!fields["client_seq"].is_number_unsigned()) {
             throw OpenWatchError(ErrorCode::Protocol, "invalid client_seq");
         }
-        result["client_seq"] = fields["client_seq"];
+        frame.client_seq = fields["client_seq"].get<uint64_t>();
+        result["client_seq"] = *frame.client_seq;
     }
-    return result;
+    return {std::move(frame), std::move(result)};
 }
 
 
@@ -273,8 +239,7 @@ static void validate_fields(const nlohmann::json& config) {
     if (config.contains("res") && !config["res"].is_number_integer()) {
         throw OpenWatchError(ErrorCode::InvalidConfig, "res must be an integer > 0");
     }
-    int res = config.contains("res") ? config["res"].get<int>() : 640;
-    if (res <= 0 || res > 65535) {
+    if (config.contains("res") && (config["res"] <= 0 || config["res"] > 65535)) {
         throw OpenWatchError(ErrorCode::InvalidConfig, "res must be > 0");
     }
     if (!config.contains("questions") || !config["questions"].is_array() || config["questions"].empty()) {
@@ -470,28 +435,6 @@ static Value typed_value(const nlohmann::json& value) {
 Values detail::typed_values(const nlohmann::json& fields) {
     Values out;
     for (const auto& item : fields.items()) out.emplace(item.key(), typed_value(item.value()));
-    return out;
-}
-
-FrameResult detail::typed_result(const nlohmann::json& fields) {
-    FrameResult out{};
-    out.seq = fields.at("seq");
-    out.t = fields.at("t");
-    out.latency_ms = fields.at("latency_ms");
-    if (fields.contains("client_seq")) out.client_seq = fields.at("client_seq").get<uint64_t>();
-    if (fields.at("error").is_string()) out.error = fields.at("error").get<std::string>();
-    for (const auto& item : fields.at("answers")) {
-        const auto& wrapped = item.at("value");
-        for (const char* kind : {"yes_no", "count", "moment", "choice", "points", "boxes"}) {
-            if (!wrapped.contains(kind)) continue;
-            Answer answer{item.at("question"), kind, typed_value(wrapped.at(kind)), std::nullopt};
-            if (item.contains("confidence") && item.at("confidence").is_number()) {
-                answer.confidence = item.at("confidence").get<double>();
-            }
-            out.answers.push_back(std::move(answer));
-            break;
-        }
-    }
     return out;
 }
 

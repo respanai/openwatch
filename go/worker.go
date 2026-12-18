@@ -10,31 +10,116 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// One worker owns the active socket, its reader and the replay watermark.
+type streamWorker struct {
+	*Stream
+	conn         *websocket.Conn
+	readerCancel chan struct{}
+	readCh       <-chan wsReadEvent
+	readerDone   <-chan struct{}
+	imageBase    uint64
+	reconnecting bool
+	retryWindow  reconnectWindow
+	hasReplayed  bool
+	replayedUpTo uint64
+}
+
+func (w *streamWorker) detach() {
+	if w.readerCancel != nil {
+		close(w.readerCancel)
+		w.readerCancel = nil
+	}
+	if w.conn != nil {
+		_ = w.conn.Close()
+		w.conn = nil
+	}
+	if w.readerDone != nil {
+		<-w.readerDone
+		w.readerDone = nil
+	}
+	w.readCh = nil
+}
+
+func (w *streamWorker) retry() {
+	s := w.Stream
+	w.reconnecting = true
+	s.mu.Lock()
+	w.retryWindow.begin(s.log.replay)
+	s.mu.Unlock()
+	s.transition(StreamStateReconnecting, nil)
+}
+
+func (w *streamWorker) reconnect(closeCtx context.Context) bool {
+	s := w.Stream
+	w.detach()
+	next, last, err := s.resume(closeCtx, w.retryWindow.deadline, w.imageBase)
+	if closeCtx.Err() != nil || (next == nil && err == nil) {
+		if next != nil {
+			_ = next.Close()
+		}
+		s.mu.Lock()
+		pending := len(s.outbound) > 0 || s.log.replay.nextSeq > max(s.log.replay.ServerAck(), s.log.replay.ClientAck())
+		s.mu.Unlock()
+		if pending && closeCtx.Err() != nil {
+			s.transition(StreamStateFailed, fmt.Errorf("%w: closed with undelivered frames", ErrTransport))
+		} else {
+			s.transition(StreamStateClosed, nil)
+		}
+		return false
+	}
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("%w: failed to reconnect within hold_seconds (%s)", ErrTransport, w.retryWindow.hold)
+		}
+		s.transition(StreamStateFailed, err)
+		return false
+	}
+	if last != nil && (!w.hasReplayed || *last > w.replayedUpTo) {
+		w.replayedUpTo = *last
+		w.hasReplayed = true
+	}
+	w.conn = next
+	w.readerCancel = make(chan struct{})
+	w.readCh, w.readerDone = startWSReader(w.conn, s.client.pongTimeout, w.readerCancel)
+	w.retryWindow.attached(s.ServerAck())
+	s.transition(StreamStateOpen, nil)
+	w.reconnecting = false
+	return true
+}
+
+func (w *streamWorker) write(cmd outboundCmd, deadline time.Time) error {
+	if cmd.seq != nil && w.hasReplayed && *cmd.seq <= w.replayedUpTo {
+		return nil
+	}
+	if cmd.seq == nil {
+		w.imageBase++
+	}
+	if deadline.IsZero() {
+		deadline = time.Now().Add(defaultWSWriteTimeout)
+	}
+	if err := w.conn.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	return w.conn.WriteMessage(websocket.BinaryMessage, cmd.encoded)
+}
+
+func (w *streamWorker) sendEnd(deadline time.Time) error {
+	if err := w.conn.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	payload, err := json.Marshal(newClientEnd())
+	if err != nil {
+		return err
+	}
+	return w.conn.WriteMessage(websocket.TextMessage, payload)
+}
+
 func (s *Stream) runLoop(initialConn *websocket.Conn) {
 	defer close(s.workerDone)
-
-	conn := initialConn
-	readerCancel := make(chan struct{})
-	readCh, readerDone := startWSReader(conn, s.client.pongTimeout, readerCancel)
-
-	closeConn := func() {
-		if readerCancel != nil {
-			close(readerCancel)
-			readerCancel = nil
-		}
-		if conn != nil {
-			_ = conn.Close()
-			conn = nil
-		}
-		if readerDone != nil {
-			<-readerDone
-			readerDone = nil
-		}
-		readCh = nil
-	}
-
+	w := streamWorker{Stream: s, conn: initialConn, readerCancel: make(chan struct{}), retryWindow: newReconnectWindow(int64(s.created.HoldSeconds))}
+	w.readCh, w.readerDone = startWSReader(initialConn, s.client.pongTimeout, w.readerCancel)
 	defer func() {
-		closeConn()
+		w.detach()
 		s.mu.Lock()
 		if s.state != StreamStateFailed {
 			s.state = StreamStateClosed
@@ -45,33 +130,19 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 		s.engineMu.Lock()
 		finalEvents := s.engine.Finish("stream_ended")
 		s.engineMu.Unlock()
-		for _, ev := range finalEvents {
-			s.events.push(&ev)
-		}
-		s.events.close(termErr)
+		s.events.close(termErr, finalEvents...)
 		s.results.close(termErr)
 	}()
 
-	ackTicker := time.NewTicker(DefaultAckInterval)
+	var lastSentAck uint64
+	var endTimer *time.Timer
+	var endTimerC <-chan time.Time
+	var drainDeadline time.Time
+	ackTicker := time.NewTicker(defaultAckInterval)
 	defer ackTicker.Stop()
 
 	pingTicker := time.NewTicker(s.client.pingInterval)
 	defer pingTicker.Stop()
-
-	var (
-		lastSentAck       uint64
-		imageBase         uint64
-		ending            bool
-		endTimer          *time.Timer
-		endTimerC         <-chan time.Time
-		reconnecting      bool
-		reconnectDeadline time.Time
-		lastAttachedAt    = time.Now()
-		preDropServerAck  uint64
-		preDropClientAck  uint64
-		hasReplayed       bool
-		replayedUpTo      uint64
-	)
 	defer func() {
 		if endTimer != nil {
 			endTimer.Stop()
@@ -88,126 +159,41 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 		}
 	}()
 
-	holdSecs := s.created.HoldSeconds
-	if holdSecs < 1 {
-		holdSecs = 1
-	}
-
 	endCh := s.endReqCh
-
-	enterReconnect := func() {
-		reconnecting = true
-		// If the connection stayed attached and healthy for at least hold_seconds,
-		// grant a fresh reconnect budget even on an idle stream without ack progress.
-		if !reconnectDeadline.IsZero() && !lastAttachedAt.IsZero() &&
-			time.Since(lastAttachedAt) >= time.Duration(holdSecs)*time.Second {
-			reconnectDeadline = time.Time{}
-		}
-		if reconnectDeadline.IsZero() {
-			reconnectDeadline = time.Now().Add(time.Duration(holdSecs) * time.Second)
-			s.mu.Lock()
-			preDropServerAck = s.replay.ServerAck()
-			preDropClientAck = s.replay.ClientAck()
-			s.mu.Unlock()
-		}
-		s.transition(StreamStateReconnecting, nil)
-	}
-
+	outbound := s.outbound
 	for {
-		if reconnecting {
-			closeConn()
-			if ending {
-				s.transition(StreamStateClosed, nil)
-				return
-			}
-
-			next, last, err := s.resume(closeCtx, reconnectDeadline, imageBase)
-			if closeCtx.Err() != nil || (next == nil && err == nil) {
-				if next != nil {
-					_ = next.Close()
-				}
-				s.transition(StreamStateClosed, nil)
-				return
-			}
-			if err != nil {
-				if errors.Is(err, context.DeadlineExceeded) {
-					err = fmt.Errorf("%w: failed to reconnect within hold_seconds (%ds)", ErrTransport, holdSecs)
-				}
-				s.transition(StreamStateFailed, err)
-				return
-			}
-			if last != nil && (!hasReplayed || *last > replayedUpTo) {
-				replayedUpTo = *last
-				hasReplayed = true
-			}
-			conn = next
-			readerCancel = make(chan struct{})
-			readCh, readerDone = startWSReader(conn, s.client.pongTimeout, readerCancel)
-			lastAttachedAt = time.Now()
-			if s.ServerAck() > preDropServerAck {
-				reconnectDeadline = time.Time{}
-			}
-			s.transition(StreamStateOpen, nil)
-			reconnecting = false
+		if w.reconnecting && !w.reconnect(closeCtx) {
+			return
 		}
-
-		// When ending, outbound frames have already been flushed.
-		var outboundNotify <-chan struct{}
-		if !ending {
-			outboundNotify = s.outbound.notify
+		if endTimer != nil && outbound != nil && len(outbound) == 0 {
+			if err := w.sendEnd(drainDeadline); err != nil {
+				s.transition(StreamStateFailed, fmt.Errorf("%w: failed to send end: %v", ErrTransport, err))
+				return
+			}
+			outbound = nil
 		}
-
 		select {
 		case <-endCh:
-			ending = true
 			endCh = nil
-			s.transition(StreamStateClosing, nil)
-
-			// Flush all accepted outbound frames before sending {"type":"end"}.
-			if conn != nil {
-				pending := s.outbound.drainAll()
-				flushOK := true
-				for _, cmd := range pending {
-					if cmd.seq != nil && hasReplayed && *cmd.seq <= replayedUpTo {
-						continue
-					}
-					if err := writeWithDeadline(conn, websocket.BinaryMessage, cmd.encoded); err != nil {
-						flushOK = false
-						break
-					}
-				}
-				if !flushOK {
-					s.transition(StreamStateFailed, fmt.Errorf("%w: failed to flush frames", ErrTransport))
-					return
-				}
-				if payload, err := json.Marshal(NewClientEnd()); err == nil {
-					if err := writeWithDeadline(conn, websocket.TextMessage, payload); err != nil {
-						s.transition(StreamStateFailed, fmt.Errorf("%w: failed to send end", ErrTransport))
-						return
-					}
-				}
-			}
-			if endTimer == nil {
-				endTimer = time.NewTimer(DefaultEndDrainTimeout)
-				endTimerC = endTimer.C
-			}
-
+			drainDeadline = s.drainDeadline
+			endTimer = time.NewTimer(time.Until(drainDeadline))
+			endTimerC = endTimer.C
 		case <-endTimerC:
-			s.transition(StreamStateClosed, nil)
+			s.transition(StreamStateFailed, fmt.Errorf("%w: drain timed out", ErrTransport))
 			return
 
 		case <-ackTicker.C:
-			if ending || conn == nil {
+			if endTimer != nil {
 				continue
 			}
 			s.mu.Lock()
-			curAck := s.replay.ClientAck()
+			curAck := s.log.replay.ClientAck()
 			s.mu.Unlock()
 			if curAck > lastSentAck {
-				payload, err := json.Marshal(NewClientAck(curAck))
+				payload, err := json.Marshal(newClientAck(curAck))
 				if err == nil {
-					if err := writeWithDeadline(conn, websocket.TextMessage, payload); err != nil {
-						enterReconnect()
+					if err := writeWithDeadline(w.conn, websocket.TextMessage, payload); err != nil {
+						w.retry()
 					} else {
 						lastSentAck = curAck
 					}
@@ -215,160 +201,130 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 			}
 
 		case <-pingTicker.C:
-			if ending || conn == nil {
+			if endTimer != nil {
 				continue
 			}
-			if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(DefaultWSWriteTimeout)); err != nil {
-				enterReconnect()
+			if err := w.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(defaultWSWriteTimeout)); err != nil {
+				w.retry()
 			}
 
-		case <-outboundNotify:
-			cmd, ok := s.outbound.pop()
-			if !ok || conn == nil {
-				continue
-			}
-			// Skip queued frames already transmitted by reconnect replay.
-			if cmd.seq != nil && hasReplayed && *cmd.seq <= replayedUpTo {
-				continue
-			}
-			if cmd.seq == nil {
-				imageBase++
-			}
-			if err := writeWithDeadline(conn, websocket.BinaryMessage, cmd.encoded); err != nil {
-				enterReconnect()
-			}
-
-		case ev, ok := <-readCh:
-			if !ok {
-				if ending {
-					s.transition(StreamStateFailed, fmt.Errorf("%w: connection lost during drain", ErrTransport))
-					return
-				}
-				enterReconnect()
-				continue
-			}
-			if ev.err != nil {
-				if ending && !websocket.IsCloseError(ev.err, websocket.CloseNormalClosure) {
-					s.transition(StreamStateFailed, fmt.Errorf("%w: connection lost during drain: %v", ErrTransport, ev.err))
-					return
-				}
-				var ce *websocket.CloseError
-				if errors.As(ev.err, &ce) {
-					action := ClassifyCloseCode(ce.Code)
-					if action == CloseActionCleanEnd {
-						s.transition(StreamStateClosed, nil)
-						return
-					}
-					if action.Retryable() {
-						enterReconnect()
-						continue
-					}
-					s.transition(StreamStateFailed, closeErrorToAPIError(ce))
-					return
-				}
-				enterReconnect()
-				continue
-			}
-
-			if ev.msgType != websocket.TextMessage {
-				continue
-			}
-			// Strictly validate incoming server JSON; fail stream on malformed message.
-			msg, err := ParseServerMsg(ev.data)
-			if err != nil {
-				s.transition(StreamStateFailed, err)
-				return
-			}
-			switch msg.Type {
-			case "ack":
-				s.mu.Lock()
-				s.replay.ApplyServerAck(msg.Seq)
-				newServerAck := s.replay.ServerAck()
-				s.mu.Unlock()
-				if !reconnectDeadline.IsZero() && newServerAck > preDropServerAck {
-					reconnectDeadline = time.Time{}
-				}
-			case "dropped":
-				s.mu.Lock()
-				if s.droppedFrames == nil {
-					s.droppedFrames = make(map[string]uint64)
-				}
-				s.droppedFrames[msg.Reason] += msg.Count
-				s.mu.Unlock()
-			case "result":
-				input := msg.Seq
-				if msg.ClientSeq != nil {
-					input = *msg.ClientSeq
-				}
-				s.mu.Lock()
-				tMS, haveTime := s.timestamps[input]
-				s.mu.Unlock()
-				if !haveTime {
-					tMS = uint64(time.Since(s.started).Milliseconds())
-				}
-				t := float64(tMS) / 1000
-				var errPtr *string
-				if len(msg.Error) > 0 && string(msg.Error) != "null" {
-					var sErr string
-					if err := json.Unmarshal(msg.Error, &sErr); err == nil {
-						errPtr = &sErr
-					} else {
-						raw := string(msg.Error)
-						errPtr = &raw
-					}
-				}
-				answers := msg.Answers
-				if answers == nil {
-					answers = []Answer{}
-				}
-				fr := &FrameResult{
-					ClientSeq: msg.ClientSeq,
-					Seq:       msg.Seq,
-					T:         t,
-					Answers:   answers,
-					Error:     errPtr,
-					LatencyMS: msg.LatencyMS,
-				}
-
-				s.mu.Lock()
-				// Validate every answer value type matches its declared Question Kind.
-				for _, ans := range answers {
-					if kindErr := s.engine.ValidateAnswerKind(ans); kindErr != nil {
-						s.mu.Unlock()
-						s.transition(StreamStateFailed, kindErr)
-						return
-					}
-				}
-				// Drop duplicate results (seq < client_ack) BEFORE filter evaluation & delivery.
-				if msg.Seq < s.replay.ClientAck() {
-					s.mu.Unlock()
-					continue
-				}
-				s.replay.RecordResultReceived(msg.Seq)
-				newClientAck := s.replay.ClientAck()
-				s.mu.Unlock()
-				s.engineMu.Lock()
-				emitted := s.engine.ProcessFrame(fr)
-				s.engineMu.Unlock()
-
-				// Reset persistent hold deadline only on genuine forward progress.
-				if !reconnectDeadline.IsZero() && newClientAck > preDropClientAck {
-					reconnectDeadline = time.Time{}
-				}
-
-				for _, sev := range emitted {
-					s.events.push(&sev)
-				}
-				s.results.push(fr)
-			case "ended":
+		case cmd := <-outbound:
+			if err := w.write(cmd, drainDeadline); err != nil {
 				if endTimer != nil {
-					endTimer.Stop()
+					s.transition(StreamStateFailed, fmt.Errorf("%w: failed to flush frame: %v", ErrTransport, err))
+					return
 				}
-				s.transition(StreamStateClosed, nil)
+				w.retry()
+			}
+		case ev, ok := <-w.readCh:
+			if !w.receive(ev, ok, endTimer != nil) {
 				return
-			case ServerMsgTypeUnknown:
-				// Ignore forward-compatible unrecognized server message types cleanly.
 			}
 		}
 	}
+}
+
+func (w *streamWorker) receive(ev wsReadEvent, ok, ending bool) bool {
+	s := w.Stream
+	if !ok {
+		if ending {
+			s.transition(StreamStateFailed, fmt.Errorf("%w: connection lost during drain", ErrTransport))
+			return false
+		}
+		w.retry()
+		return true
+	}
+	if ev.err != nil {
+		var ce *websocket.CloseError
+		if errors.As(ev.err, &ce) {
+			action := classifyCloseCode(ce.Code)
+			if action == closeActionCleanEnd {
+				s.transition(StreamStateClosed, nil)
+				return false
+			}
+			if action.Retryable() && !ending {
+				w.retry()
+				return true
+			}
+			if !action.Retryable() {
+				s.transition(StreamStateFailed, closeErrorToAPIError(ce))
+				return false
+			}
+		}
+		if ending {
+			s.transition(StreamStateFailed, fmt.Errorf("%w: connection lost during drain: %v", ErrTransport, ev.err))
+			return false
+		}
+		w.retry()
+		return true
+	}
+
+	if ev.msgType != websocket.TextMessage {
+		return true
+	}
+	// Strictly validate incoming server JSON; fail stream on malformed message.
+	msg, err := parseServerMsg(ev.data)
+	if err != nil {
+		s.transition(StreamStateFailed, err)
+		return false
+	}
+	switch msg.Type {
+	case "ack":
+		s.mu.Lock()
+		s.log.replay.ApplyServerAck(msg.Seq)
+		newServerAck := s.log.replay.ServerAck()
+		s.mu.Unlock()
+		w.retryWindow.progress(0, newServerAck)
+	case "dropped":
+		s.mu.Lock()
+		if s.droppedFrames == nil {
+			s.droppedFrames = make(map[string]uint64)
+		}
+		s.droppedFrames[msg.Reason] += msg.Count
+		s.mu.Unlock()
+	case "result":
+		if err := w.deliver(msg); err != nil {
+			s.transition(StreamStateFailed, err)
+			return false
+		}
+	case "ended":
+		s.transition(StreamStateClosed, nil)
+		return false
+	}
+	return true
+}
+
+func (w *streamWorker) deliver(msg *serverMsg) error {
+	s := w.Stream
+	for _, ans := range msg.Answers {
+		if err := s.engine.validateAnswerKind(ans); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	if msg.Seq < s.log.replay.ClientAck() {
+		s.mu.Unlock()
+		return nil
+	}
+	input := msg.Seq
+	if msg.ClientSeq != nil {
+		input = *msg.ClientSeq
+	}
+	t := s.log.resultTime(input)
+	s.log.replay.RecordResultReceived(msg.Seq)
+	newClientAck := s.log.replay.ClientAck()
+	s.mu.Unlock()
+
+	fr := msg.frameResult(t)
+	s.engineMu.Lock()
+	emitted := s.engine.ProcessFrame(fr)
+	s.engineMu.Unlock()
+
+	w.retryWindow.progress(newClientAck, 0)
+
+	for _, sev := range emitted {
+		s.events.push(&sev)
+	}
+	s.results.push(fr)
+	return nil
 }

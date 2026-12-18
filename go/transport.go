@@ -34,7 +34,7 @@ func buildWSAttachURL(wsURL, token string, ack, imageBase, imageElapsedMS uint64
 }
 
 func writeWithDeadline(conn *websocket.Conn, msgType int, data []byte) error {
-	if err := conn.SetWriteDeadline(time.Now().Add(DefaultWSWriteTimeout)); err != nil {
+	if err := conn.SetWriteDeadline(time.Now().Add(defaultWSWriteTimeout)); err != nil {
 		return err
 	}
 	return conn.WriteMessage(msgType, data)
@@ -42,7 +42,7 @@ func writeWithDeadline(conn *websocket.Conn, msgType int, data []byte) error {
 
 func configureWSKeepalive(conn *websocket.Conn, pongTimeout time.Duration) {
 	if pongTimeout <= 0 {
-		pongTimeout = DefaultWSPongTimeout
+		pongTimeout = defaultWSPongTimeout
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(pongTimeout))
 	conn.SetPongHandler(func(string) error {
@@ -125,7 +125,7 @@ func dialWSWithCancel(ctx context.Context, base *websocket.Dialer, urlStr string
 
 // readAttachMessage skips extension messages on both initial attach and resume.
 // Only one reader owns conn. Interrupt its underlying socket on cancellation.
-func readAttachMessage(ctx context.Context, conn *websocket.Conn) (*ServerMsg, error) {
+func readAttachMessage(ctx context.Context, conn *websocket.Conn) (*serverMsg, error) {
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetReadDeadline(dl)
 	}
@@ -145,11 +145,11 @@ func readAttachMessage(ctx context.Context, conn *websocket.Conn) (*ServerMsg, e
 		if mt != websocket.TextMessage {
 			return nil, fmt.Errorf("%w: expected text during attach, got opcode %d", ErrProtocol, mt)
 		}
-		msg, err := ParseServerMsg(data)
+		msg, err := parseServerMsg(data)
 		if err != nil {
 			return nil, err
 		}
-		if msg.Type != ServerMsgTypeUnknown {
+		if msg.Type != serverMsgTypeUnknown && msg.Type != "dropped" {
 			return msg, nil
 		}
 	}
@@ -159,8 +159,8 @@ func readAttachMessage(ctx context.Context, conn *websocket.Conn) (*ServerMsg, e
 func connectAndAwaitAck(ctx context.Context, client *Client, url string, resume bool) (*websocket.Conn, uint64, error) {
 	connectCtx := ctx
 	var cancelConnect context.CancelFunc
-	if dl, ok := ctx.Deadline(); !ok || time.Until(dl) > DefaultWSConnectTimeout {
-		connectCtx, cancelConnect = context.WithTimeout(ctx, DefaultWSConnectTimeout)
+	if dl, ok := ctx.Deadline(); !ok || time.Until(dl) > defaultWSConnectTimeout {
+		connectCtx, cancelConnect = context.WithTimeout(ctx, defaultWSConnectTimeout)
 		defer cancelConnect()
 	}
 
@@ -170,7 +170,7 @@ func connectAndAwaitAck(ctx context.Context, client *Client, url string, resume 
 			body, _ := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
 			if resp.StatusCode >= 400 {
-				return nil, 0, ParseHTTPError(resp.StatusCode, string(body))
+				return nil, 0, parseHTTPError(resp.StatusCode, string(body))
 			}
 		}
 		return nil, 0, fmt.Errorf("%w: WebSocket connect failed: %w", ErrTransport, err)
@@ -181,7 +181,7 @@ func connectAndAwaitAck(ctx context.Context, client *Client, url string, resume 
 		_ = conn.Close()
 		var ce *websocket.CloseError
 		if errors.As(err, &ce) {
-			if resume && ClassifyCloseCode(ce.Code) == CloseActionCleanEnd {
+			if resume && classifyCloseCode(ce.Code) == closeActionCleanEnd {
 				return nil, 0, nil
 			}
 			return nil, 0, closeErrorToAPIError(ce)
@@ -222,20 +222,19 @@ func attachStream(
 	}
 	configureWSKeepalive(conn, client.pongTimeout)
 
-	replay := NewDefaultReplayBuffer()
+	replay := newDefaultReplayBuffer()
 	replay.ApplyServerAck(seq)
 
 	s := &Stream{
-		client:  client,
-		id:      created.ID,
-		started: time.Now(), timestamps: make(map[uint64]uint64),
+		client:     client,
+		id:         created.ID,
 		created:    created,
-		replay:     replay,
+		log:        newSendLog(replay),
 		engine:     engine,
 		state:      StreamStateOpen,
-		outbound:   newOutboundQueue(MaxOutboundQueueSize),
-		results:    newBoundedQueue[FrameResult](MaxResultQueueSize),
-		events:     newEventQueue(MaxEventQueueSize),
+		outbound:   make(chan outboundCmd, maxOutboundQueueSize),
+		results:    newBoundedQueue[FrameResult](maxResultQueueSize),
+		events:     newEventQueue(maxEventQueueSize),
 		endReqCh:   make(chan struct{}),
 		workerDone: make(chan struct{}),
 		closeDone:  make(chan struct{}),
@@ -284,12 +283,12 @@ func closeErrorToAPIError(ce *websocket.CloseError) *APIError {
 	if msg == "" {
 		msg = fmt.Sprintf("WebSocket closed with code %d", ce.Code)
 	}
-	errType, retryable := ErrorTypeFromWSClose(ce.Code)
+	policy := closePolicy(ce.Code)
 	return &APIError{
 		WSCode:    ce.Code,
-		Code:      ErrorCodeFromWSClose(ce.Code),
-		Type:      errType,
+		Code:      policy.code,
+		Type:      policy.kind,
 		Message:   msg,
-		retryable: retryable,
+		retryable: policy.action.Retryable(),
 	}
 }

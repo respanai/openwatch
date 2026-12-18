@@ -16,7 +16,7 @@ import java.util.List;
  *   <li>Capacity eviction drops the oldest whole GOP whenever possible.</li>
  * </ul>
  */
-public final class ReplayBuffer {
+final class ReplayBuffer {
     /** Default maximum buffered bytes (~40 MiB). */
     public static final int DEFAULT_MAX_BUFFER_BYTES = 40 * 1024 * 1024;
 

@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0a8] (unreleased)
+
+- Receive deadlines now raise `TimeoutError`. A zero wait polls the queue. Only clean end returns `None`.
+- Import Where and VerifierContext from openwatch. Use selectors on signals. Custom WebSocket connectors now receive only the attachment URL.
+- Rejected states remain hidden and respect the off debounce. Brief negative samples no longer cause repeated verification.
+- Preserve queued events when closing and propagate terminal errors to readers. HTTP upgrade failures keep their status and retry information.
+
 ## [0.1.0a7]
 
 - Breaking change. Use `OpenWatch.connect` for streaming. The old session client, upload and follow-up question APIs have been removed. Replace `V3Client` with `OpenWatch`.

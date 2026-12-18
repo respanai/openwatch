@@ -50,6 +50,8 @@ describe notifications received by this SDK. A disconnect may prevent delivery.
 
 SDK reconnect attempts start after 200 ms. The delay doubles up to 3 seconds and stays within the server hold window.
 
+The first accepted input fixes the stream mode. Sending encoded images and raw VP9 on the same stream is invalid. A rejected input consumes no sequence number.
+
 On transparent reconnects, `image_elapsed_ms` carries the elapsed time and `image_base` counts previous image send attempts,
 including skipped images and excluding queued images still awaiting their first
 send. The receiver adds this offset to the new socket's input indices. A retained
@@ -59,3 +61,12 @@ lack `client_seq`. Image input is not replayed.
 
 After sending `end`, read through all queued results. An abnormal WebSocket
 closure before `ended` surfaces as a terminal transport error after those results.
+
+## Reading results and events
+
+A receive deadline only limits the current read. Zero checks for an immediately
+available item. An empty open queue reports a timeout. After the queue drains,
+a clean shutdown returns the language's end marker and a failed shutdown reports
+its error on every read. Final state endings follow the live event backlog even
+at capacity. See [receive deadlines](architecture.md#receive-deadlines-and-end-of-stream)
+for the return types and errors in each SDK.

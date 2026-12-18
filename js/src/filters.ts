@@ -1,17 +1,9 @@
-import { EventFired, StateStarted, withVerification, type SignalEvent } from "./events.js";
+import { EventFired, StateStarted, type SignalEvent } from "./events.js";
 import { OpenWatchError } from "./error.js";
 import { validateQuestion, type Question } from "./questions.js";
 import { type VerifierContext } from "./signals/base.js";
 import { observation, type Observation } from "./observations.js";
-import {
-  CountSignal,
-  EventSignal,
-  LocationSignal,
-  StateSignal,
-  signalFor,
-  type Signal,
-  type SignalOptions,
-} from "./signals/index.js";
+import { signalFor, StateSignal, type Signal } from "./signals/index.js";
 import { Timeline } from "./timeline.js";
 import {
   type FilterOptions,
@@ -53,98 +45,45 @@ export function prepareFilters(config: StreamConfig): FilterEngine {
   return new FilterEngine(config.questions, config.filters);
 }
 
-function camelKey(key: string): string {
-  return key.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
-}
-
-function normalizeFilterOptions(raw?: FilterOptions): {
-  signalKind?: "event" | "state" | "count" | "location";
-  opts: SignalOptions;
-} {
-  if (!raw) {
-    return { opts: {} };
-  }
-  let signalKind: "event" | "state" | "count" | "location" | undefined;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(raw)) {
-    if (v === undefined) continue;
-    if (k === "signal") {
-      signalKind = v as "event" | "state" | "count" | "location";
-      continue;
-    }
-    out[camelKey(k)] = v;
-  }
-  return { signalKind, opts: out };
-}
+const signalTypes = {
+  yes_no: "state",
+  choice: "state",
+  moment: "event",
+  count: "count",
+  points: "location",
+  boxes: "location",
+} as const;
 
 function answerToObservation(t: number, ans: Answer): Observation {
   const v = ans.value;
-  if ("yes_no" in v) {
+  const base = { t, name: ans.question, source: "span-03", conf: ans.confidence };
+  if (v.points !== undefined) {
+    const pt = v.points[0];
     return observation({
-      t,
-      name: ans.question,
-      kind: "yes_no",
-      value: v.yes_no,
-      source: "span-03",
-      conf: ans.confidence,
-    });
-  }
-  if ("count" in v) {
-    return observation({
-      t,
-      name: ans.question,
-      kind: "count",
-      value: v.count,
-      source: "span-03",
-      conf: ans.confidence,
-    });
-  }
-  if ("choice" in v) {
-    return observation({
-      t,
-      name: ans.question,
-      kind: "choice",
-      value: v.choice,
-      source: "span-03",
-      conf: ans.confidence,
-    });
-  }
-  if ("moment" in v) {
-    const fired = v.moment as boolean;
-    return observation({
-      t,
-      name: ans.question,
-      kind: "moment",
-      value: fired,
-      fired,
-      source: "span-03",
-      conf: ans.confidence,
-    });
-  }
-  if ("points" in v) {
-    const pts = v.points as Array<{ x: number; y: number }>;
-    const first = pts[0];
-    return observation({
-      t,
-      name: ans.question,
+      ...base,
       kind: "points",
-      value: pts,
-      where: first ? { point: [first.x, first.y], box: null } : null,
-      source: "span-03",
-      conf: ans.confidence,
+      value: v.points,
+      where: pt ? { point: [pt.x, pt.y], box: null } : null,
     });
   }
-  const bxs = v.boxes as Array<{ x0: number; y0: number; x1: number; y1: number }>;
-  const first = bxs[0];
-  return observation({
-    t,
-    name: ans.question,
-    kind: "boxes",
-    value: bxs,
-    where: first ? { point: null, box: [first.x0, first.y0, first.x1, first.y1] } : null,
-    source: "span-03",
-    conf: ans.confidence,
-  });
+  if (v.boxes !== undefined) {
+    const box = v.boxes[0];
+    return observation({
+      ...base,
+      kind: "boxes",
+      value: v.boxes,
+      where: box ? { point: null, box: [box.x0, box.y0, box.x1, box.y1] } : null,
+    });
+  }
+  const kind =
+    v.yes_no !== undefined
+      ? "yes_no"
+      : v.count !== undefined
+        ? "count"
+        : v.choice !== undefined
+          ? "choice"
+          : "moment";
+  return observation({ ...base, kind, value: v[kind], fired: v.moment ?? null });
 }
 
 /**
@@ -169,20 +108,12 @@ export class FilterEngine {
       }
     }
     for (const q of validated) {
-      const { signalKind, opts } = normalizeFilterOptions(filters?.[q.id]);
+      const { signal, ...options } = filters?.[q.id] ?? {};
       try {
         if (this.signals.has(q.id)) throw new TypeError("duplicate question id " + q.id);
-        let sig: Signal;
-        if (signalKind === "event") {
-          sig = new EventSignal(q, opts);
-        } else if (signalKind === "state") {
-          sig = new StateSignal(q, opts);
-        } else if (signalKind === "count") {
-          sig = new CountSignal(q, opts);
-        } else if (signalKind === "location") {
-          sig = new LocationSignal(q, opts);
-        } else {
-          sig = signalFor(q, opts);
+        const sig = signalFor(q, options);
+        if (signal !== undefined && signal !== signalTypes[sig.kind]) {
+          throw new TypeError("incompatible signal " + signal + " for " + sig.kind);
         }
         this.signals.set(q.id, sig);
       } catch (err) {
@@ -229,7 +160,21 @@ export class FilterEngine {
           if (signal.requireVerification && !verdict.passed) {
             continue;
           }
-          event = withVerification(event, verdict);
+          if (
+            signal instanceof StateSignal &&
+            event instanceof StateStarted &&
+            signal.kind === "choice" &&
+            signal.requireVerification
+          ) {
+            for (const ended of signal.commitChoice(event)) {
+              this.timeline.addEvent(ended);
+              accepted.push(ended);
+            }
+          }
+          event =
+            event instanceof StateStarted
+              ? new StateStarted({ ...event, verification: verdict })
+              : new EventFired({ ...event, verification: verdict });
         }
         if (
           (event instanceof StateStarted || event instanceof EventFired) &&

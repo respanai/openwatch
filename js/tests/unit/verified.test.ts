@@ -21,12 +21,18 @@ function engine(kind: "moment" | "yes_no") {
     kind === "moment" ? {} : { door: { debounce: 0 } },
   );
 }
-function result(kind: string, active = true, t = 1): FrameResult {
+function result(kind: "moment" | "yes_no", active = true, t = 1): FrameResult {
   return {
     type: "result",
     seq: t,
     t,
-    answers: [{ question: "door", value: { [kind]: active }, confidence: 0.99 }],
+    answers: [
+      {
+        question: "door",
+        value: kind === "moment" ? { moment: active } : { yes_no: active },
+        confidence: 0.99,
+      },
+    ],
   };
 }
 it.each(["moment", "yes_no"] as const)("suppresses rejected %s lifecycles", async (kind) => {
@@ -68,8 +74,7 @@ it("keeps pending ends when full and appends final ends on close", async () => {
   queue.push(end!);
   queue.push(start!);
   queue.push(start!);
-  queue.push(end!, true);
-  queue.close();
+  queue.close(null, [end!]);
   expect(await queue.receive()).toBe(end);
   expect(await queue.receive()).toBe(start);
   expect(await queue.receive()).toBe(end);
@@ -77,7 +82,7 @@ it("keeps pending ends when full and appends final ends on close", async () => {
 });
 it("removes expired readers and wakes all remaining readers on close", async () => {
   const queue = new BoundedQueue<Error>(1);
-  expect(await queue.receive(1)).toBeNull();
+  await expect(queue.receive(1)).rejects.toMatchObject({ code: "timeout" });
   const first = queue.receive(),
     second = queue.receive(),
     third = queue.receive();
@@ -85,7 +90,10 @@ it("removes expired readers and wakes all remaining readers on close", async () 
     terminal = new Error("closed");
   queue.push(item);
   queue.close(terminal);
-  expect(await Promise.all([first, second, third])).toEqual([item, terminal, terminal]);
+  await expect(first).resolves.toBe(item);
+  await expect(second).rejects.toBe(terminal);
+  await expect(third).rejects.toBe(terminal);
+  await expect(queue.receive(0)).rejects.toBe(terminal);
 });
 afterEach(() => vi.unstubAllEnvs());
 it("prefers explicit credentials, then RESPAN_API_KEY", () => {
@@ -120,4 +128,52 @@ it("rejects onset verification on count signals", () => {
   expect(() =>
     filters.getSignal("people")!.verify({ id: "check", type: "yes_no", text: "Open?" }),
   ).toThrow("state or moment");
+});
+
+it("keeps off debounce after a required verification rejects an onset", async () => {
+  const filters = new FilterEngine([{ id: "door", type: "yes_no", text: "Open?" }]);
+  const calls: number[] = [];
+  filters.getSignal("door")!.verify(
+    async (event) => {
+      calls.push(event.t);
+      return { passed: false, source: "check" };
+    },
+    { require: true },
+  );
+  for (let tick = 0; tick < 130; tick++) {
+    const active = tick < 100 ? tick % 10 !== 9 : tick >= 115;
+    const frame = { ...result("yes_no", active, tick), t: tick / 10 };
+    expect(await filters.processVerified(frame, context)).toEqual([]);
+    if (tick < 100) expect(filters.values["door"]).toBeNull();
+  }
+  expect(calls).toEqual([0, 11.5]);
+  expect(filters.timeline.events()).toEqual([]);
+});
+
+it("keeps the admitted choice if verification rejects the replacement", async () => {
+  const f = new FilterEngine(
+    [{ id: "light", text: "color?", type: { choice: ["green", "red"] } }],
+    { light: { debounce: 0 } },
+  );
+  f.getSignal("light")!.verify(
+    async (event) => ({
+      passed: event instanceof StateStarted && event.value === "green",
+      source: "local",
+    }),
+    { require: true },
+  );
+  for (const [t, choice] of ["green", "red", "red"].entries()) {
+    const events = await f.processVerified(
+      {
+        ...result("yes_no"),
+        t,
+        answers: [{ question: "light", value: { choice }, confidence: 1, heatmap: null }],
+      },
+      context,
+    );
+    expect(events).toHaveLength(t === 0 ? 1 : 0);
+    expect(f.values.light).toBe("green");
+  }
+  expect(f.finish()).toHaveLength(1);
+  expect(f.values.light).toBeNull();
 });

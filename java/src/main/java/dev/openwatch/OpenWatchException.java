@@ -15,10 +15,11 @@ public class OpenWatchException extends RuntimeException {
         AUTH("auth"),
         NOT_FOUND("not_found"),
         CONFLICT("conflict"),
-        PROTOCOL("protocol"),
+        PROTOCOL("protocol_error"),
         OUT_OF_CREDITS("out_of_credits"),
         RATE_LIMITED("rate_limited"),
         SERVER_ERROR("server_error"),
+        TIMEOUT("timeout"),
         TRANSPORT("transport"),
         CLOSED("closed");
 
@@ -86,7 +87,7 @@ public class OpenWatchException extends RuntimeException {
     }
 
     private static boolean defaultRetryable(ErrorCode code) {
-        return code == ErrorCode.TRANSPORT
+        return code == ErrorCode.TIMEOUT || code == ErrorCode.TRANSPORT
                 || code == ErrorCode.RATE_LIMITED
                 || code == ErrorCode.SERVER_ERROR;
     }
@@ -151,6 +152,11 @@ public class OpenWatchException extends RuntimeException {
                 ? "WebSocket closed with code " + closeCode
                 : "WebSocket closed with code " + closeCode + ": " + reason;
         return new OpenWatchException(mapped, null, closeCode, action.isRetryable(), detail, null);
+    }
+
+    static OpenWatchException fromServer(String code, String detail) {
+        ErrorCode kind = code == null || code.equals("protocol_error") ? ErrorCode.PROTOCOL : mapApiCode(code, 0);
+        return new OpenWatchException(kind, null, null, false, detail, null);
     }
 
     private static ErrorCode mapApiCode(String apiCode, int status) {

@@ -3,25 +3,25 @@ package openwatch
 import "fmt"
 
 const (
-	// DefaultMaxBufferBytes is the default maximum replay buffer memory (~40 MiB).
-	DefaultMaxBufferBytes = 40 * 1024 * 1024
-	// DefaultMaxBufferFrames is the default maximum buffered frames (3,600 frames = 6 min @ 10fps).
-	DefaultMaxBufferFrames = 3600
+	// defaultMaxBufferBytes is the default maximum replay buffer memory (~40 MiB).
+	defaultMaxBufferBytes = 40 * 1024 * 1024
+	// defaultMaxBufferFrames is the default maximum buffered frames (3,600 frames = 6 min @ 10fps).
+	defaultMaxBufferFrames = 3600
 	minBufferBytes         = 64 * 1024
 )
 
-// BufferedFrame holds one validated VP9 frame in the client replay buffer.
-type BufferedFrame struct {
+// bufferedFrame holds one validated VP9 frame in the client replay buffer.
+type bufferedFrame struct {
 	TMS        uint64
 	Seq        uint64
 	IsKeyframe bool
 	VP9        []byte
 }
 
-// ReplayBuffer retains VP9 frames unacked by the Span-03 v2 controller so reconnects
+// replayBuffer retains VP9 frames unacked by the Span-03 v2 controller so reconnects
 // can replay from a decodable keyframe boundary without frame loss.
-type ReplayBuffer struct {
-	frames           []BufferedFrame
+type replayBuffer struct {
+	frames           []bufferedFrame
 	totalBytes       int
 	maxBytes         int
 	maxFrames        int
@@ -31,49 +31,46 @@ type ReplayBuffer struct {
 	awaitingKeyframe bool
 }
 
-// NewReplayBuffer creates a ReplayBuffer with the given byte and frame capacity caps.
-func NewReplayBuffer(maxBytes, maxFrames int) *ReplayBuffer {
+// newReplayBuffer creates a replayBuffer with the given byte and frame capacity caps.
+func newReplayBuffer(maxBytes, maxFrames int) *replayBuffer {
 	if maxBytes < minBufferBytes {
 		maxBytes = minBufferBytes
 	}
 	if maxFrames < 1 {
 		maxFrames = 1
 	}
-	return &ReplayBuffer{
+	return &replayBuffer{
 		maxBytes:  maxBytes,
 		maxFrames: maxFrames,
 	}
 }
 
-// NewDefaultReplayBuffer creates a ReplayBuffer with DefaultMaxBufferBytes and DefaultMaxBufferFrames.
-func NewDefaultReplayBuffer() *ReplayBuffer {
-	return NewReplayBuffer(DefaultMaxBufferBytes, DefaultMaxBufferFrames)
+// newDefaultReplayBuffer creates a replayBuffer with defaultMaxBufferBytes and defaultMaxBufferFrames.
+func newDefaultReplayBuffer() *replayBuffer {
+	return newReplayBuffer(defaultMaxBufferBytes, defaultMaxBufferFrames)
 }
 
-// NextSeq returns the next sequence number to be assigned.
-func (b *ReplayBuffer) NextSeq() uint64 { return b.nextSeq }
-
 // ServerAck returns the latest server-to-client ack sequence number.
-func (b *ReplayBuffer) ServerAck() uint64 { return b.serverAck }
+func (b *replayBuffer) ServerAck() uint64 { return b.serverAck }
 
 // ClientAck returns the latest client-to-server ack sequence number.
-func (b *ReplayBuffer) ClientAck() uint64 { return b.clientAck }
+func (b *replayBuffer) ClientAck() uint64 { return b.clientAck }
 
 // Len returns the number of currently buffered frames.
-func (b *ReplayBuffer) Len() int { return len(b.frames) }
+func (b *replayBuffer) Len() int { return len(b.frames) }
 
 // IsEmpty reports whether the buffer holds no frames.
-func (b *ReplayBuffer) IsEmpty() bool { return len(b.frames) == 0 }
+func (b *replayBuffer) IsEmpty() bool { return len(b.frames) == 0 }
 
 // TotalBytes returns the total payload bytes currently buffered.
-func (b *ReplayBuffer) TotalBytes() int { return b.totalBytes }
+func (b *replayBuffer) TotalBytes() int { return b.totalBytes }
 
 // Push validates and records a raw VP9 frame, enforcing that seq=0 is a keyframe.
-func (b *ReplayBuffer) Push(vp9 []byte) (uint64, error) {
+func (b *replayBuffer) Push(vp9 []byte) (uint64, error) {
 	return b.pushAt(vp9, 0)
 }
 
-func (b *ReplayBuffer) pushAt(vp9 []byte, tMS uint64) (uint64, error) {
+func (b *replayBuffer) pushAt(vp9 []byte, tMS uint64) (uint64, error) {
 	info, err := ParseVP9Header(vp9)
 	if err != nil {
 		return 0, err
@@ -92,7 +89,7 @@ func (b *ReplayBuffer) pushAt(vp9 []byte, tMS uint64) (uint64, error) {
 	copied := make([]byte, len(vp9))
 	copy(copied, vp9)
 	b.totalBytes += len(copied)
-	b.frames = append(b.frames, BufferedFrame{
+	b.frames = append(b.frames, bufferedFrame{
 		TMS:        tMS,
 		Seq:        seq,
 		IsKeyframe: info.IsKeyframe,
@@ -103,7 +100,7 @@ func (b *ReplayBuffer) pushAt(vp9 []byte, tMS uint64) (uint64, error) {
 }
 
 // RecordResultReceived monotonically advances client_ack to max(client_ack, seq+1).
-func (b *ReplayBuffer) RecordResultReceived(seq uint64) {
+func (b *replayBuffer) RecordResultReceived(seq uint64) {
 	candidate := seq + 1
 	if candidate < seq { // uint64 overflow saturation
 		candidate = ^uint64(0)
@@ -115,7 +112,7 @@ func (b *ReplayBuffer) RecordResultReceived(seq uint64) {
 
 // ApplyServerAck updates server_ack and trims frames strictly below ackSeq,
 // snapping back to the preceding keyframe if ackSeq falls mid-GOP.
-func (b *ReplayBuffer) ApplyServerAck(ackSeq uint64) {
+func (b *replayBuffer) ApplyServerAck(ackSeq uint64) {
 	if ackSeq > b.serverAck {
 		b.serverAck = ackSeq
 	}
@@ -150,7 +147,7 @@ func (b *ReplayBuffer) ApplyServerAck(ackSeq uint64) {
 
 // FramesFrom returns a snapshot of all buffered frames starting at the keyframe
 // at or before fromSeq (for keyframe-aligned reconnect replay).
-func (b *ReplayBuffer) FramesFrom(fromSeq uint64) []BufferedFrame {
+func (b *replayBuffer) FramesFrom(fromSeq uint64) []bufferedFrame {
 	if len(b.frames) == 0 {
 		return nil
 	}
@@ -173,12 +170,12 @@ func (b *ReplayBuffer) FramesFrom(fromSeq uint64) []BufferedFrame {
 			}
 		}
 	}
-	out := make([]BufferedFrame, len(b.frames)-startIdx)
+	out := make([]bufferedFrame, len(b.frames)-startIdx)
 	copy(out, b.frames[startIdx:])
 	return out
 }
 
-func (b *ReplayBuffer) enforceCaps() {
+func (b *replayBuffer) enforceCaps() {
 	for (b.totalBytes > b.maxBytes || len(b.frames) > b.maxFrames) && len(b.frames) > 1 {
 		// Drop the oldest whole GOP (up to the next keyframe) so the head of
 		// the buffer always remains a decodable keyframe.
@@ -214,7 +211,7 @@ func (b *ReplayBuffer) enforceCaps() {
 	}
 }
 
-func (b *ReplayBuffer) dropFront(n int) {
+func (b *replayBuffer) dropFront(n int) {
 	if n <= 0 {
 		return
 	}
@@ -223,7 +220,7 @@ func (b *ReplayBuffer) dropFront(n int) {
 		b.totalBytes = 0
 		return
 	}
-	remaining := make([]BufferedFrame, len(b.frames)-n)
+	remaining := make([]bufferedFrame, len(b.frames)-n)
 	copy(remaining, b.frames[n:])
 	b.frames = remaining
 }

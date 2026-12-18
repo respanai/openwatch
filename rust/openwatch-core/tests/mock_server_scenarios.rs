@@ -119,9 +119,9 @@ async fn mock_scenario_normal() {
     let kf = synthetic_vp9_keyframe(640, 480, &[1, 2, 3]);
     let delta = synthetic_vp9_delta(&[4, 5]);
 
-    assert_eq!(stream.send_vp9(kf).unwrap(), Some(0));
-    assert_eq!(stream.send_vp9(delta.clone()).unwrap(), Some(1));
-    assert_eq!(stream.send_vp9(delta).unwrap(), Some(2));
+    assert_eq!(stream.send_vp9(kf).unwrap(), 0);
+    assert_eq!(stream.send_vp9(delta.clone()).unwrap(), 1);
+    assert_eq!(stream.send_vp9(delta).unwrap(), 2);
 
     let mut seqs = Vec::new();
     for _ in 0..3 {
@@ -312,6 +312,15 @@ async fn mock_scenario_clean_close_1000_rejects_further_sends_p1_p14() {
         .await
         .unwrap();
 
+    assert!(matches!(
+        stream.receive_result(Some(Duration::ZERO)).await,
+        Err(OpenWatchError::Timeout)
+    ));
+    assert!(matches!(
+        stream.receive_event(Some(Duration::from_millis(2))).await,
+        Err(OpenWatchError::Timeout)
+    ));
+
     let kf = synthetic_vp9_keyframe(640, 480, &[1]);
     let delta = synthetic_vp9_delta(&[2]);
 
@@ -392,30 +401,32 @@ async fn mock_scenario_bad_answer_fails_with_protocol_error_p2() {
 async fn mock_scenario_malformed_message_fails_with_protocol_error_p2() {
     let srv = SharedMockServer::start();
     let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
-    let stream = client
-        .connect(
-            scenario_config("malformed_message", door_question(), vec![]),
-            BTreeMap::new(),
-        )
-        .await
-        .unwrap();
+    for scenario in ["malformed_message", "server_error"] {
+        let stream = client
+            .connect(
+                scenario_config(scenario, door_question(), vec![]),
+                BTreeMap::new(),
+            )
+            .await
+            .unwrap();
 
-    let kf = synthetic_vp9_keyframe(640, 480, &[1]);
-    stream.send_vp9(kf).unwrap();
+        let kf = synthetic_vp9_keyframe(640, 480, &[1]);
+        stream.send_vp9(kf).unwrap();
 
-    let err = stream
-        .receive_result(Some(Duration::from_secs(3)))
-        .await
-        .expect_err("malformed_message must fail stream with protocol error");
-    assert!(
-        matches!(err, OpenWatchError::Protocol(_)),
-        "expected Protocol error, got {err:?}"
-    );
-    assert_eq!(stream.state(), StreamState::Failed);
-    assert!(stream.last_error().is_some());
-    assert_eq!(stream.client_ack(), 0);
+        let err = stream
+            .receive_result(Some(Duration::from_secs(3)))
+            .await
+            .expect_err("malformed_message must fail stream with protocol error");
+        assert!(
+            matches!(err, OpenWatchError::Protocol(_)),
+            "expected Protocol error, got {err:?}"
+        );
+        assert_eq!(stream.state(), StreamState::Failed);
+        assert!(stream.last_error().is_some());
+        assert_eq!(stream.client_ack(), 0);
 
-    stream.close().await.unwrap();
+        stream.close().await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -497,11 +508,11 @@ async fn p6_max_fps_does_not_drop_already_encoded_vp9_frames() {
     let kf = synthetic_vp9_keyframe(640, 480, &[1]);
     let delta = synthetic_vp9_delta(&[2]);
 
-    assert_eq!(stream.send_vp9(kf).unwrap(), Some(0));
+    assert_eq!(stream.send_vp9(kf).unwrap(), 0);
     assert!(!stream.should_send());
     // Even though max_fps=1.0, send_vp9 MUST NOT silently drop an already-encoded VP9 delta frame.
-    assert_eq!(stream.send_vp9(delta.clone()).unwrap(), Some(1));
-    assert_eq!(stream.send_vp9(delta).unwrap(), Some(2));
+    assert_eq!(stream.send_vp9(delta.clone()).unwrap(), 1);
+    assert_eq!(stream.send_vp9(delta).unwrap(), 2);
 
     stream.close().await.unwrap();
 }
@@ -523,7 +534,7 @@ async fn p10_concurrent_send_vp9_preserves_wire_order() {
 
     // Send keyframe 0 first so subsequent delta frames are valid from any task.
     let kf = synthetic_vp9_keyframe(640, 480, &[1]);
-    assert_eq!(stream.send_vp9(kf).unwrap(), Some(0));
+    assert_eq!(stream.send_vp9(kf).unwrap(), 0);
 
     let mut handles = Vec::new();
     for _ in 0..4 {
@@ -596,4 +607,141 @@ async fn p11_close_during_reconnect_cancels_promptly() {
         attaches_after_close, attaches_later,
         "worker must not keep reattaching after close()"
     );
+}
+
+#[tokio::test]
+async fn failed_drain_reports_error_to_all_callers_and_finalizes_events() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    for scenario in ["drop_during_drain", "stall_during_drain"] {
+        let opts = openwatch::FilterOptions {
+            debounce: Some(openwatch::DebounceSpec::Scalar(0.0)),
+            ..Default::default()
+        };
+        let stream = client
+            .connect(
+                scenario_config(scenario, door_question(), vec![]),
+                BTreeMap::from([("door".into(), opts)]),
+            )
+            .await
+            .unwrap();
+        stream
+            .send_vp9(synthetic_vp9_keyframe(640, 480, &[1]))
+            .unwrap();
+        stream.send_vp9(synthetic_vp9_delta(&[2])).unwrap();
+        let wait = Some(Duration::from_secs(3));
+        assert!(matches!(
+            stream.receive_event(wait).await.unwrap(),
+            Some(openwatch::StreamEvent::StateStarted { .. })
+        ));
+        let (a, b) = tokio::join!(stream.close(), stream.close());
+        assert!(a.is_err() && b.is_err());
+        assert_eq!(stream.state(), StreamState::Failed);
+        assert!(matches!(
+            stream.receive_event(wait).await.unwrap(),
+            Some(openwatch::StreamEvent::StateEnded { .. })
+        ));
+        assert!(stream.receive_event(wait).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn frame_errors_are_plain_strings() {
+    let srv = SharedMockServer::start();
+    let stream = OpenWatchClient::new("test-key", Some(srv.url()))
+        .unwrap()
+        .connect(
+            scenario_config("frame_error", door_question(), vec![]),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    stream
+        .send_vp9(synthetic_vp9_keyframe(640, 480, &[1]))
+        .unwrap();
+    let result = stream
+        .receive_result(Some(Duration::from_secs(3)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.error.as_deref(), Some("decode failed"));
+    stream.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn full_box_list_reaches_stream_values() {
+    let srv = SharedMockServer::start();
+    let qs = vec![Question {
+        id: "objects".into(),
+        text: "where?".into(),
+        kind: Kind::Boxes { heatmap: false },
+    }];
+    let stream = OpenWatchClient::new("test-key", Some(srv.url()))
+        .unwrap()
+        .connect(scenario_config("two_boxes", qs, vec![]), BTreeMap::new())
+        .await
+        .unwrap();
+    stream
+        .send_vp9(synthetic_vp9_keyframe(640, 480, &[1]))
+        .unwrap();
+    stream
+        .receive_result(Some(Duration::from_secs(3)))
+        .await
+        .unwrap()
+        .unwrap();
+    let values = stream.values();
+    assert!(matches!(
+        stream.send_image(vec![1]),
+        Err(OpenWatchError::InvalidConfig(_))
+    ));
+    let boxes = values["objects"].as_array().unwrap();
+    assert_eq!(boxes.len(), 2);
+    assert_eq!(boxes[1]["x0"], 0.5);
+    stream.close().await.unwrap();
+}
+
+#[test]
+fn rejects_invalid_filter_bounds() {
+    for timeout in [-1.0, f64::NAN, f64::INFINITY] {
+        let opts = openwatch::FilterOptions {
+            timeout: Some(timeout),
+            ..Default::default()
+        };
+        assert!(openwatch::FilterEngine::new(
+            &door_question(),
+            &BTreeMap::from([("door".into(), opts)])
+        )
+        .is_err());
+    }
+}
+
+#[tokio::test]
+async fn fatal_close_code_survives_drain() {
+    let srv = SharedMockServer::start();
+    let stream = OpenWatchClient::new("test-key", Some(srv.url()))
+        .unwrap()
+        .connect(
+            scenario_config("credits_during_drain", door_question(), vec![]),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        stream.close().await,
+        Err(OpenWatchError::Api {
+            code: ErrorCode::OutOfCredits,
+            ..
+        })
+    ));
+    for _ in 0..2 {
+        let poll = Some(Duration::ZERO);
+        assert_eq!(
+            stream.receive_result(poll).await.unwrap_err().error_type(),
+            "out_of_credits"
+        );
+        assert_eq!(
+            stream.receive_event(poll).await.unwrap_err().error_type(),
+            "out_of_credits"
+        );
+    }
 }

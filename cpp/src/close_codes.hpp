@@ -1,5 +1,6 @@
 #pragma once
 
+#include "openwatch/error.hpp"
 #include <string>
 
 namespace openwatch {
@@ -12,20 +13,13 @@ enum class CloseAction {
     FatalConflict,
     FatalProtocol,
     FatalCredits,
-    FatalOther,
 };
 
 inline CloseAction classify_close_code(int code) noexcept {
+    if (detail::retryable_close(code)) return CloseAction::Reconnect;
     switch (code) {
         case 1000:
             return CloseAction::CleanEnd;
-        case 1001:
-        case 1005:
-        case 1006:
-        case 1011:
-        case 1012:
-        case 1013:
-            return CloseAction::Reconnect;
         case 4001:
             return CloseAction::FatalAuth;
         case 4004:
@@ -37,7 +31,7 @@ inline CloseAction classify_close_code(int code) noexcept {
         case 4402:
             return CloseAction::FatalCredits;
         default:
-            return CloseAction::FatalOther;
+            return CloseAction::FatalProtocol;
     }
 }
 
@@ -54,9 +48,20 @@ inline std::string close_action_to_string(CloseAction action) {
         case CloseAction::FatalConflict: return "fatal_conflict";
         case CloseAction::FatalProtocol: return "fatal_protocol";
         case CloseAction::FatalCredits:  return "fatal_credits";
-        case CloseAction::FatalOther:    return "fatal_other";
     }
-    return "fatal_other";
+    return "fatal_protocol";
+}
+
+inline ErrorCode error_code_from_ws_close(int code) {
+    switch (classify_close_code(code)) {
+        case CloseAction::FatalAuth: return ErrorCode::Unauthorized;
+        case CloseAction::FatalNotFound: return ErrorCode::NotFound;
+        case CloseAction::FatalConflict: return ErrorCode::AlreadyAttached;
+        case CloseAction::FatalProtocol: return code == 4400 ? ErrorCode::BadFrame : ErrorCode::Protocol;
+        case CloseAction::FatalCredits: return ErrorCode::OutOfCredits;
+        case CloseAction::Reconnect: return ErrorCode::Transport;
+        default: return ErrorCode::Other;
+    }
 }
 
 } // namespace openwatch

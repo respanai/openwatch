@@ -1,13 +1,9 @@
 package dev.openwatch;
 
-import java.util.Arrays;
-import java.util.LinkedHashMap;
-import java.util.Map;
-
 /**
  * Pure-Java VP9 uncompressed header inspection and Span-03 protocol v2 binary framing ({@code seq:u64 | t_ms:u64 | data}).
  */
-public final class Vp9 {
+final class Vp9 {
     /** Size of the Span-03 protocol v2 binary WebSocket frame header (two big-endian uint64 fields). */
     public static final int FRAME_HEADER_BYTES = 16;
 
@@ -25,22 +21,7 @@ public final class Vp9 {
             boolean showFrame,
             Integer width,
             Integer height
-    ) {
-        public String toJson() {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("profile", profile);
-            m.put("is_keyframe", isKeyframe);
-            m.put("show_frame", showFrame);
-            m.put("width", width);
-            m.put("height", height);
-            return Json.stringify(m);
-        }
-    }
-
-    /**
-     * Decoded Span-03 protocol v2 binary WebSocket frame.
-     */
-    public record V2Frame(long seq, long tMs, byte[] vp9) {}
+    ) {}
 
     private static final class BitReader {
         private final byte[] data;
@@ -163,32 +144,8 @@ public final class Vp9 {
         return parseHeader(vp9).isKeyframe();
     }
 
-    /**
-     * Encode a Span-03 protocol v2 binary WebSocket frame: 16-byte big-endian {@code seq, t_ms} header followed by VP9 bytes.
-     */
-    public static byte[] encodeV2Frame(long seq, byte[] vp9) {
-        return encodeV2Frame(seq, vp9, 0);
-    }
-
-    public static byte[] encodeV2Frame(long seq, byte[] vp9, long tMs) {
-        parseHeader(vp9);
-        return packFrame(seq, vp9, tMs);
-    }
-
     static byte[] packFrame(long seq, byte[] vp9, long tMs) {
         return java.nio.ByteBuffer.allocate(FRAME_HEADER_BYTES + vp9.length)
                 .putLong(seq).putLong(tMs).put(vp9).array();
     }
-
-    /** Decode the sequence, elapsed milliseconds and VP9 payload. */
-    public static V2Frame decodeV2Frame(byte[] payload) {
-        if (payload == null || payload.length <= FRAME_HEADER_BYTES) {
-            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_VP9, "binary frame too short");
-        }
-        java.nio.ByteBuffer header = java.nio.ByteBuffer.wrap(payload);
-        byte[] vp9 = Arrays.copyOfRange(payload, FRAME_HEADER_BYTES, payload.length);
-        parseHeader(vp9);
-        return new V2Frame(header.getLong(), header.getLong(), vp9);
-    }
-
 }

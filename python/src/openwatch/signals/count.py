@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import deque
 from collections.abc import Mapping
 from statistics import median
@@ -9,7 +10,7 @@ from typing import Any
 
 from ..events import CountChanged, SignalEvent
 from ..observations import Observation
-from .base import EventSelector, Signal
+from .base import EventSelector, Signal, checked_confidence
 
 __all__ = ["CountSignal"]
 
@@ -34,12 +35,12 @@ class CountSignal(Signal):
         super().__init__(question)
         if self.kind != "count":
             raise TypeError(f"{type(self).__name__} cannot handle {self.kind!r} questions")
-        if window < 0 or deadband < 0:
+        if not all(math.isfinite(x) and x >= 0 for x in (window, deadband)):
             raise ValueError("window and deadband must be >= 0")
         self.window = window
         self.deadband = deadband
         self.integer = integer
-        self.min_conf = min_conf
+        self.min_conf = checked_confidence(min_conf)
         self.reset()
 
     @property
@@ -67,6 +68,8 @@ class CountSignal(Signal):
         try:
             value = float(observation.value)
         except (TypeError, ValueError):
+            return []
+        if not math.isfinite(value):
             return []
         self._samples.append((observation.t, value))
         while self._samples and observation.t - self._samples[0][0] > self.window:

@@ -16,25 +16,25 @@ const (
 	DefaultModel = "span-03"
 	// DefaultRes is the default stream resolution.
 	DefaultRes uint16 = 640
-	// DefaultHoldSeconds is the default reconnect hold window in seconds.
-	DefaultHoldSeconds uint64 = 60
+	// defaultHoldSeconds is the default reconnect hold window in seconds.
+	defaultHoldSeconds uint64 = 60
 	// MinChoiceOptions is the minimum number of options in a choice question.
 	MinChoiceOptions = 2
 	// MaxChoiceOptions is the maximum number of options in a choice question.
 	MaxChoiceOptions = 32
 
 	// Canonical Span-03 v2 timeouts and queue limits (spec/protocol/state_machine.json).
-	DefaultHTTPRequestTimeout = 30 * time.Second
-	DefaultWSConnectTimeout   = 15 * time.Second
-	DefaultEndDrainTimeout    = 5 * time.Second
-	DefaultAckInterval        = 1 * time.Second
-	DefaultWSWriteTimeout     = 10 * time.Second
-	DefaultWSPingInterval     = 15 * time.Second
-	DefaultWSPongTimeout      = 30 * time.Second
+	defaultHTTPRequestTimeout = 30 * time.Second
+	defaultWSConnectTimeout   = 15 * time.Second
+	defaultEndDrainTimeout    = 5 * time.Second
+	defaultAckInterval        = 1 * time.Second
+	defaultWSWriteTimeout     = 10 * time.Second
+	defaultWSPingInterval     = 15 * time.Second
+	defaultWSPongTimeout      = 30 * time.Second
 
-	MaxResultQueueSize   = 1024
-	MaxEventQueueSize    = 1024
-	MaxOutboundQueueSize = 1024
+	maxResultQueueSize   = 1024
+	maxEventQueueSize    = 1024
+	maxOutboundQueueSize = 1024
 )
 
 // StreamState represents the explicit Span-03 v2 client connection state machine
@@ -49,55 +49,6 @@ const (
 	StreamStateClosed       StreamState = "closed"
 	StreamStateFailed       StreamState = "failed"
 )
-
-// AllStreamStates lists all canonical states in spec/protocol/state_machine.json.
-var AllStreamStates = []StreamState{
-	StreamStateConnecting,
-	StreamStateOpen,
-	StreamStateReconnecting,
-	StreamStateClosing,
-	StreamStateClosed,
-	StreamStateFailed,
-}
-
-// ValidStateTransition returns the canonical next StreamState for a (from, event) pair
-// according to spec/protocol/state_machine.json.
-func ValidStateTransition(from StreamState, event string) (StreamState, bool) {
-	switch from {
-	case StreamStateConnecting:
-		switch event {
-		case "ws_initial_ack":
-			return StreamStateOpen, true
-		case "http_or_ws_fatal":
-			return StreamStateFailed, true
-		}
-	case StreamStateOpen:
-		switch event {
-		case "server_ended", "ws_close_1000":
-			return StreamStateClosed, true
-		case "ws_close_retryable":
-			return StreamStateReconnecting, true
-		case "ws_close_fatal", "malformed_server_message":
-			return StreamStateFailed, true
-		case "client_close":
-			return StreamStateClosing, true
-		}
-	case StreamStateReconnecting:
-		switch event {
-		case "ws_reattach_ack":
-			return StreamStateOpen, true
-		case "ws_close_fatal", "hold_deadline_expired":
-			return StreamStateFailed, true
-		case "client_close":
-			return StreamStateClosing, true
-		}
-	case StreamStateClosing:
-		if event == "server_ended_or_timeout" {
-			return StreamStateClosed, true
-		}
-	}
-	return "", false
-}
 
 // KindType identifies the variant of a Span-03 v2 question Kind or answer Value.
 type KindType string
@@ -368,7 +319,7 @@ type CreateStreamResponse struct {
 // UnmarshalJSON decodes CreateStreamResponse defaulting HoldSeconds to 60 if omitted.
 func (r *CreateStreamResponse) UnmarshalJSON(data []byte) error {
 	type alias CreateStreamResponse
-	aux := alias{HoldSeconds: DefaultHoldSeconds}
+	aux := alias{HoldSeconds: defaultHoldSeconds}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
@@ -409,36 +360,28 @@ type Heatmap struct {
 	Cells []byte
 }
 
-// MarshalJSON encodes Heatmap with standard base64-encoded cells.
-func (h Heatmap) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
-		W     uint16 `json:"w"`
-		H     uint16 `json:"h"`
-		Cells string `json:"cells"`
-	}{
-		W:     h.W,
-		H:     h.H,
-		Cells: base64.StdEncoding.EncodeToString(h.Cells),
-	})
+// A JSON string is required even for an empty heatmap. A bare []byte field
+// would encode nil as null and accept JSON arrays as input.
+type wireHeatmap struct {
+	W     uint16 `json:"w"`
+	H     uint16 `json:"h"`
+	Cells string `json:"cells"`
 }
 
-// UnmarshalJSON decodes Heatmap with standard base64-decoded cells.
+func (h Heatmap) MarshalJSON() ([]byte, error) {
+	return json.Marshal(wireHeatmap{h.W, h.H, base64.StdEncoding.EncodeToString(h.Cells)})
+}
+
 func (h *Heatmap) UnmarshalJSON(data []byte) error {
-	var raw struct {
-		W     uint16 `json:"w"`
-		H     uint16 `json:"h"`
-		Cells string `json:"cells"`
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
+	var wire wireHeatmap
+	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	cells, err := base64.StdEncoding.DecodeString(raw.Cells)
+	cells, err := base64.StdEncoding.DecodeString(wire.Cells)
 	if err != nil {
 		return fmt.Errorf("invalid heatmap base64 cells: %w", err)
 	}
-	h.W = raw.W
-	h.H = raw.H
-	h.Cells = cells
+	*h = Heatmap{wire.W, wire.H, cells}
 	return nil
 }
 
@@ -586,28 +529,28 @@ type Answer struct {
 	Heatmap    *Heatmap `json:"heatmap,omitempty"`
 }
 
-// ClientMsg represents a client-to-server JSON WebSocket control message.
-type ClientMsg struct {
+// clientMsg represents a client-to-server JSON WebSocket control message.
+type clientMsg struct {
 	Type string  `json:"type"`
 	Seq  *uint64 `json:"seq,omitempty"`
 }
 
-// NewClientAck creates a {"type":"ack","seq":seq} message.
-func NewClientAck(seq uint64) ClientMsg {
-	return ClientMsg{Type: "ack", Seq: &seq}
+// newClientAck creates a {"type":"ack","seq":seq} message.
+func newClientAck(seq uint64) clientMsg {
+	return clientMsg{Type: "ack", Seq: &seq}
 }
 
-// NewClientEnd creates a {"type":"end"} message.
-func NewClientEnd() ClientMsg {
-	return ClientMsg{Type: "end"}
+// newClientEnd creates a {"type":"end"} message.
+func newClientEnd() clientMsg {
+	return clientMsg{Type: "end"}
 }
 
-// ServerMsgTypeUnknown is assigned by ParseServerMsg to forward-compatible server
+// serverMsgTypeUnknown is assigned by parseServerMsg to forward-compatible server
 // JSON messages with a valid, non-empty, unrecognized string "type" field.
-const ServerMsgTypeUnknown = "unknown"
+const serverMsgTypeUnknown = "unknown"
 
-// ServerMsg represents a server-to-client JSON WebSocket message.
-type ServerMsg struct {
+// serverMsg represents a server-to-client JSON WebSocket message.
+type serverMsg struct {
 	ClientSeq *uint64         `json:"client_seq,omitempty"`
 	Count     uint64          `json:"count,omitempty"`
 	Type      string          `json:"type"`
@@ -619,34 +562,6 @@ type ServerMsg struct {
 	DurationS float64         `json:"duration_s,omitempty"`
 }
 
-// MarshalJSON encodes ServerMsg ensuring seq is always included for "ack" and "result"
-// (including seq=0) and omitted for "ended".
-func (m ServerMsg) MarshalJSON() ([]byte, error) {
-	switch m.Type {
-	case "ack":
-		return json.Marshal(struct {
-			Type string `json:"type"`
-			Seq  uint64 `json:"seq"`
-		}{
-			Type: m.Type,
-			Seq:  m.Seq,
-		})
-	case "ended":
-		return json.Marshal(struct {
-			Type      string  `json:"type"`
-			Reason    string  `json:"reason,omitempty"`
-			DurationS float64 `json:"duration_s,omitempty"`
-		}{
-			Type:      m.Type,
-			Reason:    m.Reason,
-			DurationS: m.DurationS,
-		})
-	default:
-		type alias ServerMsg
-		return json.Marshal(alias(m))
-	}
-}
-
 // FrameResult is one received frame result exposed to callers.
 type FrameResult struct {
 	ClientSeq *uint64  `json:"client_seq,omitempty"`
@@ -655,6 +570,22 @@ type FrameResult struct {
 	Answers   []Answer `json:"answers"`
 	Error     *string  `json:"error,omitempty"`
 	LatencyMS float64  `json:"latency_ms"`
+}
+
+// frameResult normalizes the wire error without losing structured per-frame failures.
+func (msg *serverMsg) frameResult(t float64) *FrameResult {
+	frame := &FrameResult{ClientSeq: msg.ClientSeq, Seq: msg.Seq, T: t, Answers: msg.Answers, LatencyMS: msg.LatencyMS}
+	if frame.Answers == nil {
+		frame.Answers = []Answer{}
+	}
+	if len(msg.Error) != 0 && !isJSONNull(msg.Error) {
+		var message string
+		if json.Unmarshal(msg.Error, &message) != nil {
+			message = string(msg.Error)
+		}
+		frame.Error = &message
+	}
+	return frame
 }
 
 func isJSONNull(raw json.RawMessage) bool {
@@ -723,9 +654,9 @@ func parseStrictAnswer(raw json.RawMessage) (Answer, error) {
 	}, nil
 }
 
-// ParseServerMsg strictly decodes and validates a server-to-client Span-03 v2 JSON message.
+// parseServerMsg strictly decodes and validates a server-to-client Span-03 v2 JSON message.
 // Any structural or type violation returns an error wrapping ErrProtocol.
-func ParseServerMsg(data []byte) (*ServerMsg, error) {
+func parseServerMsg(data []byte) (*serverMsg, error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil, fmt.Errorf("%w: server message must be a JSON object", ErrProtocol)
@@ -743,7 +674,7 @@ func ParseServerMsg(data []byte) (*ServerMsg, error) {
 		return nil, fmt.Errorf("%w: server message type must be a non-empty string", ErrProtocol)
 	}
 
-	msg := &ServerMsg{Type: msgType}
+	msg := &serverMsg{Type: msgType}
 	switch msgType {
 	case "ack":
 		seqRaw, ok := obj["seq"]
@@ -757,6 +688,17 @@ func ParseServerMsg(data []byte) (*ServerMsg, error) {
 		msg.Seq = seq
 		return msg, nil
 
+	case "error":
+		var message string
+		if json.Unmarshal(obj["message"], &message) != nil || message == "" {
+			message = "server error"
+		}
+		var code string
+		if json.Unmarshal(obj["code"], &code) == nil && code != "" && code != "protocol_error" {
+			kind, _ := classifyHTTPError(0, code)
+			return nil, &APIError{Code: errorCodeFromAPICode(code, 0), Type: kind, Message: message}
+		}
+		return nil, fmt.Errorf("%w: %s", ErrProtocol, message)
 	case "dropped":
 		n, err := parseStrictUint64(obj["count"], "count")
 		if err != nil || n == 0 || json.Unmarshal(obj["reason"], &msg.Reason) != nil || msg.Reason == "" {
@@ -831,6 +773,6 @@ func ParseServerMsg(data []byte) (*ServerMsg, error) {
 	default:
 		// Treat unrecognized string "type" values as forward-compatible unknown
 		// messages so the reader loop can ignore them cleanly instead of failing.
-		return &ServerMsg{Type: ServerMsgTypeUnknown}, nil
+		return &serverMsg{Type: serverMsgTypeUnknown}, nil
 	}
 }

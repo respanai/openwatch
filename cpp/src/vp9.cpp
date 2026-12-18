@@ -35,14 +35,6 @@ public:
         if (!v) return std::nullopt;
         return static_cast<uint8_t>(*v);
     }
-
-    void byte_align() {
-        size_t rem = bit_pos_ % 8;
-        if (rem != 0) {
-            bit_pos_ += 8 - rem;
-        }
-    }
-
 private:
     const uint8_t* data_;
     size_t len_;
@@ -165,9 +157,8 @@ Vp9FrameInfo parse_vp9_header(const uint8_t* data, size_t len) {
     if (!w || !h) {
         throw_invalid_vp9("truncated keyframe frame_size");
     }
-    std::optional<uint16_t> width = static_cast<uint16_t>(*w + 1);
-    std::optional<uint16_t> height = static_cast<uint16_t>(*h + 1);
-    r.byte_align();
+    std::optional<uint32_t> width = static_cast<uint32_t>(*w + 1);
+    std::optional<uint32_t> height = static_cast<uint32_t>(*h + 1);
 
     return Vp9FrameInfo{profile, true, show_frame, width, height};
 }
@@ -184,14 +175,9 @@ bool is_vp9_keyframe(const std::vector<uint8_t>& bytes) {
     return is_vp9_keyframe(bytes.data(), bytes.size());
 }
 
-std::vector<uint8_t> encode_v2_frame(uint64_t seq, const uint8_t* vp9_data, size_t vp9_len, uint64_t t_ms) {
-    (void)parse_vp9_header(vp9_data, vp9_len);
-    return detail::pack_frame(seq, vp9_data, vp9_len, t_ms);
-}
-
 std::vector<uint8_t> detail::pack_frame(uint64_t seq, const uint8_t* vp9_data, size_t vp9_len, uint64_t t_ms) {
     std::vector<uint8_t> out;
-    out.reserve(FRAME_HEADER_BYTES + vp9_len);
+    out.reserve(sizeof(seq) + sizeof(t_ms) + vp9_len);
     for (int shift = 56; shift >= 0; shift -= 8) {
         out.push_back(static_cast<uint8_t>((seq >> shift) & 0xffu));
     }
@@ -200,32 +186,6 @@ std::vector<uint8_t> detail::pack_frame(uint64_t seq, const uint8_t* vp9_data, s
     }
     out.insert(out.end(), vp9_data, vp9_data + vp9_len);
     return out;
-}
-
-std::vector<uint8_t> encode_v2_frame(uint64_t seq, const std::vector<uint8_t>& vp9_bytes, uint64_t t_ms) {
-    return encode_v2_frame(seq, vp9_bytes.data(), vp9_bytes.size(), t_ms);
-}
-
-V2Frame decode_v2_frame(const uint8_t* payload, size_t len) {
-    if (!payload || len <= FRAME_HEADER_BYTES) {
-        throw_invalid_vp9(
-            "binary frame too short (" + std::to_string(len) + " bytes; expected > 16)"
-        );
-    }
-    uint64_t seq = 0, t_ms = 0;
-    for (size_t i = 0; i < sizeof(seq); ++i) {
-        t_ms = (t_ms << 8) | static_cast<uint64_t>(payload[i + 8]);
-        seq = (seq << 8) | static_cast<uint64_t>(payload[i]);
-    }
-    const uint8_t* vp9_ptr = payload + FRAME_HEADER_BYTES;
-    size_t vp9_len = len - FRAME_HEADER_BYTES;
-    (void)parse_vp9_header(vp9_ptr, vp9_len);
-    std::vector<uint8_t> vp9(vp9_ptr, vp9_ptr + vp9_len);
-    return {seq, t_ms, std::move(vp9)};
-}
-
-V2Frame decode_v2_frame(const std::vector<uint8_t>& payload) {
-    return decode_v2_frame(payload.data(), payload.size());
 }
 
 } // namespace openwatch

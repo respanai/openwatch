@@ -174,7 +174,7 @@ class TestLevelSignal:
 
 
 def test_region_keeps_latest_location() -> None:
-    from openwatch.client import Where
+    from openwatch import Where
 
     signal = LocationSignal(
         {"id": "b", "text": "the cup", "type": {"boxes": {"heatmap": False}}}, min_conf=0.5

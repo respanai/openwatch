@@ -2,6 +2,7 @@ package openwatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -12,18 +13,15 @@ import (
 // periodic bidirectional acks, keyframe-aligned VP9 replay buffer, reconnect/resume,
 // and an integrated 8-Filter Engine.
 type Stream struct {
+	drainDeadline time.Time
 	droppedFrames map[string]uint64
 	client        *Client
 	id            string
 	created       CreateStreamResponse
 	mu            sync.Mutex
-	replay        *ReplayBuffer
+	log           sendLog
 	engineMu      sync.RWMutex
 	engine        *FilterEngine
-	nextImageSeq  uint64
-	started       time.Time
-	lastMS        uint64
-	timestamps    map[uint64]uint64
 	maxFPS        *float64
 	lastPaced     time.Time
 	hasLastPaced  bool
@@ -32,7 +30,7 @@ type Stream struct {
 	closed        bool
 	endReqClosed  bool
 
-	outbound   *outboundQueue
+	outbound   chan outboundCmd
 	results    *boundedQueue[FrameResult]
 	events     *boundedQueue[StreamEvent]
 	endReqCh   chan struct{}
@@ -131,14 +129,6 @@ func (s *Stream) SendVP9At(vp9 []byte, tMS uint64) (uint64, error) {
 	return s.sendVP9(vp9, &tMS)
 }
 
-func (s *Stream) recordTime(seq, tMS uint64) {
-	s.lastMS = tMS
-	s.timestamps[seq] = tMS
-	if seq >= DefaultMaxBufferFrames {
-		delete(s.timestamps, seq-DefaultMaxBufferFrames)
-	}
-}
-
 func (s *Stream) sendVP9(vp9 []byte, timestamp *uint64) (uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -146,29 +136,18 @@ func (s *Stream) sendVP9(vp9 []byte, timestamp *uint64) (uint64, error) {
 	if s.closed || s.state == StreamStateClosing || s.state == StreamStateClosed || s.state == StreamStateFailed {
 		return 0, s.closedErrLocked()
 	}
-	if s.outbound.isFull() {
-		return 0, fmt.Errorf("%w: outbound queue reached capacity (%d)", ErrQueueFull, MaxOutboundQueueSize)
+	if len(s.outbound) == cap(s.outbound) {
+		return 0, fmt.Errorf("%w: outbound queue reached capacity (%d)", ErrQueueFull, maxOutboundQueueSize)
 	}
-	tMS := uint64(time.Since(s.started).Milliseconds())
-	if timestamp != nil {
-		tMS = *timestamp
-	} else if len(s.timestamps) != 0 {
-		tMS = max(tMS, s.lastMS+1)
-	}
-	if len(s.timestamps) != 0 && tMS <= s.lastMS {
-		return 0, fmt.Errorf("%w: t_ms must strictly increase", ErrInvalidConfig)
-	}
-	seq, err := s.replay.pushAt(vp9, tMS)
+	seq, encoded, err := s.log.vp9(vp9, timestamp)
 	if err != nil {
 		return 0, err
 	}
-	s.recordTime(seq, tMS)
-	encoded := packFrame(seq, vp9, tMS)
 	s.lastPaced = time.Now()
 	s.hasLastPaced = true
 
 	seqCopy := seq
-	s.outbound.push(outboundCmd{seq: &seqCopy, encoded: encoded})
+	s.outbound <- outboundCmd{seq: &seqCopy, encoded: encoded}
 	return seq, nil
 }
 
@@ -192,16 +171,17 @@ func (s *Stream) SendImage(img []byte) (uint64, error) {
 			return 0, ErrFrameSkipped
 		}
 	}
-	if s.outbound.isFull() {
-		return 0, fmt.Errorf("%w: outbound queue reached capacity (%d)", ErrQueueFull, MaxOutboundQueueSize)
+	if len(s.outbound) == cap(s.outbound) {
+		return 0, fmt.Errorf("%w: outbound queue reached capacity (%d)", ErrQueueFull, maxOutboundQueueSize)
 	}
-	seq := s.nextImageSeq
-	s.nextImageSeq++
-	s.recordTime(seq, uint64(time.Since(s.started).Milliseconds()))
+	seq, err := s.log.image()
+	if err != nil {
+		return 0, err
+	}
 	s.lastPaced = time.Now()
 	s.hasLastPaced = true
 
-	s.outbound.push(outboundCmd{seq: nil, encoded: payload})
+	s.outbound <- outboundCmd{seq: nil, encoded: payload}
 	return seq, nil
 }
 
@@ -244,7 +224,7 @@ func (s *Stream) TimelineText() string {
 func (s *Stream) ServerAck() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.replay.ServerAck()
+	return s.log.replay.ServerAck()
 }
 
 // DroppedFrames returns cumulative ingress image drops grouped by reason.
@@ -262,7 +242,7 @@ func (s *Stream) DroppedFrames() map[string]uint64 {
 func (s *Stream) ClientAck() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.replay.ClientAck()
+	return s.log.replay.ClientAck()
 }
 
 // Close flushes accepted outbound frames, sends {"type":"end"}, drains final state_ended
@@ -273,15 +253,21 @@ func (s *Stream) Close(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	isFirst := false
+	var alreadyFailed bool
 	s.closeOnce.Do(func() {
 		isFirst = true
 		s.mu.Lock()
-		if s.state != StreamStateClosed && s.state != StreamStateFailed {
+		alreadyFailed = s.state == StreamStateFailed
+		if s.state != StreamStateClosed && !alreadyFailed {
 			s.state = StreamStateClosing
 		}
 		s.closed = true
 		if !s.endReqClosed {
 			s.endReqClosed = true
+			s.drainDeadline = time.Now().Add(defaultEndDrainTimeout)
+			if deadline, ok := ctx.Deadline(); ok && deadline.Before(s.drainDeadline) {
+				s.drainDeadline = deadline
+			}
 			close(s.endReqCh)
 		}
 		s.mu.Unlock()
@@ -312,16 +298,16 @@ func (s *Stream) Close(ctx context.Context) error {
 		cancelDel context.CancelFunc
 	)
 	if ctx.Err() != nil {
-		delCtx, cancelDel = context.WithTimeout(context.Background(), DefaultEndDrainTimeout)
+		delCtx, cancelDel = context.WithTimeout(context.Background(), defaultEndDrainTimeout)
 	} else {
-		delCtx, cancelDel = context.WithTimeout(ctx, DefaultEndDrainTimeout)
+		delCtx, cancelDel = context.WithTimeout(ctx, defaultEndDrainTimeout)
 	}
 	defer cancelDel()
 	delErr := s.client.deleteStreamOnce(delCtx, s.id)
-	if delErr != nil {
-		s.closeErr = delErr
-	} else {
-		s.closeErr = waitErr
+	var drainErr error
+	if !alreadyFailed {
+		drainErr = s.Err()
 	}
+	s.closeErr = errors.Join(drainErr, waitErr, delErr)
 	return s.closeErr
 }

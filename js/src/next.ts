@@ -17,9 +17,7 @@
  * In the browser: `new OpenWatch({ baseUrl: "/api/span03" })`.
  */
 
-import { DEFAULT_BASE_URL, env, resolveBaseUrl } from "./internal/gateway.js";
-
-export const DEFAULT_UPSTREAM = DEFAULT_BASE_URL;
+import { env, resolveBaseUrl } from "./internal/gateway.js";
 
 /** Result of `authorize`: allow, deny (401), or a response to return as-is. */
 export type AuthorizeResult = boolean | Response | void | undefined;
@@ -112,7 +110,7 @@ async function routePath(
     if (!pathname.startsWith(`${prefix}/`)) return null;
     return pathname.slice(prefix.length + 1);
   }
-  const v1 = pathname.indexOf("/v1/");
+  const v1 = pathname.lastIndexOf("/v1/");
   if (v1 >= 0) return pathname.slice(v1 + 1);
   if (pathname.endsWith("/healthz")) return "healthz";
   return null;
@@ -209,30 +207,36 @@ export function createOpenWatchProxy(options: OpenWatchProxyOptions): OpenWatchP
     const { baseUrl: base } = resolveBaseUrl(options.baseUrl);
     const url = `${base}/${path}${new URL(request.url).search}`;
     const doFetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
-    const headerTimeout = new AbortController();
+    const requestTimeout = new AbortController();
     const timer = setTimeout(
-      () => headerTimeout.abort(new DOMException("The operation timed out.", "TimeoutError")),
+      () => requestTimeout.abort(new DOMException("The operation timed out.", "TimeoutError")),
       timeout,
     );
     let upstream: Response;
+    let responseBody: ArrayBuffer | null;
     try {
       const init: RequestInit = {
         method: request.method,
         headers,
         body: body ?? null,
-        signal: AbortSignal.any([request.signal, headerTimeout.signal]),
+        signal: AbortSignal.any([request.signal, requestTimeout.signal]),
         cache: "no-store",
       };
       upstream = await doFetch(url, init);
-      clearTimeout(timer);
+      responseBody = [204, 205, 304].includes(upstream.status)
+        ? null
+        : await upstream.arrayBuffer();
     } catch (error) {
-      clearTimeout(timer);
-      const timedOut = error instanceof Error && error.name === "TimeoutError";
+      if (request.signal.aborted) throw error;
+      const timedOut =
+        requestTimeout.signal.aborted || (error instanceof Error && error.name === "TimeoutError");
       return apiError(
         timedOut ? 504 : 502,
         timedOut ? "upstream_timeout" : "upstream_unreachable",
         "could not reach Span-03",
       );
+    } finally {
+      clearTimeout(timer);
     }
 
     const out = new Headers({ "cache-control": "no-store" });
@@ -240,10 +244,7 @@ export function createOpenWatchProxy(options: OpenWatchProxyOptions): OpenWatchP
       const value = upstream.headers.get(name);
       if (value) out.set(name, value);
     }
-    if (upstream.status === 204) {
-      return new Response(null, { status: 204, headers: out });
-    }
-    return new Response(await upstream.arrayBuffer(), { status: upstream.status, headers: out });
+    return new Response(responseBody, { status: upstream.status, headers: out });
   };
 
   return { GET: handle, POST: handle, DELETE: handle, handle };

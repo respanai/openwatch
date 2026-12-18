@@ -11,74 +11,6 @@ type outboundCmd struct {
 	encoded []byte
 }
 
-type outboundQueue struct {
-	mu     sync.Mutex
-	items  []outboundCmd
-	cap    int
-	notify chan struct{}
-}
-
-func newOutboundQueue(capacity int) *outboundQueue {
-	if capacity < 1 {
-		capacity = MaxOutboundQueueSize
-	}
-	return &outboundQueue{
-		cap:    capacity,
-		notify: make(chan struct{}, 1),
-	}
-}
-
-func (q *outboundQueue) isFull() bool {
-	q.mu.Lock()
-	full := len(q.items) >= q.cap
-	q.mu.Unlock()
-	return full
-}
-
-func (q *outboundQueue) push(cmd outboundCmd) bool {
-	q.mu.Lock()
-	if len(q.items) >= q.cap {
-		q.mu.Unlock()
-		return false
-	}
-	q.items = append(q.items, cmd)
-	q.mu.Unlock()
-	select {
-	case q.notify <- struct{}{}:
-	default:
-	}
-	return true
-}
-
-func (q *outboundQueue) pop() (outboundCmd, bool) {
-	q.mu.Lock()
-	if len(q.items) == 0 {
-		q.mu.Unlock()
-		return outboundCmd{}, false
-	}
-	cmd := q.items[0]
-	q.items[0] = outboundCmd{}
-	q.items = q.items[1:]
-	if len(q.items) == 0 {
-		q.items = nil
-	} else {
-		select {
-		case q.notify <- struct{}{}:
-		default:
-		}
-	}
-	q.mu.Unlock()
-	return cmd, true
-}
-
-func (q *outboundQueue) drainAll() []outboundCmd {
-	q.mu.Lock()
-	items := q.items
-	q.items = nil
-	q.mu.Unlock()
-	return items
-}
-
 type boundedQueue[T any] struct {
 	mu       sync.Mutex
 	items    []*T
@@ -140,9 +72,13 @@ func (q *boundedQueue[T]) push(res *T) {
 	}
 }
 
-func (q *boundedQueue[T]) close(termErr error) {
+func (q *boundedQueue[T]) close(termErr error, final ...T) {
 	q.mu.Lock()
 	if !q.closed {
+		// Final events are bounded by the active signals, outside the live limit.
+		for i := range final {
+			q.items = append(q.items, &final[i])
+		}
 		q.closed = true
 		q.termErr = termErr
 		close(q.done)

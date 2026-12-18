@@ -11,7 +11,7 @@ import json
 import shutil
 import subprocess
 import time
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +19,8 @@ import httpx
 import pytest
 
 from fakes.vp9 import synthetic_vp9_delta, synthetic_vp9_keyframe
+from openwatch._websocket import WebSocketConnection, default_ws_connect, handshake_error
 from openwatch.api import OpenWatch
-from openwatch.client.ws import WebSocketClosed, WebSocketConnection, default_ws_connect
 from openwatch.errors import OpenWatchError
 from openwatch.events import SignalEvent, StateEnded, Verification
 from openwatch.signals.verify import VerifierContext
@@ -238,12 +238,10 @@ async def test_mock_scenario_fatal_on_connect_4001_p5(mock_server_url: str) -> N
     await _reset(mock_server_url)
     seen_ids: list[str] = []
 
-    async def tracking_ws_connect(
-        url: str, headers: Mapping[str, str], subprotocols: Sequence[str]
-    ) -> WebSocketConnection:
+    async def tracking_ws_connect(url: str) -> WebSocketConnection:
         # Extract stream_id from /v1/streams/<id>/ws
         seen_ids.append(url.split("/v1/streams/")[1].split("/ws")[0])
-        return await default_ws_connect(url, headers, subprotocols)
+        return await default_ws_connect(url)
 
     async with OpenWatch(
         api_key="test-key", base_url=mock_server_url, ws_connect=tracking_ws_connect
@@ -274,6 +272,10 @@ async def test_mock_scenario_clean_close_1000_p1(mock_server_url: str) -> None:
             metadata={"scenario": "clean_close_1000"},
         ) as stream,
     ):
+        with pytest.raises(TimeoutError):
+            await stream.receive(wait_s=0)
+        with pytest.raises(TimeoutError):
+            await stream.receive_event(wait_s=0.002)
         assert await stream.send_vp9(kf) == 0
         assert await stream.send_vp9(delta) == 1
 
@@ -324,8 +326,8 @@ async def test_mock_scenario_bad_answer_p2(mock_server_url: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_mock_scenario_malformed_message_p2(mock_server_url: str) -> None:
-    """Scenario: malformed_message — null answer value fails stream with protocol_error."""
+@pytest.mark.parametrize("scenario", ["malformed_message", "server_error"])
+async def test_terminal_protocol_error(mock_server_url: str, scenario: str) -> None:
     await _reset(mock_server_url)
     kf = synthetic_vp9_keyframe(640, 480)
 
@@ -333,7 +335,7 @@ async def test_mock_scenario_malformed_message_p2(mock_server_url: str) -> None:
         OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
         await client.connect(
             questions=[{"id": "q", "text": "is it there?", "type": "yes_no"}],
-            metadata={"scenario": "malformed_message"},
+            metadata={"scenario": scenario},
         ) as stream,
     ):
         assert await stream.send_vp9(kf) == 0
@@ -425,23 +427,21 @@ async def test_send_vp9_never_drops_encoded_frames_with_max_fps_p6(mock_server_u
 
 @pytest.mark.asyncio
 async def test_reattach_503_and_429_are_retried_py1(mock_server_url: str) -> None:
-    """HTTP 503 and 429 on reattach upgrade (4503 / 4029) are retried, not fatal."""
+    """HTTP 503 and 429 on reattach upgrade are retried, not fatal."""
     await _reset(mock_server_url)
     kf = synthetic_vp9_keyframe(640, 480)
     delta = synthetic_vp9_delta()
 
     connect_calls = 0
 
-    async def flaky_ws_connect(
-        url: str, headers: Mapping[str, str], subprotocols: Sequence[str]
-    ) -> WebSocketConnection:
+    async def flaky_ws_connect(url: str) -> WebSocketConnection:
         nonlocal connect_calls
         connect_calls += 1
         if connect_calls == 2:
-            raise WebSocketClosed(4503, "HTTP 503", http_status=503)
+            raise handshake_error(503, {})
         if connect_calls == 3:
-            raise WebSocketClosed(4029, "HTTP 429", http_status=429)
-        return await default_ws_connect(url, headers, subprotocols)
+            raise handshake_error(429, {})
+        return await default_ws_connect(url)
 
     async with (
         OpenWatch(
@@ -492,9 +492,7 @@ async def test_ws_connect_timeout_enforced_p12(mock_server_url: str) -> None:
     await _reset(mock_server_url)
     seen_ids: list[str] = []
 
-    async def hanging_ws_connect(
-        url: str, _headers: Mapping[str, str], _subprotocols: Sequence[str]
-    ) -> WebSocketConnection:
+    async def hanging_ws_connect(url: str) -> WebSocketConnection:
         seen_ids.append(url.split("/v1/streams/")[1].split("/ws")[0])
         await asyncio.sleep(30.0)
         raise AssertionError("unreachable")
@@ -546,7 +544,7 @@ async def test_bounded_queues_preserve_terminal_state_ended_p8(mock_server_url: 
 
         # Artificially fill the event queue to capacity before closing.
         for _ in range(MAX_EVENT_QUEUE + 10):
-            stream._enqueue_event(
+            stream._event_queue.push(
                 StateEnded(
                     t=0.0,
                     name="dummy",
@@ -562,7 +560,8 @@ async def test_bounded_queues_preserve_terminal_state_ended_p8(mock_server_url: 
 
         await stream.close()
         drained = [ev async for ev in stream.events()]
-        # The final StateEnded for "door" MUST be delivered at the tail without being dropped!
+        assert len(drained) == MAX_EVENT_QUEUE + 1
+        assert drained[-1].name == "door"
         assert any(
             isinstance(ev, StateEnded) and ev.name == "door" and ev.reason == "stream_ended"
             for ev in drained
@@ -617,8 +616,8 @@ async def test_cancelled_blocked_send_preserves_sequence(
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-        assert not stream._timestamps
-        assert stream._next_image_seq == 0
+        assert not stream._log._timestamps
+        assert stream._log._next_image_seq == 0
         assert await stream.send_vp9(frame) == 0
 
 
@@ -637,7 +636,38 @@ async def test_stream_ids_are_single_path_segments() -> None:
     ):
         await client.get_stream("a/../b?#")
         await client.delete_stream("a/../b?#")
-        await client.delete_stream_best_effort("a/../b?#")
+        await client._delete_stream_best_effort("a/../b?#")
         with pytest.raises(OpenWatchError):
             await client.delete_stream("..")
     assert seen == [b"/prefix/v1/streams/a%2F..%2Fb%3F%23"] * 3
+
+
+async def test_two_boxes(mock_server_url: str) -> None:
+    async with (
+        OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
+        await client.connect(
+            questions=[{"id": "objects", "text": "where?", "type": {"boxes": {"heatmap": False}}}],
+            metadata={"scenario": "two_boxes"},
+        ) as stream,
+    ):
+        await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
+        assert await stream.receive(wait_s=3) is not None
+        with pytest.raises(OpenWatchError, match="cannot mix"):
+            await stream.send_image(b"x")
+        boxes = stream.values["objects"]
+        assert len(boxes) == 2
+        assert boxes[1]["x0"] == 0.5
+
+
+async def test_fatal_close_during_drain(mock_server_url: str) -> None:
+    async with OpenWatch(api_key="test-key", base_url=mock_server_url) as client:
+        stream = await client.connect(
+            questions=_default_questions(), metadata={"scenario": "credits_during_drain"}
+        )
+        await stream.close()
+        assert stream.error is not None
+        assert stream.error.code == "out_of_credits"
+        for read in (stream.receive, stream.receive_event, stream.receive):
+            with pytest.raises(OpenWatchError) as exc:
+                await read(wait_s=0)
+            assert exc.value is stream.error

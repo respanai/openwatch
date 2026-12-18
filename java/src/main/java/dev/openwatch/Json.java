@@ -18,7 +18,7 @@ import java.util.Map;
  *   <li>Null -&gt; {@code null}</li>
  * </ul>
  */
-public final class Json {
+final class Json {
     private static final int MAX_DEPTH = 256;
 
     private Json() {}

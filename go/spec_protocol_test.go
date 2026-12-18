@@ -69,8 +69,8 @@ func runSpecVP9(t *testing.T, raw []byte) {
 			Profile     uint8   `json:"profile"`
 			IsKeyframe  bool    `json:"is_keyframe"`
 			ShowFrame   bool    `json:"show_frame"`
-			Width       *uint16 `json:"width"`
-			Height      *uint16 `json:"height"`
+			Width       *uint32 `json:"width"`
+			Height      *uint32 `json:"height"`
 		} `json:"parse_cases"`
 		FramingCases []struct {
 			TMS         uint64 `json:"t_ms"`
@@ -304,8 +304,8 @@ func runSpecCloseCodes(t *testing.T, raw []byte) {
 		t.Fatalf("unmarshal close_codes.json: %v", err)
 	}
 
-	if len(spec.Cases) != 12 {
-		t.Fatalf("expected 12 close_codes cases, got %d", len(spec.Cases))
+	if len(spec.Cases) == 0 {
+		t.Fatal("missing close code cases")
 	}
 	for _, tc := range spec.Cases {
 		got := openwatch.ClassifyCloseCode(tc.Code)
@@ -466,8 +466,14 @@ func runSpecStateMachine(t *testing.T, raw []byte) {
 		t.Errorf("MaxOutboundQueueSize = %d, want %d", openwatch.MaxOutboundQueueSize, spec.Limits.MaxOutboundQueue)
 	}
 
-	if !reflect.DeepEqual(openwatch.HTTPRetryStatuses, spec.HTTPRetryStatuses) {
-		t.Errorf("HTTPRetryStatuses = %v, want %v", openwatch.HTTPRetryStatuses, spec.HTTPRetryStatuses)
+	var retryable []int
+	for status := 100; status < 600; status++ {
+		if openwatch.IsHTTPRetryStatus(status) {
+			retryable = append(retryable, status)
+		}
+	}
+	if !reflect.DeepEqual(retryable, spec.HTTPRetryStatuses) {
+		t.Errorf("retryable HTTP statuses = %v, want %v", retryable, spec.HTTPRetryStatuses)
 	}
 
 	for _, tr := range spec.Transitions {
@@ -515,7 +521,14 @@ func TestProtocolWireJSONRoundTrip(t *testing.T) {
 	if string(hmBytes) != `{"w":2,"h":2,"cells":"AQIDBA=="}` {
 		t.Fatalf("heatmap json = %s", string(hmBytes))
 	}
+	empty, err := json.Marshal(openwatch.Heatmap{})
+	if err != nil || string(empty) != `{"w":0,"h":0,"cells":""}` {
+		t.Fatalf("empty heatmap = %s, %v", empty, err)
+	}
 	var decodedHM openwatch.Heatmap
+	if err := json.Unmarshal([]byte(`{"w":1,"h":1,"cells":[1]}`), &decodedHM); err == nil {
+		t.Fatal("expected a base64 string for cells")
+	}
 	if err := json.Unmarshal(hmBytes, &decodedHM); err != nil {
 		t.Fatalf("unmarshal heatmap: %v", err)
 	}

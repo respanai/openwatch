@@ -69,7 +69,7 @@ export class CountSignal extends Signal {
     this.last = observation;
     if (this.minConf !== null && (observation.conf ?? 0) < this.minConf) return [];
     const value = toFloat(observation.value);
-    if (value === null) return [];
+    if (value === null || !Number.isFinite(value)) return [];
     this.samples.push([observation.t, value]);
     while (this.samples.length && observation.t - this.samples[0]![0] > this.window) {
       this.samples.shift();

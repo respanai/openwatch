@@ -22,92 +22,41 @@ export function attachWsUrl(
   return url.toString();
 }
 
-export function extractFatalHandshakeError(event: Event): OpenWatchError | null {
-  const ev = event as unknown as {
-    message?: unknown;
-    reason?: unknown;
-    status?: unknown;
-    statusCode?: unknown;
-    error?: unknown;
-  };
-  const errObj =
-    ev.error && typeof ev.error === "object"
-      ? (ev.error as {
-          message?: unknown;
-          status?: unknown;
-          statusCode?: unknown;
-          cause?: unknown;
-        })
-      : null;
-  const causeObj =
-    errObj?.cause && typeof errObj.cause === "object"
-      ? (errObj.cause as { message?: unknown; status?: unknown; statusCode?: unknown })
-      : null;
+// Some WebSocket adapters expose HTTP status on upgrade failure.
+// Standard browser events carry no status. Let their close code decide.
+const fatalUpgradeCodes = new Map([
+  [401, "fatal_auth"],
+  [403, "fatal_auth"],
+  [402, "fatal_credits"],
+  [404, "fatal_not_found"],
+  [409, "fatal_conflict"],
+]);
 
-  const numericCandidates = [
-    ev.status,
-    ev.statusCode,
-    errObj?.status,
-    errObj?.statusCode,
-    causeObj?.status,
-    causeObj?.statusCode,
-  ];
-  let status: number | null = null;
-  for (const cand of numericCandidates) {
-    if (typeof cand === "number" && Number.isInteger(cand)) {
-      status = cand;
-      break;
+function extractFatalHandshakeError(event: Event): OpenWatchError | null {
+  const messages: string[] = [];
+  let status: number | undefined;
+  const error: unknown = "error" in event ? event.error : null;
+  const cause = error && typeof error === "object" && "cause" in error ? error.cause : null;
+  for (const item of [event, error, cause]) {
+    if (!item || typeof item !== "object") continue;
+    const { status: value, statusCode, message, reason } = item as Record<string, unknown>;
+    for (const n of [value, statusCode]) {
+      if (typeof n === "number" && Number.isInteger(n)) status ??= n;
+    }
+    for (const text of [message, reason]) {
+      if (typeof text === "string" && text.trim()) messages.push(text);
     }
   }
-
-  const textParts = [ev.message, ev.reason, errObj?.message, causeObj?.message].filter(
-    (s): s is string => typeof s === "string" && s.trim().length > 0,
+  const message = messages.join("; ");
+  status ??= Number(
+    /(?:^|HTTP(?:\/[\d.]+)?|status(?:\s+code)?|unexpected\s+server\s+response)\s*:?\s*(\d{3})\b/i.exec(
+      message,
+    )?.[1],
   );
-  const combined = textParts.join("; ");
-
-  if (status === null && combined.length > 0) {
-    const match =
-      /(?:HTTP(?:\/[\d.]+)?|status(?:\s+code)?|unexpected\s+server\s+response)\s*:?\s*(401|402|403|404|409)\b/i.exec(
-        combined,
-      ) ?? /^\s*(401|402|403|404|409)\b/.exec(combined);
-    if (match?.[1]) {
-      status = Number.parseInt(match[1], 10);
-    }
-  }
-
-  if (status === 401 || status === 403) {
-    return new OpenWatchError(
-      combined || `WebSocket handshake HTTP ${status}`,
-      "fatal_auth",
-      status,
-      false,
-    );
-  }
-  if (status === 404) {
-    return new OpenWatchError(
-      combined || "WebSocket handshake HTTP 404",
-      "fatal_not_found",
-      404,
-      false,
-    );
-  }
-  if (status === 402) {
-    return new OpenWatchError(
-      combined || "WebSocket handshake HTTP 402",
-      "fatal_credits",
-      402,
-      false,
-    );
-  }
-  if (status === 409) {
-    return new OpenWatchError(
-      combined || "WebSocket handshake HTTP 409",
-      "fatal_conflict",
-      409,
-      false,
-    );
-  }
-  return null;
+  const code = fatalUpgradeCodes.get(status);
+  return code
+    ? new OpenWatchError(message || "WebSocket handshake HTTP " + status, code, status)
+    : null;
 }
 
 export function backoffMs(attempt: number): number {
@@ -241,4 +190,95 @@ export function openWebSocketAndAwaitAck<T>(
     ws.addEventListener("close", onClose);
     ws.addEventListener("error", onError);
   });
+}
+
+/** Retain the first drop's deadline until the stream advances or stays attached for a hold window. */
+export class ReconnectController {
+  private deadline: number | null = null;
+  private attached = Date.now();
+  private clientAck = 0;
+  private serverAck = 0;
+  private pending: WebSocket | null = null;
+  private readonly abort = new AbortController();
+
+  constructor(
+    private readonly holdMs: number,
+    private readonly timeoutMs: number,
+  ) {}
+
+  progress(client: number, server: number): void {
+    if (client > this.clientAck || server > this.serverAck) this.deadline = null;
+  }
+
+  cancel(): void {
+    this.abort.abort();
+    try {
+      this.pending?.close(1000);
+    } catch {
+      /* Queue shutdown must still complete. */
+    }
+    this.pending = null;
+  }
+
+  private delay(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.abort.signal.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      this.abort.signal.addEventListener("abort", done, { once: true });
+    });
+  }
+
+  async resume(
+    client: number,
+    server: number,
+    url: () => string,
+    attach: (ws: WebSocket, ack: number) => void,
+  ): Promise<boolean> {
+    const now = Date.now();
+    if (this.deadline === null || now - this.attached >= this.holdMs) {
+      this.deadline = now + this.holdMs;
+      this.clientAck = client;
+      this.serverAck = server;
+    }
+    const deadline = this.deadline;
+    for (let attempt = 1; !this.abort.signal.aborted && Date.now() < deadline; attempt++) {
+      await this.delay(Math.min(backoffMs(attempt), deadline - Date.now()));
+      if (this.abort.signal.aborted) return false;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      const target = url();
+      try {
+        const socket = new WebSocket(target);
+        this.pending = socket;
+        await openWebSocketAndAwaitAck(
+          target,
+          Math.min(this.timeoutMs, remaining),
+          (ws, ack) => {
+            if (this.abort.signal.aborted) {
+              ws.close(1000);
+              return;
+            }
+            attach(ws, ack);
+            this.attached = Date.now();
+            this.progress(client, ack);
+          },
+          socket,
+        );
+        return !this.abort.signal.aborted;
+      } catch (err) {
+        if (err instanceof OpenWatchError) {
+          if (err.code === "closed") return false;
+          if (!err.retryable) throw err;
+        }
+      } finally {
+        this.pending = null;
+      }
+    }
+    if (this.abort.signal.aborted) return false;
+    throw new OpenWatchError("failed to reconnect within hold_seconds", "transport_error");
+  }
 }

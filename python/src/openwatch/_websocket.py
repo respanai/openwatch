@@ -1,0 +1,103 @@
+"""WebSocket connector and handshake errors."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Any, Protocol
+
+from .errors import OpenWatchError
+from .protocol import classify_http_error, parse_retry_after
+
+
+class WebSocketClosed(Exception):
+    """Raised by :meth:`WebSocketConnection.recv` once the socket closes."""
+
+    def __init__(
+        self,
+        code: int = 1000,
+        reason: str = "",
+    ) -> None:
+        super().__init__(reason or f"WebSocket closed ({code})")
+        self.code = code
+        self.reason = reason
+
+
+class WebSocketConnection(Protocol):
+    """Minimal async WebSocket interface implemented by real clients and in-process fakes."""
+
+    async def send_bytes(self, data: bytes) -> None: ...
+
+    async def send_text(self, data: str) -> None: ...
+
+    async def recv(self) -> str | bytes: ...
+
+    async def close(self, code: int = 1000, reason: str = "") -> None: ...
+
+
+WebSocketConnector = Callable[[str], Awaitable[WebSocketConnection]]
+
+
+def _ws_closed_from_exc(exc: Exception) -> WebSocketClosed:
+    """Translate library-specific WebSocket errors into :class:`WebSocketClosed`."""
+    if isinstance(exc, WebSocketClosed):
+        return exc
+    rcvd = getattr(exc, "rcvd", None)
+    if rcvd is not None:
+        return WebSocketClosed(int(rcvd.code), str(rcvd.reason))
+    code = getattr(exc, "code", None)
+    if isinstance(code, int):
+        return WebSocketClosed(code, str(getattr(exc, "reason", "")))
+    return WebSocketClosed(1006, str(exc))
+
+
+def handshake_error(status: int, headers: Mapping[str, str]) -> OpenWatchError:
+    """HTTP upgrade failures have no WebSocket close code."""
+    error = classify_http_error(status, retry_after=parse_retry_after(headers))
+    if status == 403:
+        error.code = "unauthorized"
+    elif status == 409:
+        error.code = "already_attached"
+    return error
+
+
+class _WebsocketsAdapter:
+    """Wraps a ``websockets`` asyncio client connection as a :class:`WebSocketConnection`."""
+
+    def __init__(self, ws: Any) -> None:
+        self._ws = ws
+
+    async def send_bytes(self, data: bytes) -> None:
+        try:
+            await self._ws.send(data)
+        except Exception as exc:
+            raise _ws_closed_from_exc(exc) from exc
+
+    async def send_text(self, data: str) -> None:
+        try:
+            await self._ws.send(data)
+        except Exception as exc:
+            raise _ws_closed_from_exc(exc) from exc
+
+    async def recv(self) -> str | bytes:
+        try:
+            msg = await self._ws.recv()
+        except Exception as exc:
+            raise _ws_closed_from_exc(exc) from exc
+        if isinstance(msg, bytes | bytearray):
+            return bytes(msg)
+        return str(msg)
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        await self._ws.close(code=code, reason=reason)
+
+
+async def default_ws_connect(url: str) -> WebSocketConnection:
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import InvalidStatus
+
+    try:
+        conn = await connect(url, compression=None, ping_interval=15.0)
+    except InvalidStatus as exc:
+        response = exc.response
+        raise handshake_error(response.status_code, response.headers) from exc
+    return _WebsocketsAdapter(conn)

@@ -1,8 +1,8 @@
-use std::{collections::VecDeque, sync::Mutex};
+use crate::error::{OpenWatchError, Result};
+use std::{collections::VecDeque, sync::Mutex, time::Duration};
 use tokio::sync::Notify;
 
-/// Bounded async queue that drops oldest non-critical items on overflow so terminal
-/// errors and `state_ended` events are never silently lost.
+/// The terminal outcome is kept outside the live backlog and shared by all readers.
 pub(super) struct BoundedQueue<T> {
     inner: Mutex<QueueInner<T>>,
     notify: Notify,
@@ -12,6 +12,7 @@ struct QueueInner<T> {
     items: VecDeque<T>,
     capacity: usize,
     closed: bool,
+    failure: Option<OpenWatchError>,
 }
 
 impl<T> BoundedQueue<T> {
@@ -21,6 +22,7 @@ impl<T> BoundedQueue<T> {
                 items: VecDeque::with_capacity(capacity.min(64)),
                 capacity: capacity.max(1),
                 closed: false,
+                failure: None,
             }),
             notify: Notify::new(),
         }
@@ -31,6 +33,9 @@ impl<T> BoundedQueue<T> {
         F: Fn(&T) -> bool,
     {
         let mut inner = self.inner.lock().unwrap();
+        if inner.closed {
+            return;
+        }
         if inner.items.len() >= inner.capacity {
             if let Some(pos) = inner
                 .items
@@ -38,8 +43,10 @@ impl<T> BoundedQueue<T> {
                 .position(|existing| !is_critical(existing))
             {
                 inner.items.remove(pos);
-            } else {
+            } else if is_critical(&item) {
                 inner.items.pop_front();
+            } else {
+                return;
             }
         }
         inner.items.push_back(item);
@@ -47,28 +54,63 @@ impl<T> BoundedQueue<T> {
         self.notify.notify_one();
     }
 
-    pub(super) fn close(&self) {
+    pub(super) fn close(
+        &self,
+        failure: Option<OpenWatchError>,
+        final_items: impl IntoIterator<Item = T>,
+    ) {
         let mut inner = self.inner.lock().unwrap();
+        if inner.closed {
+            return;
+        }
+        inner.items.extend(final_items);
+        inner.failure = failure;
         inner.closed = true;
         drop(inner);
         self.notify.notify_waiters();
     }
 
-    pub(super) async fn recv(&self) -> Option<T> {
+    pub(super) async fn receive(&self, timeout: Option<Duration>) -> Result<Option<T>> {
+        match timeout {
+            Some(Duration::ZERO) => self.recv(true).await,
+            Some(duration) => tokio::time::timeout(duration, self.recv(false))
+                .await
+                .map_err(|_| OpenWatchError::Timeout)?,
+            None => self.recv(false).await,
+        }
+    }
+
+    async fn recv(&self, poll: bool) -> Result<Option<T>> {
         loop {
             let notified = self.notify.notified();
             tokio::pin!(notified);
             {
                 let mut inner = self.inner.lock().unwrap();
                 if let Some(item) = inner.items.pop_front() {
-                    return Some(item);
+                    return Ok(Some(item));
                 }
                 if inner.closed {
-                    return None;
+                    return inner.failure.clone().map_or(Ok(None), Err);
+                }
+                if poll {
+                    return Err(OpenWatchError::Timeout);
                 }
                 notified.as_mut().enable();
             }
             notified.await;
         }
     }
+}
+
+#[tokio::test]
+async fn ordinary_items_cannot_evict_terminal_events() {
+    let q = BoundedQueue::new(1);
+    q.push_preserving("end", |x| *x == "end");
+    q.push_preserving("start", |x| *x == "end");
+    q.close(Some(OpenWatchError::Closed), ["final"]);
+    q.close(None, []);
+    assert_eq!(q.receive(None).await.unwrap(), Some("end"));
+    assert_eq!(q.receive(None).await.unwrap(), Some("final"));
+    q.push_preserving("end", |x| *x == "end");
+    assert!(matches!(q.receive(None).await, Err(OpenWatchError::Closed)));
 }

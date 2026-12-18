@@ -127,17 +127,6 @@ export function packFrame(seq: number | bigint, vp9: Uint8Array, tMs: number | b
   return out;
 }
 
-export function decodeFrame(payload: Uint8Array): { seq: number; tMs: bigint; vp9: Uint8Array } {
-  if (payload.length <= FRAME_HEADER_BYTES) {
-    throw new OpenWatchError("v2 binary frame shorter than 16-byte frame header", "invalid_vp9");
-  }
-  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-  const seq = Number(view.getBigUint64(0, false));
-  const vp9 = payload.subarray(FRAME_HEADER_BYTES);
-  parseVp9Header(vp9);
-  return { seq, tMs: view.getBigUint64(8, false), vp9 };
-}
-
 export interface BufferedVp9Frame {
   tMs: number;
   seq: number;
@@ -178,6 +167,7 @@ export class Vp9ReplayBuffer {
     }
     const seq = this.nextSeq;
     this.nextSeq += 1;
+    if (!info.isKeyframe && this.frames.length === 0) return seq;
     this.frames.push({ seq, tMs, vp9: new Uint8Array(vp9), isKeyframe: info.isKeyframe });
     this.totalBytes += vp9.length;
     this.enforceBounds();

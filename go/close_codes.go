@@ -1,43 +1,50 @@
 package openwatch
 
-// CloseAction describes how the SDK must react to a Span-03 v2 WebSocket close code.
-type CloseAction string
+import "fmt"
+
+// closeAction describes how the SDK must react to a Span-03 v2 WebSocket close code.
+type closeAction string
 
 const (
-	CloseActionCleanEnd      CloseAction = "clean_end"
-	CloseActionReconnect     CloseAction = "reconnect"
-	CloseActionFatalAuth     CloseAction = "fatal_auth"
-	CloseActionFatalNotFound CloseAction = "fatal_not_found"
-	CloseActionFatalConflict CloseAction = "fatal_conflict"
-	CloseActionFatalProtocol CloseAction = "fatal_protocol"
-	CloseActionFatalCredits  CloseAction = "fatal_credits"
-	CloseActionFatalUnknown  CloseAction = "fatal_unknown"
+	closeActionCleanEnd      closeAction = "clean_end"
+	closeActionReconnect     closeAction = "reconnect"
+	closeActionFatalAuth     closeAction = "fatal_auth"
+	closeActionFatalNotFound closeAction = "fatal_not_found"
+	closeActionFatalConflict closeAction = "fatal_conflict"
+	closeActionFatalProtocol closeAction = "fatal_protocol"
+	closeActionFatalCredits  closeAction = "fatal_credits"
 )
 
 // Retryable reports whether the close action permits automatic reconnection.
-func (a CloseAction) Retryable() bool {
-	return a == CloseActionReconnect
+func (a closeAction) Retryable() bool {
+	return a == closeActionReconnect
 }
 
-// ClassifyCloseCode classifies a WebSocket close code according to the canonical
-// Span-03 v2 close code policy (spec/protocol/close_codes.json).
-func ClassifyCloseCode(code int) CloseAction {
+type closeDisposition struct {
+	action closeAction
+	kind   ErrorType
+	code   ErrorCode
+}
+
+func closePolicy(code int) closeDisposition {
 	switch code {
 	case 1000:
-		return CloseActionCleanEnd
+		return closeDisposition{closeActionCleanEnd, ErrorTypeUnknown, "ws_1000"}
 	case 1001, 1005, 1006, 1011, 1012, 1013:
-		return CloseActionReconnect
+		return closeDisposition{closeActionReconnect, ErrorTypeTransport, ErrorCodeTransport}
 	case 4001:
-		return CloseActionFatalAuth
+		return closeDisposition{closeActionFatalAuth, ErrorTypeAuth, ErrorCodeUnauthorized}
 	case 4004:
-		return CloseActionFatalNotFound
+		return closeDisposition{closeActionFatalNotFound, ErrorTypeNotFound, ErrorCodeNotFound}
 	case 4009:
-		return CloseActionFatalConflict
+		return closeDisposition{closeActionFatalConflict, ErrorTypeConflict, ErrorCodeAlreadyAttached}
 	case 4400:
-		return CloseActionFatalProtocol
+		return closeDisposition{closeActionFatalProtocol, ErrorTypeProtocol, ErrorCodeBadFrame}
 	case 4402:
-		return CloseActionFatalCredits
+		return closeDisposition{closeActionFatalCredits, ErrorTypeOutOfCredits, ErrorCodeOutOfCredits}
 	default:
-		return CloseActionFatalUnknown
+		return closeDisposition{closeActionFatalProtocol, ErrorTypeProtocol, ErrorCode(fmt.Sprintf("ws_%d", code))}
 	}
 }
+
+func classifyCloseCode(code int) closeAction { return closePolicy(code).action }

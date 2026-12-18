@@ -1,10 +1,8 @@
 import { OpenWatchError } from "./error.js";
 import { type Question } from "./questions.js";
 import { type VerifierContext } from "./signals/base.js";
-import { DEFAULT_BASE_URL } from "./internal/gateway.js";
 import { type SignalOptions } from "./signals/index.js";
 
-export const DEFAULT_GATEWAY_URL = DEFAULT_BASE_URL;
 export const DEFAULT_MODEL = "span-03";
 
 /** Canonical Span-03 v2 client connection states (`spec/protocol/state_machine.json`). */
@@ -155,9 +153,24 @@ export interface Heatmap {
   cells: string;
 }
 
+interface AnswerFields {
+  yes_no: boolean;
+  count: number;
+  choice: string;
+  moment: boolean;
+  points: Array<{ x: number; y: number; score?: number }>;
+  boxes: Array<{ x0: number; y0: number; x1: number; y1: number; score?: number }>;
+}
+
+/** Each answer carries exactly one question kind. */
+export type AnswerValue = {
+  [K in keyof AnswerFields]: Pick<AnswerFields, K> &
+    Partial<Record<Exclude<keyof AnswerFields, K>, never>>;
+}[keyof AnswerFields];
+
 export interface Answer {
   question: string;
-  value: Record<string, unknown>;
+  value: AnswerValue;
   confidence: number;
   heatmap?: Heatmap | null;
 }
@@ -182,12 +195,10 @@ export function raiseForHttpStatus(status: number, ok: boolean, text: string): v
     const parsed = JSON.parse(text) as Record<string, unknown>;
     if (typeof parsed.error === "string") {
       bodyCode = parsed.error;
-    } else if (
-      parsed.error &&
-      typeof parsed.error === "object" &&
-      typeof (parsed.error as Record<string, unknown>).code === "string"
-    ) {
-      bodyCode = (parsed.error as Record<string, unknown>).code as string;
+    } else if (parsed.error && typeof parsed.error === "object") {
+      const nested = parsed.error as Record<string, unknown>;
+      if (typeof nested.code === "string") bodyCode = nested.code;
+      if (typeof nested.message === "string") message = nested.message;
     }
     if (typeof parsed.message === "string") {
       message = parsed.message;
@@ -329,7 +340,7 @@ export function validateAndParseAnswer(
 
   return {
     question: ans.question,
-    value: v,
+    value: v as AnswerValue,
     confidence,
     heatmap: (ans.heatmap as Heatmap | null | undefined) ?? null,
   };
@@ -363,4 +374,89 @@ export function validateAckSeq(msg: Record<string, unknown>): number {
     );
   }
   return msg.seq;
+}
+
+type ServerMessage =
+  | { type: "ack"; seq: number }
+  | { type: "dropped"; reason: string; count: number }
+  | { type: "ended" | "unknown" }
+  | { type: "error"; code: string; message: string }
+  | Omit<FrameResult, "t">;
+
+export function decodeMessage(
+  raw: string,
+  kinds: ReadonlyMap<string, AnswerValueKey>,
+): ServerMessage {
+  const msg = parseServerMessage(raw);
+  switch (msg.type) {
+    case "ack":
+      return { type: "ack", seq: validateAckSeq(msg) };
+    case "dropped": {
+      const { count, reason } = msg;
+      if (
+        typeof reason !== "string" ||
+        typeof count !== "number" ||
+        !Number.isSafeInteger(count) ||
+        count <= 0
+      ) {
+        throw new OpenWatchError("invalid dropped notification", "fatal_protocol");
+      }
+
+      return { type: "dropped", count, reason };
+    }
+    case "result": {
+      const input = msg.client_seq;
+      if (
+        input !== undefined &&
+        (typeof input !== "number" || !Number.isSafeInteger(input) || input < 0)
+      ) {
+        throw new OpenWatchError("invalid client_seq", "fatal_protocol");
+      }
+      if (typeof msg.seq !== "number" || !Number.isInteger(msg.seq) || msg.seq < 0) {
+        throw new OpenWatchError(
+          "malformed server result: seq must be a non-negative integer",
+          "fatal_protocol",
+        );
+      }
+      const seq = msg.seq;
+      let answers: Answer[] = [];
+      if (msg.answers !== undefined) {
+        if (!Array.isArray(msg.answers)) {
+          throw new OpenWatchError(
+            "malformed server result: answers must be an array",
+            "fatal_protocol",
+          );
+        }
+        answers = msg.answers.map((a) => validateAndParseAnswer(a, kinds));
+      }
+      if (
+        msg.latency_ms !== undefined &&
+        (typeof msg.latency_ms !== "number" || !Number.isFinite(msg.latency_ms))
+      ) {
+        throw new OpenWatchError(
+          "malformed server result: latency_ms must be a finite number",
+          "fatal_protocol",
+        );
+      }
+
+      return {
+        type: "result",
+        seq,
+        client_seq: input,
+        answers,
+        error: msg.error,
+        latency_ms: msg.latency_ms,
+      };
+    }
+    case "error":
+      return {
+        type: "error",
+        code: typeof msg.code === "string" ? msg.code : "fatal_protocol",
+        message: typeof msg.message === "string" ? msg.message : "server error",
+      };
+    case "ended":
+      return { type: "ended" };
+    default:
+      return { type: "unknown" };
+  }
 }

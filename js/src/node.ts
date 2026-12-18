@@ -32,7 +32,8 @@ async function* readIvf(stdout: Readable): AsyncGenerator<Uint8Array> {
     let pos = 0;
     while (pos < size) {
       if (!tail.length) {
-        const chunk = await it.next();
+        const timeout = setTimeout(() => stdout.destroy(new Error("IVF read timed out")), 20_000);
+        const chunk = await it.next().finally(() => clearTimeout(timeout));
         if (chunk.done) {
           if (pos === 0) return Buffer.alloc(0);
           throw new Error("Truncated IVF packet");
@@ -57,6 +58,7 @@ async function* readIvf(stdout: Readable): AsyncGenerator<Uint8Array> {
     const size = packet.readUInt32LE(0);
     if (!size || size > MAX_VP9_FRAME_BYTES) throw new Error("Invalid IVF frame size");
     const frame = await read(size);
+    if (frame.length !== size) throw new Error("Truncated IVF packet");
     if (first && !parseVp9Header(frame).isKeyframe)
       throw new Error("Expected initial VP9 keyframe");
     first = false;

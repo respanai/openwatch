@@ -4,12 +4,12 @@ OpenWatch publishes six pure-native SDKs under a single coordinated version (`vX
 
 | SDK | Registry | Package / Coordinate | Version Format |
 |---|---|---|---|
-| **Python** | PyPI | `openwatch` | `0.1.0a7` (PEP 440) |
-| **TypeScript** | npm | `openwatch` | `0.1.0-alpha.7` |
-| **Rust** | crates.io | `openwatch` | `0.1.0-alpha.7` |
-| **Java 17+** | Maven Central & GitHub Packages | `dev.openwatch:openwatch` | `0.1.0-alpha.7` |
-| **Go** | Go Module Proxy (`pkg.go.dev`) | `github.com/respanai/openwatch/go` | tag `go/v0.1.0-alpha.7` |
-| **C++17** | GitHub Tag / CMake `FetchContent` | `respanai/openwatch` (`cpp/`) | tag `v0.1.0-alpha.7` |
+| **Python** | PyPI | `openwatch` | `0.1.0a8` (PEP 440) |
+| **TypeScript** | npm | `openwatch` | `0.1.0-alpha.8` |
+| **Rust** | crates.io | `openwatch` | `0.1.0-alpha.8` |
+| **Java 17+** | Maven Central & GitHub Packages | `dev.openwatch:openwatch` | `0.1.0-alpha.8` |
+| **Go** | Go Module Proxy (`pkg.go.dev`) | `github.com/respanai/openwatch/go` | tag `go/v0.1.0-alpha.8` |
+| **C++17** | GitHub Tag / CMake `FetchContent` | `respanai/openwatch` (`cpp/`) | tag `v0.1.0-alpha.8` |
 
 ## One-Time Registry Setup
 
@@ -35,17 +35,17 @@ OpenWatch publishes six pure-native SDKs under a single coordinated version (`vX
 ## Cutting a Release
 
 1. Verify that the SDK versions match:
-   - `python/src/openwatch/_version.py` and the media extra in `python/pyproject.toml` (`0.1.0a7`)
-   - `js/package.json`, `js/package-lock.json` and `js/src/version.ts` (`0.1.0-alpha.7`)
-   - `rust/Cargo.toml` and `rust/Cargo.lock` (`0.1.0-alpha.7`)
-   - `java/pom.xml` (`0.1.0-alpha.7`)
-   - `cpp/CMakeLists.txt` (numeric `0.1.0`, full SDK version `0.1.0-alpha.7`)
+   - `python/src/openwatch/_version.py` and the media extra in `python/pyproject.toml` (`0.1.0a8`)
+   - `js/package.json`, `js/package-lock.json` and `js/src/version.ts` (`0.1.0-alpha.8`)
+   - `rust/Cargo.toml` and `rust/Cargo.lock` (`0.1.0-alpha.8`)
+   - `java/pom.xml` (`0.1.0-alpha.8`)
+   - `cpp/CMakeLists.txt` (numeric `0.1.0`, full SDK version `0.1.0-alpha.8`)
 2. (Optional) Trigger **Actions → Release SDKs → Run workflow (`dry_run: true`)** to verify all builds without publishing.
 3. Push the root version tag. The workflow creates the matching Go module tag on the same commit.
 
 ```bash
-git tag v0.1.0-alpha.7
-git push origin v0.1.0-alpha.7
+git tag v0.1.0-alpha.8
+git push origin v0.1.0-alpha.8
 ```
 
 GitHub Actions (`.github/workflows/release.yml`) will verify version parity, build every package, publish to all configured registries, and create the GitHub Release.
@@ -56,7 +56,7 @@ The worker matrix builds Windows, macOS and Linux archives and Python wheels for
 To retry a single registry, select the existing version tag in **Release SDKs**, disable the dry run, and choose the corresponding target. Check the individual publish steps for skipped registries. For example, after configuring npm credentials, run
 
 ```bash
-gh workflow run release.yml --ref v0.1.0-alpha.7 -f dry_run=false -f target=npm
+gh workflow run release.yml --ref v0.1.0-alpha.8 -f dry_run=false -f target=npm
 ```
 
 For a failed npm or Python SDK upload, select `main`, set `dry_run` to false,

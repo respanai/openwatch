@@ -1,5 +1,7 @@
 package dev.openwatch;
 
+import java.util.Arrays;
+
 final class Vp9Fixtures {
     private Vp9Fixtures() {}
 
@@ -69,4 +71,18 @@ final class Vp9Fixtures {
         }
         return pos;
     }
+
+    record V2Frame(long seq, long tMs, byte[] vp9) {}
+
+    /** Decode the sequence, elapsed milliseconds and VP9 payload. */
+    public static V2Frame decodeV2Frame(byte[] payload) {
+        if (payload == null || payload.length <= Vp9.FRAME_HEADER_BYTES) {
+            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_VP9, "binary frame too short");
+        }
+        java.nio.ByteBuffer header = java.nio.ByteBuffer.wrap(payload);
+        byte[] vp9 = Arrays.copyOfRange(payload, Vp9.FRAME_HEADER_BYTES, payload.length);
+        Vp9.parseHeader(vp9);
+        return new V2Frame(header.getLong(), header.getLong(), vp9);
+    }
+
 }

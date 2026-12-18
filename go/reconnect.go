@@ -22,9 +22,9 @@ func (s *Stream) resume(ctx context.Context, deadline time.Time, imageBase uint6
 			return nil, nil, ctx.Err()
 		}
 		s.mu.Lock()
-		clientAck := s.replay.ClientAck()
+		clientAck := s.log.replay.ClientAck()
 		s.mu.Unlock()
-		url, err := buildWSAttachURL(s.created.WSURL, s.created.Token, clientAck, imageBase, uint64(time.Since(s.started).Milliseconds()))
+		url, err := buildWSAttachURL(s.created.WSURL, s.created.Token, clientAck, imageBase, s.log.elapsedMS())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -32,7 +32,7 @@ func (s *Stream) resume(ctx context.Context, deadline time.Time, imageBase uint6
 		if err != nil {
 			var api *APIError
 			if errors.As(err, &api) {
-				if (api.Status != 0 && isFatalHTTPStatus(api.Status)) || (api.WSCode != 0 && !ClassifyCloseCode(api.WSCode).Retryable()) {
+				if (api.Status != 0 && isFatalHTTPStatus(api.Status)) || (api.WSCode != 0 && !classifyCloseCode(api.WSCode).Retryable()) {
 					return nil, nil, err
 				}
 			} else if !errors.Is(err, ErrTransport) {
@@ -58,8 +58,8 @@ func (s *Stream) resume(ctx context.Context, deadline time.Time, imageBase uint6
 
 func (s *Stream) replayFrames(ctx context.Context, conn *websocket.Conn, seq uint64, deadline time.Time) (*uint64, error) {
 	s.mu.Lock()
-	s.replay.ApplyServerAck(seq)
-	frames := s.replay.FramesFrom(seq)
+	s.log.replay.ApplyServerAck(seq)
+	frames := s.log.replay.FramesFrom(seq)
 	s.mu.Unlock()
 	if len(frames) == 0 {
 		return nil, nil
@@ -70,7 +70,7 @@ func (s *Stream) replayFrames(ctx context.Context, conn *websocket.Conn, seq uin
 		}
 		encoded := packFrame(frame.Seq, frame.VP9, frame.TMS)
 		var err error
-		writeDeadline := time.Now().Add(DefaultWSWriteTimeout)
+		writeDeadline := time.Now().Add(defaultWSWriteTimeout)
 		if deadline.Before(writeDeadline) {
 			writeDeadline = deadline
 		}
@@ -83,4 +83,32 @@ func (s *Stream) replayFrames(ctx context.Context, conn *websocket.Conn, seq uin
 	}
 	last := frames[len(frames)-1].Seq
 	return &last, nil
+}
+
+type reconnectWindow struct {
+	hold                   time.Duration
+	deadline, lastAttached time.Time
+	server, client         uint64
+}
+
+func newReconnectWindow(seconds int64) reconnectWindow {
+	return reconnectWindow{hold: time.Duration(max(1, seconds)) * time.Second, lastAttached: time.Now()}
+}
+
+func (r *reconnectWindow) begin(replay *replayBuffer) {
+	if r.deadline.IsZero() || time.Since(r.lastAttached) >= r.hold {
+		r.deadline = time.Now().Add(r.hold)
+		r.client, r.server = replay.ClientAck(), replay.ServerAck()
+	}
+}
+
+func (r *reconnectWindow) attached(server uint64) {
+	r.lastAttached = time.Now()
+	r.progress(0, server)
+}
+
+func (r *reconnectWindow) progress(client, server uint64) {
+	if client > r.client || server > r.server {
+		r.deadline = time.Time{}
+	}
 }

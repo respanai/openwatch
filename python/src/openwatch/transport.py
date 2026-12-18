@@ -7,7 +7,7 @@ import time
 from collections.abc import Mapping
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from .client.ws import (
+from ._websocket import (
     WebSocketConnection,
     WebSocketConnector,
 )
@@ -56,7 +56,7 @@ async def connect_and_await_ack(
 ) -> tuple[WebSocketConnection, int]:
     """Return an acknowledged socket, closing it on any failed or cancelled attach."""
     async with asyncio.timeout(min(timeout_s, deadline - time.monotonic())):
-        ws = await connector(url, {}, [])
+        ws = await connector(url)
     try:
         async with asyncio.timeout(min(timeout_s, deadline - time.monotonic())):
             while True:
@@ -74,3 +74,28 @@ async def connect_and_await_ack(
         with contextlib.suppress(Exception):
             await ws.close()
         raise
+
+
+class ReconnectController:
+    """Short attachments without ACK progress share their original hold window."""
+
+    def __init__(self, hold: float) -> None:
+        self._hold = max(0.05, hold)
+        self._attached = time.monotonic()
+        self._deadline: float | None = None
+        self._client = self._server = 0
+
+    def begin(self, client: int, server: int) -> float:
+        now = time.monotonic()
+        if self._deadline is None or now - self._attached >= self._hold:
+            self._deadline = now + self._hold
+            self._client, self._server = client, server
+        return self._deadline
+
+    def attached(self, server: int) -> None:
+        self._attached = time.monotonic()
+        self.progress(self._client, server)
+
+    def progress(self, client: int, server: int) -> None:
+        if client > self._client or server > self._server:
+            self._deadline = None

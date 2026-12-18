@@ -40,8 +40,8 @@ impl ReconnectController {
         self.hold
             .get_or_insert_with(|| Hold {
                 deadline: Instant::now() + duration,
-                client_ack: state.replay.client_ack(),
-                server_ack: state.replay.server_ack(),
+                client_ack: state.log.replay.client_ack(),
+                server_ack: state.log.replay.server_ack(),
             })
             .deadline
     }
@@ -52,10 +52,11 @@ impl ReconnectController {
         shared: &Mutex<SharedState>,
         image_base: u64,
     ) -> Result<Option<(WsStream, Option<u64>)>> {
-        let deadline = self.begin(
-            &mut shared.lock().unwrap(),
-            Duration::from_secs(created.hold_seconds.max(1)),
-        );
+        let duration = Duration::from_secs(created.hold_seconds.max(1));
+        if Instant::now().checked_add(duration).is_none() {
+            return Err(OpenWatchError::Protocol("hold_seconds out of range".into()));
+        }
+        let deadline = self.begin(&mut shared.lock().unwrap(), duration);
         let mut delay = Duration::from_millis(200);
         'retry: while Instant::now() < deadline {
             tokio::time::sleep(delay.min(deadline.saturating_duration_since(Instant::now()))).await;
@@ -63,10 +64,10 @@ impl ReconnectController {
                 break;
             }
             delay = (delay * 2).min(Duration::from_secs(3));
-            let client_ack = shared.lock().unwrap().replay.client_ack();
+            let client_ack = shared.lock().unwrap().log.replay.client_ack();
             let mut url = build_ws_attach_url(&created.ws_url, &created.token, client_ack)?;
             if image_base > 0 {
-                let elapsed = shared.lock().unwrap().elapsed_ms();
+                let elapsed = shared.lock().unwrap().log.elapsed_ms();
                 url.query_pairs_mut()
                     .append_pair("image_base", &image_base.to_string())
                     .append_pair("image_elapsed_ms", &elapsed.to_string());
@@ -84,8 +85,9 @@ impl ReconnectController {
             };
             let frames = {
                 let mut st = shared.lock().unwrap();
-                st.replay.apply_server_ack(seq);
-                st.replay
+                st.log.replay.apply_server_ack(seq);
+                st.log
+                    .replay
                     .frames_from(seq)
                     .into_iter()
                     .cloned()

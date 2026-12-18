@@ -1,4 +1,4 @@
-import type { Where } from "../../src/client/types.js";
+import type { Where } from "../../src/coordinates.js";
 /**
  * Shared signal conformance cases (`spec/signals/*.json`).
  *

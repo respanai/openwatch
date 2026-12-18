@@ -7,10 +7,11 @@ from typing import Any, cast
 from .answer import observation_from_answer
 from .errors import OpenWatchError
 from .events import EventFired, SignalEvent, StateStarted, Verification
-from .protocol import validated_kind
-from .signals import Signal, signal_for
+from .signals import Signal, StateSignal, signal_for
 from .signals.verify import VerifierContext
 from .timeline import Timeline
+
+__all__ = ["FilterEngine"]
 
 
 def _extract_min_conf(opts: Mapping[str, Any]) -> float | None:
@@ -36,23 +37,7 @@ class FilterEngine:
         timeline_max_seconds: float | None = 3600.0,
         gate_events: bool = True,
     ) -> None:
-        known_ids: set[str] = set()
-        for q in questions:
-            qid = str(q.get("id", "")).strip()
-            if not qid:
-                raise OpenWatchError("question id must not be empty", code="invalid_config")
-            if qid in known_ids:
-                raise OpenWatchError(f"duplicate question id {qid!r}", code="invalid_config")
-            known_ids.add(qid)
-
-        flt_map = dict(filters) if filters else {}
-        for key in flt_map:
-            if key not in known_ids:
-                raise OpenWatchError(
-                    f"filter references unknown question id {key!r}",
-                    code="invalid_config",
-                )
-
+        flt_map = filters or {}
         self._order: list[str] = []
         self._signals: dict[str, Signal] = {}
         self._kinds: dict[str, str] = {}
@@ -69,15 +54,11 @@ class FilterEngine:
         }
 
         for q in questions:
-            qid = str(q["id"]).strip()
-            kind = validated_kind(q)
+            qid = str(q.get("id", "")).strip()
+            if qid in self._signals:
+                raise OpenWatchError(f"duplicate question id {qid!r}", code="invalid_config")
             opts = flt_map.get(qid, {})
             declared_signal = opts.get("signal")
-            if declared_signal is not None and declared_signal != _expected_signal_by_kind[kind]:
-                raise OpenWatchError(
-                    f"signal {declared_signal!r} is incompatible with question type {kind!r}",
-                    code="invalid_config",
-                )
             try:
                 options = dict(opts)
                 options.pop("signal", None)
@@ -90,9 +71,21 @@ class FilterEngine:
             except (TypeError, ValueError) as exc:
                 raise OpenWatchError(str(exc), code="invalid_config") from exc
 
+            kind = signal.kind
+            if declared_signal is not None and declared_signal != _expected_signal_by_kind[kind]:
+                raise OpenWatchError(
+                    f"signal {declared_signal!r} is incompatible with question type {kind!r}",
+                    code="invalid_config",
+                )
             self._order.append(qid)
             self._kinds[qid] = kind
             self._signals[qid] = signal
+
+        for key in flt_map:
+            if key not in self._signals:
+                raise OpenWatchError(
+                    f"filter references unknown question id {key!r}", code="invalid_config"
+                )
 
     @property
     def question_kinds(self) -> dict[str, str]:
@@ -147,6 +140,15 @@ class FilterEngine:
                             ) from exc
                         if signal.require_verification and not verdict.passed:
                             continue
+                        if (
+                            isinstance(signal, StateSignal)
+                            and isinstance(event, StateStarted)
+                            and signal.kind == "choice"
+                            and signal.require_verification
+                        ):
+                            for ended in signal.commit_choice(event):
+                                self.timeline.add_event(ended)
+                                accepted.append(ended)
                         event = replace(event, verification=verdict)
                     if (self._gate_events or signal.require_verification) and not signal.admit(
                         event.t

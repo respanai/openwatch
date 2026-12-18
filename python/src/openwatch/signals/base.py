@@ -47,6 +47,12 @@ class EventSelector(Generic[S]):
         return f"<{self.kind.__name__} from {self.name!r}{suffix}>"
 
 
+def checked_confidence(value: float | None) -> float | None:
+    if value is not None and not 0 <= value <= 1:
+        raise ValueError("min_conf must be between 0 and 1")
+    return value
+
+
 class Signal(ABC):
     """Turns one question's observations into lifecycle events.
 

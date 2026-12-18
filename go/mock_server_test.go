@@ -159,6 +159,65 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		return cfg
 	}
 
+	t.Run("two_boxes", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		q := openwatch.Question{ID: "objects", Text: "where?", Kind: openwatch.KindBoxes(false)}
+		stream, err := newClient(t).Connect(ctx, scenarioCfg("two_boxes", nil, q), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stream.Close(ctx)
+		if _, err := stream.SendVP9(kf); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.ReceiveResult(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.SendImage([]byte{1}); err == nil {
+			t.Fatal("mixed payloads accepted")
+		}
+		boxes, ok := stream.Values()["objects"].([]openwatch.Rect)
+		if !ok || len(boxes) != 2 || boxes[1].X0 != 0.5 {
+			t.Fatalf("boxes: %v", boxes)
+		}
+	})
+
+	t.Run("credits_during_drain", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		stream, err := newClient(t).Connect(ctx, scenarioCfg("credits_during_drain", nil), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var failure *openwatch.APIError
+		if err := stream.Close(ctx); !errors.As(err, &failure) || failure.Code != openwatch.ErrorCodeOutOfCredits {
+			t.Fatalf("expected credit failure, got %v", err)
+		}
+		for i := 0; i < 2; i++ {
+			if _, err := stream.ReceiveResult(ctx); !errors.Is(err, failure) {
+				t.Fatalf("terminal result error: %v", err)
+			}
+			if _, err := stream.ReceiveEvent(ctx); !errors.Is(err, failure) {
+				t.Fatalf("terminal event error: %v", err)
+			}
+		}
+	})
+
+	t.Run("drop_during_drain", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		stream, err := newClient(t).Connect(ctx, scenarioCfg("drop_during_drain", nil), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			if err := stream.Close(ctx); err == nil || stream.State() != openwatch.StreamStateFailed {
+				t.Fatalf("close: %v, state: %v", err, stream.State())
+			}
+		}
+	})
+
 	t.Run("normal", func(t *testing.T) {
 		ms.reset(t)
 		client := newClient(t)
@@ -334,6 +393,16 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Connect: %v", err)
 		}
+		poll, stop := context.WithTimeout(ctx, 0)
+		defer stop()
+		if _, err := stream.ReceiveResult(poll); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("poll on idle stream: %v", err)
+		}
+		wait, stopWait := context.WithTimeout(ctx, 2*time.Millisecond)
+		defer stopWait()
+		if _, err := stream.ReceiveEvent(wait); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("event timeout: %v", err)
+		}
 		if _, err := stream.SendVP9(kf); err != nil {
 			t.Fatalf("SendVP9(0): %v", err)
 		}
@@ -388,36 +457,38 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		_ = stream.Close(ctx)
 	})
 
-	t.Run("malformed_message", func(t *testing.T) {
-		ms.reset(t)
-		client := newClient(t)
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	for _, scenario := range []string{"malformed_message", "server_error"} {
+		t.Run(scenario, func(t *testing.T) {
+			ms.reset(t)
+			client := newClient(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
 
-		stream, err := client.Connect(ctx, scenarioCfg("malformed_message", nil), nil)
-		if err != nil {
-			t.Fatalf("Connect: %v", err)
-		}
-		if _, err := stream.SendVP9(kf); err != nil {
-			t.Fatalf("SendVP9(0): %v", err)
-		}
-		_, err = stream.ReceiveResult(ctx)
-		if err == nil || !errors.Is(err, openwatch.ErrProtocol) {
-			t.Fatalf("expected ErrProtocol on malformed_message, got %v", err)
-		}
-		if stream.State() != openwatch.StreamStateFailed || !errors.Is(stream.Err(), openwatch.ErrProtocol) {
-			t.Fatalf("State=%q Err=%v", stream.State(), stream.Err())
-		}
-		if stream.ClientAck() != 0 {
-			t.Fatalf("client_ack must not advance on malformed_message, got %d", stream.ClientAck())
-		}
-		// ReceiveEvent must also report the failure error.
-		_, evErr := stream.ReceiveEvent(ctx)
-		if !errors.Is(evErr, openwatch.ErrProtocol) {
-			t.Fatalf("ReceiveEvent expected ErrProtocol, got %v", evErr)
-		}
-		_ = stream.Close(ctx)
-	})
+			stream, err := client.Connect(ctx, scenarioCfg(scenario, nil), nil)
+			if err != nil {
+				t.Fatalf("Connect: %v", err)
+			}
+			if _, err := stream.SendVP9(kf); err != nil {
+				t.Fatalf("SendVP9(0): %v", err)
+			}
+			_, err = stream.ReceiveResult(ctx)
+			if err == nil || !errors.Is(err, openwatch.ErrProtocol) {
+				t.Fatalf("expected ErrProtocol on server failure, got %v", err)
+			}
+			if stream.State() != openwatch.StreamStateFailed || !errors.Is(stream.Err(), openwatch.ErrProtocol) {
+				t.Fatalf("State=%q Err=%v", stream.State(), stream.Err())
+			}
+			if stream.ClientAck() != 0 {
+				t.Fatalf("client_ack must not advance on server failure, got %d", stream.ClientAck())
+			}
+			// ReceiveEvent must also report the failure error.
+			_, evErr := stream.ReceiveEvent(ctx)
+			if !errors.Is(evErr, openwatch.ErrProtocol) {
+				t.Fatalf("ReceiveEvent expected ErrProtocol, got %v", evErr)
+			}
+			_ = stream.Close(ctx)
+		})
+	}
 
 	t.Run("cold_start_429", func(t *testing.T) {
 		ms.reset(t)
@@ -925,4 +996,14 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func TestInvalidStateFilters(t *testing.T) {
+	q := openwatch.Question{ID: "door", Text: "Open?", Kind: openwatch.KindYesNo()}
+	neg := -1.
+	for _, opt := range []openwatch.FilterOptions{{Timeout: &neg}, {MinConf: &neg}} {
+		if _, err := openwatch.NewFilterEngine([]openwatch.Question{q}, map[string]openwatch.FilterOptions{"door": opt}); err == nil {
+			t.Fatalf("accepted %v", opt)
+		}
+	}
 }

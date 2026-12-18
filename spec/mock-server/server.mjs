@@ -13,13 +13,13 @@
  *   - "normal" (default): Validates VP9 keyframe-first & monotonic seqs, answers every frame, advances server ack, handles end cleanly.
  *   - "send_image": Accepts raw JPEG/PNG binary payloads (simulating span-ingress) and answers every frame.
  *   - "drop_1011_once": Drops the first WebSocket with close code 1011 after 2 frames, honours ?ack= on reattach, then answers all remaining frames.
- *   - "replay_duplicate_result": Drops first WS with 1011 after 2 frames, then intentionally re-sends result seq=0 on reattach to test client P4 deduplication.
- *   - "ack_then_drop_loop": Sends initial ack on every attach, then closes 1011 immediately to test P3 hold-deadline termination.
- *   - "fatal_on_connect_4001": Accepts WS upgrade, then immediately closes 4001 without sending initial ack (tests P5).
+ *   - "replay_duplicate_result": Drops first WS with 1011 after 2 frames, then intentionally re-sends result seq=0 on reattach to test client deduplication.
+ *   - "ack_then_drop_loop": Sends initial ack on every attach, then closes 1011 immediately to test hold-deadline termination.
+ *   - "fatal_on_connect_4001": Accepts WS upgrade, then immediately closes 4001 without sending initial ack.
  *   - "permanent_4001_on_reconnect": Drops first WS with 1011 after 1 frame, then closes reconnect with 4001 (bad token).
  *   - "clean_close_1000": Sends `ended` + close 1000 after 2 frames (verifies clients transition to closed and reject subsequent sends).
- *   - "bad_answer": Sends malformed answer values (stringified count, non-boolean yes_no, string confidence) to test strict P2/JV1 validation.
- *   - "malformed_message": Sends a malformed server JSON frame (`{"type":"result","seq":0,"answers":[{"question":"q","value":null}]}`) to test P2.
+ *   - "bad_answer": Sends malformed answer values (stringified count, non-boolean yes_no, string confidence) to test strict answer validation.
+ *   - "malformed_message": Sends a malformed server JSON frame (`{"type":"result","seq":0,"answers":[{"question":"q","value":null}]}`) to test message validation.
  *   - "cold_start_429": Returns HTTP 429 on first POST /v1/streams for a given cold_start_key, succeeds on second.
  *   - "one_time_token": Drops first WS with 1011 after 1 frame to force reconnect, then rejects reused token on second attach with 4001.
  *
@@ -228,6 +228,17 @@ function buildAnswers(questions, seq, scenario) {
       };
     }
     if (kind && typeof kind === "object" && kind.boxes) {
+      if (scenario === "two_boxes") {
+        return {
+          question: q.id,
+          value: { boxes: [
+            { x0: 0, y0: 0, x1: 0.5, y1: 0.5, score: 0.9 },
+            { x0: 0.5, y0: 0.5, x1: 1, y1: 1, score: 0.8 },
+          ] },
+          confidence: 0.9,
+          heatmap: null,
+        };
+      }
       return {
         question: q.id,
         value: { boxes: [{ x0: 0.1, y0: 0.1, x1: 0.6, y1: 0.6, score: 0.9 }] },
@@ -465,6 +476,11 @@ server.on("upgrade", (req, socket) => {
     return;
   }
 
+  const rec = streams.get(wsMatch[1]);
+  if (rec?.scenario === "reject_upgrade") {
+    socket.end("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+    return;
+  }
   const accept = crypto.createHash("sha1").update(key + WS_MAGIC).digest("base64");
   safeWrite(
     socket,
@@ -482,7 +498,6 @@ server.on("upgrade", (req, socket) => {
     ),
   );
 
-  const rec = streams.get(wsMatch[1]);
   const token = url.searchParams.get("token");
   const queryAckRaw = url.searchParams.get("ack");
   const queryAck = queryAckRaw !== null ? Number.parseInt(queryAckRaw, 10) : 0;
@@ -513,7 +528,10 @@ server.on("upgrade", (req, socket) => {
     return;
   }
 
-  // Per Span-03 v2: first message on every attach is server ack.
+  // Exercise forward-compatible notifications while the SDK waits for the attach ack.
+  if (rec.scenario === "server_error") {
+    sendWsText(socket, conn, { type: "dropped", reason: "overload", count: 1 });
+  }
   sendWsText(socket, conn, { type: "ack", seq: rec.serverAck });
 
   if (rec.scenario === "ack_then_drop_loop") {
@@ -554,6 +572,15 @@ server.on("upgrade", (req, socket) => {
           if (msg.type === "ack" && typeof msg.seq === "number") {
             rec.clientAck = Math.max(rec.clientAck, msg.seq);
           } else if (msg.type === "end") {
+            if (rec.scenario === "credits_during_drain") {
+              sendWsClose(socket, conn, 4402, "out of credits");
+              return;
+            }
+            if (rec.scenario === "drop_during_drain") {
+              socket.destroy();
+              return;
+            }
+            if (rec.scenario === "stall_during_drain") return;
             rec.status = "ended";
             sendWsText(socket, conn, {
               type: "ended",
@@ -633,6 +660,10 @@ server.on("upgrade", (req, socket) => {
 
           if (rec.scenario === "server_error") {
             sendWsText(socket, conn, { type: "error", code: "protocol_error", message: "invalid stream" });
+            return;
+          }
+          if (rec.scenario === "frame_error") {
+            sendWsText(socket, conn, { type: "result", seq, answers: [], error: "decode failed", latency_ms: 1 });
             return;
           }
           if (rec.scenario === "malformed_message" && seq === 0) {

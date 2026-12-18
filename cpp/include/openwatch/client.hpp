@@ -110,20 +110,21 @@ public:
 
     /// Push one raw VP9 frame (seq=0 must be a keyframe).
     /// Returns assigned sequence number. Never drops already-encoded VP9 frames.
-    std::optional<uint64_t> send_vp9(const uint8_t* data, size_t len, std::optional<uint64_t> t_ms = std::nullopt);
-    std::optional<uint64_t> send_vp9(const std::vector<uint8_t>& vp9_bytes, std::optional<uint64_t> t_ms = std::nullopt);
+    uint64_t send_vp9(const uint8_t* data, size_t len, std::optional<uint64_t> t_ms = std::nullopt);
+    uint64_t send_vp9(const std::vector<uint8_t>& vp9_bytes, std::optional<uint64_t> t_ms = std::nullopt);
 
     /// Push one raw JPEG/PNG/WebP image frame to an ingress edge transcoder (e.g. `span-ingress`).
     /// Skips local VP9 header validation and forwards raw image bytes.
     std::optional<uint64_t> send_image(const uint8_t* data, size_t len);
     std::optional<uint64_t> send_image(const std::vector<uint8_t>& image_bytes);
 
-    /// Wait for the next typed FrameResult, or std::nullopt on timeout or clean stream end.
+    /// Wait for the next typed FrameResult, or std::nullopt at clean end.
+    /// Zero polls, negative waits indefinitely. A deadline raises ErrorCode::Timeout.
     /// Throws OpenWatchError if the stream failed fatally (e.g. 4001/4004 or reconnect timeout).
     std::optional<FrameResult> receive_result(int64_t timeout_ms = 5000);
     std::optional<std::string> receive_result_json(int64_t timeout_ms = 5000);
 
-    /// Wait for the next filtered StreamEvent, or std::nullopt on timeout or stream end.
+    /// Wait for the next filtered StreamEvent, with the same timeout and end semantics as receive_result.
     std::optional<StreamEvent> receive_event(int64_t timeout_ms = 5000);
     std::optional<std::string> receive_event_json(int64_t timeout_ms = 5000);
 
@@ -157,9 +158,10 @@ public:
 private:
     friend class OpenWatchClient;
     struct Impl;
-    explicit LiveStream(std::shared_ptr<Impl> impl);
+    explicit LiveStream(std::unique_ptr<Impl> impl);
 
-    std::shared_ptr<Impl> impl_;
+    Impl& require_impl() const;
+    std::unique_ptr<Impl> impl_;
 };
 
 /// HTTP + WebSocket client for the OpenWatch Span-03 v2 API (`/v1/streams`).
@@ -212,7 +214,5 @@ private:
     std::string base_url_;
 };
 
-using Client = OpenWatchClient;
-using Stream = LiveStream;
 
 } // namespace openwatch

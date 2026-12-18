@@ -10,8 +10,7 @@ from urllib.parse import quote
 
 import httpx
 
-from .client import resolve_base_url
-from .client.ws import (
+from ._websocket import (
     WebSocketClosed,
     WebSocketConnection,
     WebSocketConnector,
@@ -39,6 +38,16 @@ from .transport import (
     connect_and_await_ack,
 )
 from .vp9 import DEFAULT_MAX_BUFFER_BYTES, DEFAULT_MAX_BUFFER_FRAMES, ReplayBuffer
+
+__all__ = ["OpenWatch"]
+
+DEFAULT_BASE_URL = "https://gateway.respan.ai"
+
+
+def resolve_base_url(explicit: str | None) -> str:
+    """Select the API root when a client is created, preserving any proxy path."""
+    url = (explicit or "").strip() or os.environ.get("OPENWATCH_BASE_URL", "").strip()
+    return (url or DEFAULT_BASE_URL).rstrip("/")
 
 
 class OpenWatch:
@@ -223,7 +232,7 @@ class OpenWatch:
             ignore_404=True,
         )
 
-    async def delete_stream_best_effort(self, stream_id: str) -> None:
+    async def _delete_stream_best_effort(self, stream_id: str) -> None:
         """Single best-effort DELETE with short timeout (<= 5s, no retries), even after aclose()."""
         short_timeout = min(self._timeout, END_DRAIN_TIMEOUT_S)
         if not self._closed:
@@ -291,8 +300,7 @@ class OpenWatch:
             replay.apply_server_ack(initial_ack_seq)
             created.setdefault("model", payload["model"])
             stream = Stream(
-                client=self,
-                ws=ws,
+                delete_stream=self._delete_stream_best_effort,
                 created=created,
                 max_fps=max_fps,
                 engine=engine,
@@ -302,6 +310,7 @@ class OpenWatch:
                 ack_interval_s=ack_interval_s,
                 ws_connect_timeout_s=connect_timeout,
             )
+            stream._start(ws)  # pyright: ignore[reportPrivateUsage]  # Client owns attachment.
             return stream
         except WebSocketClosed as closed:
             disp = classify_close_code(closed.code)
@@ -309,7 +318,6 @@ class OpenWatch:
             raise OpenWatchError(
                 msg,
                 code=disp.error_code,
-                status=closed.http_status,
                 retryable=disp.retryable,
             ) from closed
         except OpenWatchError:
@@ -328,7 +336,7 @@ class OpenWatch:
                     with contextlib.suppress(Exception):
                         await ws.close()
                 with contextlib.suppress(Exception):
-                    await self.delete_stream_best_effort(stream_id)
+                    await self._delete_stream_best_effort(stream_id)
 
     async def aclose(self) -> None:
         if self._closed:

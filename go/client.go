@@ -87,18 +87,21 @@ func NewClient(apiKey, baseURL string, opts ...ClientOption) (*Client, error) {
 		apiKey:  apiKey,
 		baseURL: baseURL,
 		httpClient: &http.Client{
-			Timeout: DefaultHTTPRequestTimeout,
+			Timeout: defaultHTTPRequestTimeout,
 		},
 		dialer: &websocket.Dialer{
-			HandshakeTimeout: DefaultWSConnectTimeout,
+			HandshakeTimeout: defaultWSConnectTimeout,
 		},
-		pingInterval: DefaultWSPingInterval,
-		pongTimeout:  DefaultWSPongTimeout,
+		pingInterval: defaultWSPingInterval,
+		pongTimeout:  defaultWSPongTimeout,
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(c)
 		}
+	}
+	if c.pongTimeout <= c.pingInterval {
+		return nil, fmt.Errorf("%w: pong timeout must exceed ping interval", ErrInvalidConfig)
 	}
 	return c, nil
 }
@@ -220,7 +223,7 @@ func (c *Client) CreateStream(ctx context.Context, cfg StreamConfig) (*CreateStr
 		return nil, err
 	}
 	if status >= 400 {
-		return nil, ParseHTTPError(status, string(body))
+		return nil, parseHTTPError(status, string(body))
 	}
 	var out CreateStreamResponse
 	if err := json.Unmarshal(body, &out); err != nil {
@@ -243,7 +246,7 @@ func (c *Client) GetStream(ctx context.Context, streamID string) (*StreamStatus,
 		return nil, err
 	}
 	if status >= 400 {
-		return nil, ParseHTTPError(status, string(body))
+		return nil, parseHTTPError(status, string(body))
 	}
 	var out StreamStatus
 	if err := json.Unmarshal(body, &out); err != nil {
@@ -274,7 +277,7 @@ func (c *Client) deleteStream(ctx context.Context, streamID string, attempts int
 		return err
 	}
 	if status >= 400 && status != http.StatusNotFound {
-		return ParseHTTPError(status, string(body))
+		return parseHTTPError(status, string(body))
 	}
 	return nil
 }
@@ -293,7 +296,7 @@ func (c *Client) Connect(ctx context.Context, cfg StreamConfig, filters map[stri
 	}
 	stream, err := attachStream(ctx, c, *created, engine)
 	if err != nil {
-		delCtx, cancel := context.WithTimeout(context.Background(), DefaultEndDrainTimeout)
+		delCtx, cancel := context.WithTimeout(context.Background(), defaultEndDrainTimeout)
 		_ = c.DeleteStream(delCtx, created.ID)
 		cancel()
 		return nil, err

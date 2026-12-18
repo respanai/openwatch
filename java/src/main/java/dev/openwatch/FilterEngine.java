@@ -40,6 +40,18 @@ public final class FilterEngine {
 
         public FilterOptions() {}
 
+        private void validate() {
+            for (Double value : new Double[] {debounceOn, debounceOff, throttle, timeout, window, deadband, minConf}) {
+                if (value != null && (!Double.isFinite(value) || value < 0)) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                            "filter values must be finite and >= 0");
+                }
+            }
+            if (minConf != null && minConf > 1) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "min_conf must be <= 1");
+            }
+        }
+
         public static FilterOptions defaults() {
             return new FilterOptions();
         }
@@ -220,9 +232,9 @@ public final class FilterEngine {
     /**
      * Normalized observation input matching {@code spec/signals/*.json}.
      */
-    public static final class SpecObservation {
+    static final class Observation {
         public double t;
-        public String source = "span-03";
+        public String source = Protocol.DEFAULT_MODEL;
         public Object value;
         public Double conf;
         public Map<String, Double> probs = Collections.emptyMap();
@@ -230,9 +242,9 @@ public final class FilterEngine {
         public Double onset;
         public WhereLoc whereLoc;
 
-        public SpecObservation(double t, String source) {
+        public Observation(double t, String source) {
             this.t = t;
-            this.source = source != null ? source : "span-03";
+            this.source = source != null ? source : Protocol.DEFAULT_MODEL;
         }
     }
 
@@ -265,18 +277,6 @@ public final class FilterEngine {
         String source();
         double t();
 
-        // Common projections for callers consuming a heterogeneous event stream.
-        default String id() { return null; }
-        default Double confirmedT() { return null; }
-        default Double startT() { return null; }
-        default Double duration() { return null; }
-        default Object value() { return null; }
-        default Object previous() { return null; }
-        default Double conf() { return null; }
-        default Double peakConf() { return null; }
-        default String reason() { return null; }
-        default WhereLoc whereLoc() { return null; }
-
         record StateStarted(
                 String id, String name, String source, double t, Double confirmedT,
                 Object value, Object previous, Double conf
@@ -286,13 +286,16 @@ public final class FilterEngine {
             }
 
             @Override public EventType type() { return EventType.STATE_STARTED; }
-        }
 
-        static StreamEvent stateStarted(
-                String id, String name, String source, double t, double confirmedT,
-                Object value, Object previous, double conf
-        ) {
-            return new StateStarted(id, name, source, t, confirmedT, value, previous, conf);
+            @Override public Map<String, Object> toMap() {
+                var m = fields(this);
+                m.put("id", id());
+                m.put("value", value());
+                m.put("previous", previous());
+                m.put("confirmed_t", confirmedT());
+                m.put("conf", conf());
+                return m;
+            }
         }
 
         record StateEnded(
@@ -304,13 +307,17 @@ public final class FilterEngine {
             }
 
             @Override public EventType type() { return EventType.STATE_ENDED; }
-        }
 
-        static StreamEvent stateEnded(
-                String id, String name, String source, double t, double startT, double duration,
-                Object value, double peakConf, String reason
-        ) {
-            return new StateEnded(id, name, source, t, startT, duration, value, peakConf, reason);
+            @Override public Map<String, Object> toMap() {
+                var m = fields(this);
+                m.put("id", id());
+                m.put("value", value());
+                m.put("start_t", startT());
+                m.put("peak_conf", peakConf());
+                m.put("reason", reason());
+                m.put("duration", duration());
+                return m;
+            }
         }
 
         record EventFired(
@@ -321,12 +328,13 @@ public final class FilterEngine {
             }
 
             @Override public EventType type() { return EventType.EVENT_FIRED; }
-        }
 
-        static StreamEvent eventFired(
-                String name, String source, double t, double conf, WhereLoc whereLoc
-        ) {
-            return new EventFired(name, source, t, conf, whereLoc);
+            @Override public Map<String, Object> toMap() {
+                var m = fields(this);
+                m.put("conf", conf());
+                m.put("where", whereLoc() != null ? whereLoc().toMap() : null);
+                return m;
+            }
         }
 
         record CountChanged(
@@ -337,45 +345,23 @@ public final class FilterEngine {
             }
 
             @Override public EventType type() { return EventType.COUNT_CHANGED; }
-        }
 
-        static StreamEvent countChanged(
-                String name, String source, double t, double value, Double previous
-        ) {
-            return new CountChanged(name, source, t, value, previous);
-        }
-
-        default Map<String, Object> toMap() {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("type", type().wireName());
-            m.put("t", t());
-            m.put("name", name());
-            m.put("source", source());
-            switch (type()) {
-                case STATE_STARTED -> {
-                    m.put("id", id());
-                    m.put("value", value());
-                    m.put("previous", previous());
-                    m.put("confirmed_t", confirmedT());
-                    m.put("conf", conf());
-                }
-                case STATE_ENDED -> {
-                    m.put("id", id());
-                    m.put("value", value());
-                    m.put("start_t", startT());
-                    m.put("peak_conf", peakConf());
-                    m.put("reason", reason());
-                    m.put("duration", duration());
-                }
-                case EVENT_FIRED -> {
-                    m.put("conf", conf());
-                    m.put("where", whereLoc() != null ? whereLoc().toMap() : null);
-                }
-                case COUNT_CHANGED -> {
-                    m.put("value", value());
-                    m.put("previous", previous());
-                }
+            @Override public Map<String, Object> toMap() {
+                var m = fields(this);
+                m.put("value", value());
+                m.put("previous", previous());
+                return m;
             }
+        }
+
+        Map<String, Object> toMap();
+
+        private static Map<String, Object> fields(StreamEvent event) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("type", event.type().wireName());
+            m.put("t", event.t());
+            m.put("name", event.name());
+            m.put("source", event.source());
             return m;
         }
 
@@ -387,17 +373,16 @@ public final class FilterEngine {
     /**
      * IEEE 754 round-half-to-even (matching Python's {@code round()} pinned by {@code spec/signals/}).
      */
-    public static double roundHalfToEven(double x) {
+    static double roundHalfToEven(double x) {
         double r = Math.rint(x);
         return r == 0.0 ? 0.0 : r;
     }
 
 
-    private sealed interface SignalMachine permits StateMachine, EventMachine, CountMachine, LocationMachine {
+    sealed interface SignalMachine permits StateMachine, EventMachine, CountMachine, LocationMachine {
         List<StreamEvent> answer(double t, Protocol.Answer answer, String source);
-        List<StreamEvent> observe(SpecObservation obs, boolean applyThrottle);
+        List<StreamEvent> observe(Observation obs, boolean applyThrottle);
         Object value();
-        void snapshot(Map<String, Object> out);
         default boolean admit(double t) { return true; }
         default List<StreamEvent> finish(String reason) { return List.of(); }
     }
@@ -406,30 +391,24 @@ public final class FilterEngine {
      * State machine for {@code yes_no} and {@code choice} watches with debounce, hysteresis,
      * timeout, and min_conf filtering.
      */
-    public static final class StateMachine implements SignalMachine {
+    static final class StateMachine implements SignalMachine {
         @Override
         public List<StreamEvent> answer(double t, Protocol.Answer ans, String src) {
             if (ans.kind() != (isYesNo ? Protocol.Kind.YES_NO : Protocol.Kind.CHOICE)) return List.of();
-            SpecObservation obs = new SpecObservation(t, src);
-            obs.value = isYesNo ? ans.asBoolean() : ans.asChoice();
+            Observation obs = new Observation(t, src);
+            obs.value = ans.value();
             obs.conf = ans.confidence();
             return updateObs(obs);
         }
 
         @Override
-        public List<StreamEvent> observe(SpecObservation obs, boolean applyThrottle) {
+        public List<StreamEvent> observe(Observation obs, boolean applyThrottle) {
             return updateObs(obs);
         }
 
         @Override
         public Object value() { return currentValue(); }
 
-        @Override
-        public void snapshot(Map<String, Object> out) {
-            out.put("value", currentValue());
-            out.put("active", active());
-            out.put("since", since());
-        }
 
         private final String name;
         private final boolean isYesNo;
@@ -515,7 +494,7 @@ public final class FilterEngine {
             }
         }
 
-        private Object classify(SpecObservation obs) {
+        private Object classify(Observation obs) {
             double conf = obs.conf != null ? obs.conf : 0.0;
             if (minConf != null && conf < minConf) {
                 return null;
@@ -558,12 +537,12 @@ public final class FilterEngine {
             String id = stateId;
             stateId = null;
             double dur = Math.max(0.0, t - startT);
-            return List.of(StreamEvent.stateEnded(
+            return List.of(new StreamEvent.StateEnded(
                     id, name, source, t, startT, dur, current, peakConf, reason
             ));
         }
 
-        public List<StreamEvent> updateObs(SpecObservation obs) {
+        public List<StreamEvent> updateObs(Observation obs) {
             List<StreamEvent> events = new ArrayList<>();
             double t = obs.t;
             if (lastT != null && (t - lastT > timeout)) {
@@ -609,7 +588,7 @@ public final class FilterEngine {
                 stateId = id;
                 startT = begin;
                 peakConf = candidateConf;
-                events.add(StreamEvent.stateStarted(
+                events.add(new StreamEvent.StateStarted(
                         id, name, obs.source, begin, t, value, previous, candidateConf
                 ));
             }
@@ -618,36 +597,35 @@ public final class FilterEngine {
 
         public List<StreamEvent> finish(String reason) {
             double endT = lastT != null ? lastT : startT;
-            return endState(endT, reason, lastSource);
+            var events = endState(endT, reason, lastSource);
+            current = null;
+            candidate = null;
+            lastT = null;
+            return events;
         }
     }
 
     /**
      * Event machine for {@code moment} watches with throttle and min_conf filtering.
      */
-    public static final class EventMachine implements SignalMachine {
+    static final class EventMachine implements SignalMachine {
         @Override
         public List<StreamEvent> answer(double t, Protocol.Answer ans, String src) {
             if (ans.kind() != Protocol.Kind.MOMENT) return List.of();
-            SpecObservation obs = new SpecObservation(t, src);
-            obs.fired = ans.asBoolean();
+            Observation obs = new Observation(t, src);
+            obs.fired = ((Protocol.Answer.Moment) ans).value();
             obs.conf = ans.confidence();
             return updateObs(obs, true);
         }
 
         @Override
-        public List<StreamEvent> observe(SpecObservation obs, boolean applyThrottle) {
+        public List<StreamEvent> observe(Observation obs, boolean applyThrottle) {
             return updateObs(obs, applyThrottle);
         }
 
         @Override
         public Object value() { return lastFired(); }
 
-        @Override
-        public void snapshot(Map<String, Object> out) {
-            out.put("count", count());
-            out.put("last_fired", lastFired());
-        }
 
         private final String name;
         private final double throttle;
@@ -676,7 +654,7 @@ public final class FilterEngine {
             return count;
         }
 
-        public List<StreamEvent> updateObs(SpecObservation obs, boolean applyThrottle) {
+        public List<StreamEvent> updateObs(Observation obs, boolean applyThrottle) {
             if (!Boolean.TRUE.equals(obs.fired)) {
                 return List.of();
             }
@@ -690,7 +668,7 @@ public final class FilterEngine {
             if (applyThrottle && !admit(onset)) {
                 return List.of();
             }
-            return List.of(StreamEvent.eventFired(name, obs.source, onset, conf, obs.whereLoc));
+            return List.of(new StreamEvent.EventFired(name, obs.source, onset, conf, obs.whereLoc));
         }
 
         public boolean admit(double t) {
@@ -709,28 +687,24 @@ public final class FilterEngine {
      * Count machine for {@code count} watches with sliding median window, deadband,
      * round-half-to-even integer snapping, and min_conf filtering.
      */
-    public static final class CountMachine implements SignalMachine {
+    static final class CountMachine implements SignalMachine {
         @Override
         public List<StreamEvent> answer(double t, Protocol.Answer ans, String src) {
             if (ans.kind() != Protocol.Kind.COUNT) return List.of();
-            SpecObservation obs = new SpecObservation(t, src);
-            obs.value = ans.asCount();
+            Observation obs = new Observation(t, src);
+            obs.value = ans.value();
             obs.conf = ans.confidence();
             return updateObs(obs);
         }
 
         @Override
-        public List<StreamEvent> observe(SpecObservation obs, boolean applyThrottle) {
+        public List<StreamEvent> observe(Observation obs, boolean applyThrottle) {
             return updateObs(obs);
         }
 
         @Override
         public Object value() { return level(); }
 
-        @Override
-        public void snapshot(Map<String, Object> out) {
-            out.put("value", level());
-        }
 
         private record Sample(double t, double v) {}
 
@@ -761,7 +735,7 @@ public final class FilterEngine {
             return level;
         }
 
-        public List<StreamEvent> updateObs(SpecObservation obs) {
+        public List<StreamEvent> updateObs(Observation obs) {
             double conf = obs.conf != null ? obs.conf : 0.0;
             if (minConf != null && conf < minConf) {
                 return List.of();
@@ -795,7 +769,7 @@ public final class FilterEngine {
             }
             Double previous = level;
             level = nextLevel;
-            return List.of(StreamEvent.countChanged(name, obs.source, obs.t, nextLevel, previous));
+            return List.of(new StreamEvent.CountChanged(name, obs.source, obs.t, nextLevel, previous));
         }
 
         private static Double parseNumeric(Object raw) {
@@ -823,7 +797,7 @@ public final class FilterEngine {
     /**
      * Location machine for {@code points} and {@code boxes} watches with min_conf filtering.
      */
-    public static final class LocationMachine implements SignalMachine {
+    static final class LocationMachine implements SignalMachine {
         @Override
         public List<StreamEvent> answer(double t, Protocol.Answer ans, String src) {
             updateV2(ans, ans.confidence());
@@ -831,7 +805,7 @@ public final class FilterEngine {
         }
 
         @Override
-        public List<StreamEvent> observe(SpecObservation obs, boolean applyThrottle) {
+        public List<StreamEvent> observe(Observation obs, boolean applyThrottle) {
             updateObs(obs);
             return List.of();
         }
@@ -839,11 +813,6 @@ public final class FilterEngine {
         @Override
         public Object value() { return currentValue(); }
 
-        @Override
-        public void snapshot(Map<String, Object> out) {
-            out.put("box", lastBox());
-            out.put("point", lastPoint());
-        }
 
         private final boolean isPoints;
         private final Double minConf;
@@ -866,7 +835,7 @@ public final class FilterEngine {
             return lastPoint;
         }
 
-        public void updateObs(SpecObservation obs) {
+        public void updateObs(Observation obs) {
             double conf = obs.conf != null ? obs.conf : 0.0;
             if (minConf != null && conf < minConf) {
                 return;
@@ -885,11 +854,11 @@ public final class FilterEngine {
                 return;
             }
             if (ans.kind() == Protocol.Kind.POINTS) {
-                this.points = ans.asPoints();
+                this.points = ((Protocol.Answer.Points) ans).value();
                 this.lastPoint = points.isEmpty() ? null : new double[]{points.get(0).x(), points.get(0).y()};
                 this.lastBox = null;
             } else if (ans.kind() == Protocol.Kind.BOXES) {
-                this.boxes = ans.asBoxes();
+                this.boxes = ((Protocol.Answer.Boxes) ans).value();
                 if (boxes.isEmpty()) {
                     this.lastBox = null;
                     this.lastPoint = null;
@@ -915,6 +884,8 @@ public final class FilterEngine {
     }
 
     private final List<String> order = new ArrayList<>();
+    SignalMachine machine(String id) { return machines.get(id); }
+
     private final Map<String, SignalMachine> machines = new LinkedHashMap<>();
     private final ArrayDeque<StreamEvent> events = new ArrayDeque<>();
 
@@ -926,7 +897,9 @@ public final class FilterEngine {
         Set<String> known = new HashSet<>();
         for (Protocol.Question q : questions) {
             q.validate();
-            known.add(q.id());
+            if (!known.add(q.id())) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "duplicate question id " + q.id());
+            }
         }
         for (String key : filterMap.keySet()) {
             if (!known.contains(key)) {
@@ -936,6 +909,7 @@ public final class FilterEngine {
         }
         for (Protocol.Question q : questions) {
             FilterOptions opts = filterMap.getOrDefault(q.id(), FilterOptions.defaults());
+            opts.validate();
             SignalMachine machine = switch (q.kind()) {
                 case YES_NO -> new StateMachine(q.id(), true, opts);
                 case CHOICE -> new StateMachine(q.id(), false, opts);
@@ -953,35 +927,6 @@ public final class FilterEngine {
         this(Protocol.Question.listFromJson(questionsJson), FilterOptions.parseFilterMapJson(filtersJson));
     }
 
-    /**
-     * Create a single-question {@link FilterEngine} after validating that {@code signalKind}
-     * ({@code "state"}, {@code "event"}, {@code "count"}, or {@code "location"}) is compatible
-     * with {@code question.kind()}.
-     */
-    public static FilterEngine forSignal(String signalKind, Protocol.Question question, FilterOptions opts) {
-        if (question == null) {
-            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "question must not be null");
-        }
-        question.validate();
-        if (signalKind == null) {
-            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "signalKind must not be null");
-        }
-        boolean ok = switch (signalKind) {
-            case "state" -> question.kind() == Protocol.Kind.YES_NO || question.kind() == Protocol.Kind.CHOICE;
-            case "event" -> question.kind() == Protocol.Kind.MOMENT;
-            case "count" -> question.kind() == Protocol.Kind.COUNT;
-            case "location" -> question.kind() == Protocol.Kind.POINTS || question.kind() == Protocol.Kind.BOXES;
-            default -> throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
-                    "unknown signal kind: " + signalKind);
-        };
-        if (!ok) {
-            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
-                    "signal '" + signalKind + "' is incompatible with question kind " + question.kind());
-        }
-        Map<String, FilterOptions> filters = opts != null ? Map.of(question.id(), opts) : Map.of();
-        return new FilterEngine(List.of(question), filters);
-    }
-
     private void recordEvents(List<StreamEvent> emitted) {
         for (StreamEvent ev : emitted) {
             events.addLast(ev);
@@ -995,14 +940,14 @@ public final class FilterEngine {
      * Process one {@link Protocol.FrameResult} and return any newly emitted semantic events.
      */
     public List<StreamEvent> processFrame(Protocol.FrameResult frame) {
-        return processFrame(frame, "span-03");
+        return processFrame(frame, Protocol.DEFAULT_MODEL);
     }
 
     /**
      * Process one {@link Protocol.FrameResult} with an explicit source tag and return newly emitted events.
      */
     public List<StreamEvent> processFrame(Protocol.FrameResult frame, String source) {
-        String src = source != null ? source : "span-03";
+        String src = source != null ? source : Protocol.DEFAULT_MODEL;
         List<StreamEvent> emitted = new ArrayList<>();
         for (Protocol.Answer ans : frame.answers()) {
             emitted.addAll(evaluateAnswer(frame.t(), ans, src));
@@ -1015,7 +960,7 @@ public final class FilterEngine {
      * Process a single {@link Protocol.Answer} at video timestamp {@code t}.
      */
     public List<StreamEvent> processAnswer(double t, Protocol.Answer ans) {
-        return processAnswer(t, ans, "span-03");
+        return processAnswer(t, ans, Protocol.DEFAULT_MODEL);
     }
 
     /**
@@ -1032,49 +977,8 @@ public final class FilterEngine {
         if (machine == null) {
             return List.of();
         }
-        String src = source != null ? source : "span-03";
+        String src = source != null ? source : Protocol.DEFAULT_MODEL;
         return machine.answer(t, ans, src);
-    }
-
-    /**
-     * Feed a normalized {@link SpecObservation} directly through the registered filter machine
-     * for {@code questionId} (used for spec features such as hysteresis {@code probs}, moment
-     * {@code onset}/{@code where}, or unthrottled event emission).
-     */
-    public List<StreamEvent> processSpecObservation(String questionId, SpecObservation obs, boolean applyThrottle) {
-        SignalMachine machine = machines.get(questionId);
-        if (machine == null) {
-            return List.of();
-        }
-        List<StreamEvent> emitted = machine.observe(obs, applyThrottle);
-        recordEvents(emitted);
-        return emitted;
-    }
-
-    /**
-     * Apply the throttle gate for a moment question at timestamp {@code t}.
-     */
-    public boolean admitEvent(String questionId, double t) {
-        SignalMachine machine = machines.get(questionId);
-        return machine == null || machine.admit(t);
-    }
-
-    /**
-     * Return the canonical final-state snapshot map for {@code questionId} matching {@code spec/signals/*.json}.
-     */
-    public Map<String, Object> finalState(String questionId) {
-        SignalMachine machine = machines.get(questionId);
-        Map<String, Object> out = new LinkedHashMap<>();
-        if (machine != null) machine.snapshot(out);
-        return out;
-    }
-
-    /**
-     * Convenience helper: parse a {@link Protocol.FrameResult} JSON string and return emitted events as JSON.
-     */
-    public String processResultJson(String frameResultJson) {
-        List<StreamEvent> emitted = processFrame(Protocol.FrameResult.fromJson(frameResultJson));
-        return eventsToJson(emitted);
     }
 
     /**
@@ -1087,10 +991,6 @@ public final class FilterEngine {
         }
         recordEvents(emitted);
         return emitted;
-    }
-
-    public String finishJson(String reason) {
-        return eventsToJson(finish(reason));
     }
 
     /**
@@ -1122,59 +1022,37 @@ public final class FilterEngine {
      * All recorded events serialized as a JSON array.
      */
     public String eventsJson() {
-        return eventsToJson(events());
+        return Json.stringify(events.stream().map(StreamEvent::toMap).toList());
     }
 
     /**
      * Render a human- and LLM-readable timeline summary ({@code stream.timeline.to_text()}).
      */
     public String timelineText() {
-        StringBuilder sb = new StringBuilder();
-        boolean first = true;
-        for (StreamEvent ev : events) {
-            if (!first) sb.append('\n');
-            first = false;
-            switch (ev.type()) {
-                case STATE_STARTED -> sb.append(String.format(
-                        Locale.US, "%6.1fs  START  %s=%s (conf=%.2f)",
-                        ev.t(), ev.name(), Json.stringify(ev.value()), ev.conf()
-                ));
-                case STATE_ENDED -> sb.append(String.format(
-                        Locale.US, "%6.1fs  END    %s (%.1fs, %s)",
-                        ev.t(), ev.name(), ev.duration(), ev.reason()
-                ));
-                case EVENT_FIRED -> sb.append(String.format(
-                        Locale.US, "%6.1fs  FIRED  %s (conf=%.2f)",
-                        ev.t(), ev.name(), ev.conf()
-                ));
-                case COUNT_CHANGED -> {
-                    String prev = ev.previous() == null ? "none" : formatCount(ev.previous());
-                    sb.append(String.format(
-                            Locale.US, "%6.1fs  COUNT  %s: %s -> %s",
-                            ev.t(), ev.name(), prev, formatCount(ev.value())
-                    ));
-                }
+        var lines = new java.util.StringJoiner("\n");
+        for (StreamEvent event : events) {
+            if (event instanceof StreamEvent.StateStarted e) {
+                lines.add(String.format(Locale.US, "%6.1fs  START  %s=%s (conf=%.2f)",
+                        e.t(), e.name(), Json.stringify(e.value()), e.conf()));
+            } else if (event instanceof StreamEvent.StateEnded e) {
+                lines.add(String.format(Locale.US, "%6.1fs  END    %s (%.1fs, %s)",
+                        e.t(), e.name(), e.duration(), e.reason()));
+            } else if (event instanceof StreamEvent.EventFired e) {
+                lines.add(String.format(Locale.US, "%6.1fs  FIRED  %s (conf=%.2f)",
+                        e.t(), e.name(), e.conf()));
+            } else if (event instanceof StreamEvent.CountChanged e) {
+                String prev = e.previous() == null ? "none" : formatCount(e.previous());
+                lines.add(String.format(Locale.US, "%6.1fs  COUNT  %s: %s -> %s",
+                        e.t(), e.name(), prev, formatCount(e.value())));
             }
         }
-        return sb.toString();
+        return lines.toString();
     }
 
-    private static String formatCount(Object v) {
-        if (v instanceof Number n) {
-            double d = n.doubleValue();
-            if (d == Math.rint(d) && Math.abs(d) < 1e15) {
-                return Long.toString((long) d);
-            }
-            return Double.toString(d);
+    private static String formatCount(double value) {
+        if (value == Math.rint(value) && Math.abs(value) < 1e15) {
+            return Long.toString((long) value);
         }
-        return String.valueOf(v);
-    }
-
-    private static String eventsToJson(List<StreamEvent> list) {
-        List<Map<String, Object>> maps = new ArrayList<>(list.size());
-        for (StreamEvent ev : list) {
-            maps.add(ev.toMap());
-        }
-        return Json.stringify(maps);
+        return Double.toString(value);
     }
 }

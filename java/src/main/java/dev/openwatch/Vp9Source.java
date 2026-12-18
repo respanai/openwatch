@@ -6,6 +6,8 @@ import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Local VP9 frames from a file or RTSP. Use try-with-resources to stop capture on early exit.
@@ -13,6 +15,26 @@ import java.util.List;
  */
 public final class Vp9Source implements AutoCloseable {
     public enum Backend { AUTO, GSTREAMER, FFMPEG }
+
+    private static final ScheduledThreadPoolExecutor WATCHDOG = new ScheduledThreadPoolExecutor(1, task -> {
+        Thread thread = new Thread(task, "openwatch-capture-timeout");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    static {
+        WATCHDOG.setRemoveOnCancelPolicy(true);
+    }
+
+    private static void stop(Process proc) throws IOException {
+        if (proc.isAlive()) proc.destroyForcibly();
+        try {
+            if (!proc.waitFor(2, TimeUnit.SECONDS)) throw new IOException("Encoder did not exit");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("Interrupted while stopping capture");
+        }
+    }
 
     private final Process process;
     private final DataInputStream input;
@@ -76,6 +98,7 @@ public final class Vp9Source implements AutoCloseable {
     private static Capture start(Backend backend, List<String> args) throws IOException {
         Process proc = new ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.DISCARD).start();
         DataInputStream data = new DataInputStream(proc.getInputStream());
+        var timeout = WATCHDOG.schedule(() -> proc.destroyForcibly(), 20, TimeUnit.SECONDS);
         try {
             proc.getOutputStream().close();
             byte[] header = new byte[32];
@@ -86,9 +109,10 @@ public final class Vp9Source implements AutoCloseable {
             byte[] frame = readFrame(data, true);
             return new Capture(backend, proc, data, frame);
         } catch (IOException | RuntimeException error) {
-            proc.destroyForcibly();
-            data.close();
+            try { stop(proc); } finally { data.close(); }
             throw new IOException(backend + " failed to produce an initial VP9 keyframe", error);
+        } finally {
+            timeout.cancel(false);
         }
     }
 
@@ -125,6 +149,7 @@ public final class Vp9Source implements AutoCloseable {
             first = null;
             return frame;
         }
+        var timeout = WATCHDOG.schedule(() -> process.destroyForcibly(), 20, TimeUnit.SECONDS);
         try {
             byte[] frame = readFrame(input, false);
             if (frame == null) {
@@ -141,6 +166,8 @@ public final class Vp9Source implements AutoCloseable {
         } catch (IOException | RuntimeException error) {
             close();
             throw error;
+        } finally {
+            timeout.cancel(false);
         }
     }
 
@@ -148,10 +175,7 @@ public final class Vp9Source implements AutoCloseable {
     public void close() throws IOException {
         if (!closed) {
             closed = true;
-            if (process.isAlive()) {
-                process.destroyForcibly();
-            }
-            input.close();
+            try { stop(process); } finally { input.close(); }
         }
     }
 }

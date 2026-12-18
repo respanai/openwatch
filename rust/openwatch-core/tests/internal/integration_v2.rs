@@ -2,17 +2,18 @@ use std::collections::BTreeMap;
 use std::process::Command;
 use std::time::Duration;
 
-#[path = "support/mock.rs"]
+#[path = "../support/mock.rs"]
 mod mock;
-use mock::{MockV2Options, MockV2Server};
-#[path = "support/vp9.rs"]
-mod fixtures;
-use fixtures::{synthetic_vp9_delta, synthetic_vp9_keyframe};
-use openwatch::{
-    decode_v2_frame, encode_v2_frame, parse_vp9_header, Answer, DebounceSpec, FilterEngine,
-    FilterOptions, FrameResult, Kind, OpenWatchClient, Question, ReplayBuffer, StreamConfig,
-    StreamEvent, Value,
+use crate::fixtures;
+use crate::{
+    parse_vp9_header,
+    replay_buffer::ReplayBuffer,
+    vp9::{decode_v2_frame, encode_v2_frame},
+    Answer, DebounceSpec, FilterEngine, FilterOptions, FrameResult, Kind, OpenWatchClient,
+    Question, StreamConfig, StreamEvent, Value,
 };
+use fixtures::{synthetic_vp9_delta, synthetic_vp9_keyframe};
+use mock::{MockV2Options, MockV2Server};
 
 #[test]
 fn base_url_precedence() {
@@ -35,7 +36,7 @@ fn base_url_precedence() {
         ),
     ] {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
-        cmd.args(["--exact", "base_url_precedence"])
+        cmd.args(["--exact", "integration_v2::base_url_precedence"])
             .env_remove("OPENWATCH_BASE_URL")
             .env("SPAN03_BASE_URL", "https://legacy.example")
             .env("OPENWATCH_TEST_EXPECTED_URL", expected);
@@ -123,7 +124,7 @@ fn v2_frame_encoding_and_replay_buffer_keyframe_alignment() {
     let delta = synthetic_vp9_delta(&[4, 5]);
 
     let encoded = encode_v2_frame(42, &kf).unwrap();
-    let openwatch::V2Frame {
+    let crate::V2Frame {
         seq, vp9: payload, ..
     } = decode_v2_frame(&encoded).unwrap();
     assert_eq!(seq, 42);
@@ -343,11 +344,11 @@ async fn live_v2_stream_end_to_end_all_question_kinds() {
     let kf = synthetic_vp9_keyframe(640, 360, &[1, 2, 3]);
     let delta = synthetic_vp9_delta(&[4, 5, 6]);
 
-    assert_eq!(stream.send_vp9_at(kf, 0).unwrap(), Some(0));
-    assert_eq!(stream.send_vp9_at(delta.clone(), 225).unwrap(), Some(1));
+    assert_eq!(stream.send_vp9_at(kf, 0).unwrap(), 0);
+    assert_eq!(stream.send_vp9_at(delta.clone(), 225).unwrap(), 1);
     assert!(stream.send_vp9_at(delta.clone(), 225).is_err());
     assert!(stream.send_vp9_at(delta.clone(), 224).is_err());
-    assert_eq!(stream.send_vp9_at(delta, 450).unwrap(), Some(2));
+    assert_eq!(stream.send_vp9_at(delta, 450).unwrap(), 2);
 
     let mut results = Vec::new();
     for _ in 0..3 {
@@ -751,7 +752,7 @@ async fn n4_n7_n12_idle_second_drop_unknown_server_msgs_and_single_delete() {
                     while let Some(Ok(msg)) = ws.next().await {
                         match msg {
                             Message::Binary(data) => {
-                                if let Ok(openwatch::V2Frame { seq, .. }) = decode_v2_frame(&data) {
+                                if let Ok(crate::V2Frame { seq, .. }) = decode_v2_frame(&data) {
                                     let res = serde_json::json!({
                                         "type": "result",
                                         "seq": seq,
@@ -901,7 +902,7 @@ async fn check_rejected_reconnect(status: u16, stall_on_ping: bool) {
         .await
         .unwrap_err();
     assert!(
-        matches!(err, openwatch::OpenWatchError::Api{status:Some(code),..} if code==status),
+        matches!(err, crate::OpenWatchError::Api{status:Some(code),..} if code==status),
         "{err:?}"
     );
     stream.close().await.unwrap();

@@ -1,5 +1,5 @@
 import { formatG, repr } from "./internal/py.js";
-import type { Where } from "./client/types.js";
+import type { Where } from "./coordinates.js";
 
 /** A second opinion on a signal event, from an application verifier. */
 export interface Verification {
@@ -148,12 +148,6 @@ export class CountChanged extends SignalEvent {
   override format(): string {
     return this.name + " = " + formatG(this.value);
   }
-}
-
-/** A copy of `event` with `verification` attached. */
-export function withVerification<E extends SignalEvent>(event: E, verification: Verification): E {
-  const copy = Object.create(Object.getPrototypeOf(event) as object) as E;
-  return Object.assign(copy, event, { verification });
 }
 
 export type EventClass<E extends SignalEvent = SignalEvent> = abstract new (...args: never[]) => E;

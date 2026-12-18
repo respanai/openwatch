@@ -7,7 +7,7 @@ from typing import Any
 
 from ..events import SignalEvent
 from ..observations import Observation
-from .base import Signal
+from .base import Signal, checked_confidence
 
 __all__ = ["LocationSignal"]
 
@@ -24,7 +24,7 @@ class LocationSignal(Signal):
         super().__init__(question)
         if self.kind not in ("points", "boxes"):
             raise TypeError(f"{type(self).__name__} cannot handle {self.kind!r} questions")
-        self.min_conf = min_conf
+        self.min_conf = checked_confidence(min_conf)
 
     @property
     def box(self) -> tuple[float, float, float, float] | None:

@@ -16,8 +16,8 @@ pub struct Vp9FrameInfo {
     pub profile: u8,
     pub is_keyframe: bool,
     pub show_frame: bool,
-    pub width: Option<u16>,
-    pub height: Option<u16>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
 }
 
 struct BitReader<'a> {
@@ -49,13 +49,6 @@ impl<'a> BitReader<'a> {
 
     fn read_bit(&mut self) -> Option<u8> {
         self.read_bits(1).map(|v| v as u8)
-    }
-
-    fn byte_align(&mut self) {
-        let rem = self.bit_pos % 8;
-        if rem != 0 {
-            self.bit_pos += 8 - rem;
-        }
     }
 }
 
@@ -148,9 +141,8 @@ pub fn parse_vp9_header(bytes: &[u8]) -> Result<Vp9FrameInfo> {
     }
 
     // frame_size(): 16-bit (width - 1), 16-bit (height - 1).
-    let width = Some((r.read_bits(16).ok_vp9("truncated frame width")? + 1) as u16);
-    let height = Some((r.read_bits(16).ok_vp9("truncated frame height")? + 1) as u16);
-    r.byte_align();
+    let width = Some(r.read_bits(16).ok_vp9("truncated frame width")? + 1);
+    let height = Some(r.read_bits(16).ok_vp9("truncated frame height")? + 1);
 
     Ok(Vp9FrameInfo {
         profile,
@@ -166,45 +158,12 @@ pub fn is_vp9_keyframe(bytes: &[u8]) -> Result<bool> {
     Ok(parse_vp9_header(bytes)?.is_keyframe)
 }
 
-/// Encode a Span-03 protocol v2 binary WebSocket frame: 16-byte big-endian header followed by VP9 bytes.
-pub fn encode_v2_frame(seq: u64, vp9_bytes: &[u8]) -> Result<Vec<u8>> {
-    encode_v2_frame_at(seq, vp9_bytes, 0)
-}
-
-/// Encode using the original stream-relative timestamp in milliseconds.
-pub fn encode_v2_frame_at(seq: u64, vp9_bytes: &[u8], t_ms: u64) -> Result<Vec<u8>> {
-    parse_vp9_header(vp9_bytes)?;
-    Ok(pack_vp9(seq, vp9_bytes, t_ms))
-}
-
 pub(crate) fn pack_vp9(seq: u64, vp9_bytes: &[u8], t_ms: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(FRAME_HEADER_BYTES + vp9_bytes.len());
     out.extend_from_slice(&seq.to_be_bytes());
     out.extend_from_slice(&t_ms.to_be_bytes());
     out.extend_from_slice(vp9_bytes);
     out
-}
-
-/// A validated VP9 payload borrowed from a v2 wire message.
-#[derive(Debug, PartialEq, Eq)]
-pub struct V2Frame<'a> {
-    pub seq: u64,
-    pub t_ms: u64,
-    pub vp9: &'a [u8],
-}
-
-pub fn decode_v2_frame(payload: &[u8]) -> Result<V2Frame<'_>> {
-    if payload.len() <= FRAME_HEADER_BYTES {
-        return Err(OpenWatchError::InvalidVp9(format!(
-            "binary frame too short ({} bytes; expected > 16)",
-            payload.len()
-        )));
-    }
-    let seq = u64::from_be_bytes(payload[..8].try_into().unwrap());
-    let t_ms = u64::from_be_bytes(payload[8..16].try_into().unwrap());
-    let vp9 = &payload[FRAME_HEADER_BYTES..];
-    parse_vp9_header(vp9)?;
-    Ok(V2Frame { seq, t_ms, vp9 })
 }
 
 // Allow `?` on Option inside parse_vp9_header via local helper trait.
@@ -217,3 +176,9 @@ impl<T> OptionExt<T> for Option<T> {
         self.ok_or_else(|| OpenWatchError::InvalidVp9(msg.to_string()))
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/internal/wire.rs"]
+mod wire;
+#[cfg(test)]
+pub(crate) use wire::*;

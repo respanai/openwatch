@@ -34,33 +34,6 @@ pub struct FilterOptions {
     pub min_conf: Option<f64>,
 }
 
-impl FilterOptions {
-    /// Parse filter options from a JSON object (used by config loaders and `spec/signals/*.json`),
-    /// validating shapes and types strictly.
-    pub fn from_json(opts: Option<&serde_json::Value>) -> Result<Self> {
-        let Some(val) = opts.filter(|v| !v.is_null()) else {
-            return Ok(Self::default());
-        };
-        if !val.is_object() {
-            return Err(OpenWatchError::InvalidConfig(
-                "filter options must be a JSON object".into(),
-            ));
-        }
-        // Explicit null is only meaningful for hysteresis. Missing keys inherit defaults.
-        for field in [
-            "debounce", "throttle", "timeout", "window", "deadband", "integer", "min_conf",
-            "minConf",
-        ] {
-            if val.get(field).is_some_and(serde_json::Value::is_null) {
-                return Err(OpenWatchError::InvalidConfig(format!(
-                    "{field} cannot be null"
-                )));
-            }
-        }
-        Self::deserialize(val).map_err(|err| OpenWatchError::InvalidConfig(err.to_string()))
-    }
-}
-
 /// Scalar or asymmetric `(on, off)` debounce duration in video seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -78,26 +51,13 @@ impl DebounceSpec {
     }
 }
 
-/// Spatial location attached to a legacy/spec observation (`where`).
+/// Spatial location attached to a moment event.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WhereLoc {
     #[serde(default)]
     pub point: Option<[f64; 2]>,
     #[serde(default, rename = "box", alias = "box_coords")]
     pub box_coords: Option<[f64; 4]>,
-}
-
-/// Normalized observation input matching `spec/signals/*.json`.
-#[derive(Debug, Clone, Default)]
-pub struct SpecObservation {
-    pub t: f64,
-    pub source: String,
-    pub value: Option<serde_json::Value>,
-    pub conf: Option<f64>,
-    pub probs: BTreeMap<String, f64>,
-    pub fired: Option<bool>,
-    pub onset: Option<f64>,
-    pub where_loc: Option<WhereLoc>,
 }
 
 /// Typed semantic event emitted by [`FilterEngine`].
@@ -198,7 +158,11 @@ impl StateMachine {
             .debounce
             .map(DebounceSpec::as_pair)
             .unwrap_or((0.6, 1.0));
-        if debounce_on < 0.0 || debounce_off < 0.0 {
+        if !debounce_on.is_finite()
+            || !debounce_off.is_finite()
+            || debounce_on < 0.0
+            || debounce_off < 0.0
+        {
             return Err(OpenWatchError::InvalidConfig(
                 "debounce times must be >= 0".to_string(),
             ));
@@ -253,6 +217,7 @@ impl StateMachine {
         self.tracked(&self.current)
     }
 
+    #[cfg(test)]
     pub fn since(&self) -> Option<f64> {
         if self.active() {
             Some(self.start_t)
@@ -316,31 +281,6 @@ impl StateMachine {
             peak_conf: self.peak_conf,
             reason: reason.to_string(),
         }]
-    }
-
-    pub fn update_obs(&mut self, obs: &SpecObservation) -> Vec<StreamEvent> {
-        let value = if self.is_yes_no {
-            let raw = match &obs.value {
-                Some(serde_json::Value::Bool(b)) => *b,
-                Some(serde_json::Value::Number(n)) => n.as_f64().unwrap_or_default() != 0.0,
-                Some(serde_json::Value::String(s)) => !s.is_empty(),
-                Some(serde_json::Value::Null) | None => false,
-                _ => true,
-            };
-            Some(StateValue::YesNo(raw))
-        } else {
-            obs.value
-                .as_ref()
-                .and_then(|v| v.as_str())
-                .map(|s| StateValue::Choice(s.to_owned()))
-        };
-        self.update(
-            obs.t,
-            &obs.source,
-            value,
-            obs.conf.unwrap_or_default(),
-            obs.probs.get("yes").copied(),
-        )
     }
 
     fn update(
@@ -415,7 +355,11 @@ impl StateMachine {
     pub fn finish(&mut self, reason: &str) -> Vec<StreamEvent> {
         let end_t = self.last_t.unwrap_or(self.start_t);
         let source = self.last_source.clone();
-        self.end_state(end_t, reason, &source)
+        let events = self.end_state(end_t, reason, &source);
+        self.current = None;
+        self.candidate = None;
+        self.last_t = None;
+        events
     }
 }
 
@@ -447,16 +391,6 @@ impl EventMachine {
         })
     }
 
-    pub fn update_obs(&mut self, obs: &SpecObservation, apply_throttle: bool) -> Vec<StreamEvent> {
-        self.update_moment(
-            obs.onset.unwrap_or(obs.t),
-            &obs.source,
-            obs.fired.unwrap_or(false),
-            obs.conf.unwrap_or_default(),
-            obs.where_loc.as_ref(),
-            apply_throttle,
-        )
-    }
     fn update_moment(
         &mut self,
         onset: f64,
@@ -535,29 +469,6 @@ impl CountMachine {
         })
     }
 
-    pub fn update_obs(&mut self, obs: &SpecObservation) -> Vec<StreamEvent> {
-        let conf = obs.conf.unwrap_or(0.0);
-        let val = match obs.value {
-            Some(serde_json::Value::Number(ref n)) => match n.as_f64() {
-                Some(v) => v,
-                None => return Vec::new(),
-            },
-            Some(serde_json::Value::Bool(b)) => {
-                if b {
-                    1.0
-                } else {
-                    0.0
-                }
-            }
-            Some(serde_json::Value::String(ref s)) => match s.parse::<f64>() {
-                Ok(v) => v,
-                Err(_) => return Vec::new(),
-            },
-            _ => return Vec::new(),
-        };
-
-        self.update_count(obs.t, &obs.source, val, conf)
-    }
     fn update_count(&mut self, t: f64, source: &str, val: f64, conf: f64) -> Vec<StreamEvent> {
         if !val.is_finite() {
             return Vec::new();
@@ -631,22 +542,6 @@ impl LocationMachine {
         }
     }
 
-    pub fn update_obs(&mut self, obs: &SpecObservation) {
-        let conf = obs.conf.unwrap_or(0.0);
-        if let Some(min_c) = self.min_conf {
-            if conf < min_c {
-                return;
-            }
-        }
-        if let Some(ref w) = obs.where_loc {
-            self.last_box = w.box_coords;
-            self.last_point = w.point;
-        } else {
-            self.last_box = None;
-            self.last_point = None;
-        }
-    }
-
     fn update_v2(&mut self, value: &Value, conf: f64) {
         if let Some(min_c) = self.min_conf {
             if conf < min_c {
@@ -668,6 +563,9 @@ impl LocationMachine {
                         f64::from(b.y1),
                     ]
                 });
+                self.last_point = self
+                    .last_box
+                    .map(|[x0, y0, x1, y1]| [(x0 + x1) / 2.0, (y0 + y1) / 2.0]);
             }
             _ => {}
         }
@@ -711,7 +609,12 @@ impl FilterEngine {
     pub fn new(questions: &[Question], filters: &BTreeMap<String, FilterOptions>) -> Result<Self> {
         let mut known = std::collections::HashSet::new();
         for q in questions {
-            known.insert(q.id.as_str());
+            if !known.insert(q.id.as_str()) {
+                return Err(OpenWatchError::InvalidConfig(format!(
+                    "duplicate question id '{}'",
+                    q.id
+                )));
+            }
         }
         for key in filters.keys() {
             if !known.contains(key.as_str()) {
@@ -725,6 +628,22 @@ impl FilterEngine {
         let mut machines = BTreeMap::new();
         for q in questions {
             let opts = filters.get(&q.id).cloned().unwrap_or_default();
+            if [
+                opts.throttle,
+                opts.timeout,
+                opts.window,
+                opts.deadband,
+                opts.min_conf,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|v| !v.is_finite() || v < 0.0)
+                || opts.min_conf.is_some_and(|c| c > 1.0)
+            {
+                return Err(OpenWatchError::InvalidConfig(
+                    "invalid filter bounds".into(),
+                ));
+            }
             let m = match q.kind {
                 Kind::YesNo => Machine::State(StateMachine::new(q.id.clone(), true, &opts)?),
                 Kind::Choice(_) => Machine::State(StateMachine::new(q.id.clone(), false, &opts)?),
@@ -744,113 +663,6 @@ impl FilterEngine {
         })
     }
 
-    /// Build a [`Question`] from a watch descriptor (`type`, `name`, `text`, optional `options`)
-    /// and construct a single-watch [`FilterEngine`] while validating that `signal` (`"state"`,
-    /// `"event"`, `"count"`, `"location"`) matches the watch kind.
-    pub fn for_signal(
-        signal: &str,
-        watch_type: &str,
-        name: impl Into<String>,
-        text: impl Into<String>,
-        choice_options: Option<Vec<String>>,
-        opts: FilterOptions,
-    ) -> Result<Self> {
-        let kind = match watch_type {
-            "yes_no" => Kind::YesNo,
-            "choice" => Kind::Choice(
-                choice_options.unwrap_or_else(|| vec!["a".to_string(), "b".to_string()]),
-            ),
-            "moment" => Kind::Moment,
-            "number" | "count" => Kind::Count,
-            "point" | "points" => Kind::Points { heatmap: false },
-            "box" | "boxes" => Kind::Boxes { heatmap: false },
-            other => {
-                return Err(OpenWatchError::InvalidConfig(format!(
-                    "unknown watch type '{other}'"
-                )));
-            }
-        };
-        let compatible = match signal {
-            "state" => matches!(kind, Kind::YesNo | Kind::Choice(_)),
-            "event" => matches!(kind, Kind::Moment),
-            "count" => matches!(kind, Kind::Count),
-            "location" => matches!(kind, Kind::Points { .. } | Kind::Boxes { .. }),
-            other => {
-                return Err(OpenWatchError::InvalidConfig(format!(
-                    "unknown signal kind '{other}'"
-                )));
-            }
-        };
-        if !compatible {
-            return Err(OpenWatchError::InvalidConfig(format!(
-                "signal '{signal}' is incompatible with watch type '{watch_type}'"
-            )));
-        }
-        let id = name.into();
-        let q = Question {
-            id: id.clone(),
-            text: text.into(),
-            kind,
-        };
-        let mut filters = BTreeMap::new();
-        filters.insert(id, opts);
-        Self::new(&[q], &filters)
-    }
-
-    /// Process a normalized [`SpecObservation`] through the [`FilterEngine`] for `question_id`.
-    pub fn process_observation(
-        &mut self,
-        question_id: &str,
-        obs: &SpecObservation,
-        apply_throttle: bool,
-    ) -> Vec<StreamEvent> {
-        let Some(machine) = self.machines.get_mut(question_id) else {
-            return Vec::new();
-        };
-        let emitted = match machine {
-            Machine::State(sm) => sm.update_obs(obs),
-            Machine::Event(em) => em.update_obs(obs, apply_throttle),
-            Machine::Count(cm) => cm.update_obs(obs),
-            Machine::Location(lm) => {
-                lm.update_obs(obs);
-                Vec::new()
-            }
-        };
-        self.record_events(&emitted);
-        emitted
-    }
-
-    /// Apply the throttle admission gate for an event watch.
-    pub fn admit_event(&mut self, question_id: &str, t: f64) -> bool {
-        match self.machines.get_mut(question_id) {
-            Some(Machine::Event(em)) => em.admit(t),
-            _ => true,
-        }
-    }
-
-    /// Inspect final watch state matching `spec/signals/*.json`'s `expected.final` schema.
-    pub fn watch_final_state(&self, question_id: &str) -> serde_json::Value {
-        match self.machines.get(question_id) {
-            Some(Machine::State(sm)) => serde_json::json!({
-                "value": sm.current_value(),
-                "active": sm.active(),
-                "since": sm.since(),
-            }),
-            Some(Machine::Event(em)) => serde_json::json!({
-                "count": em.count,
-                "last_fired": em.last_fired,
-            }),
-            Some(Machine::Count(cm)) => serde_json::json!({
-                "value": cm.level,
-            }),
-            Some(Machine::Location(lm)) => serde_json::json!({
-                "box": lm.last_box,
-                "point": lm.last_point,
-            }),
-            None => serde_json::Value::Null,
-        }
-    }
-
     /// Process one [`FrameResult`] and return any newly emitted semantic events.
     pub fn process_frame(&mut self, frame: &FrameResult) -> Vec<StreamEvent> {
         let mut emitted = Vec::new();
@@ -862,26 +674,32 @@ impl FilterEngine {
     }
 
     /// Process a single [`Answer`] at video timestamp `t`.
-    pub fn process_answer(&mut self, t: f64, ans: &Answer) -> Vec<StreamEvent> {
+    fn process_answer(&mut self, t: f64, ans: &Answer) -> Vec<StreamEvent> {
         let Some(machine) = self.machines.get_mut(&ans.question) else {
             return Vec::new();
         };
         let conf = f64::from(ans.confidence);
         match (machine, &ans.value) {
-            (Machine::State(sm), Value::YesNo(b)) if sm.is_yes_no => {
-                sm.update(t, "span-03", Some(StateValue::YesNo(*b)), conf, None)
-            }
+            (Machine::State(sm), Value::YesNo(b)) if sm.is_yes_no => sm.update(
+                t,
+                crate::protocol::DEFAULT_MODEL,
+                Some(StateValue::YesNo(*b)),
+                conf,
+                None,
+            ),
             (Machine::State(sm), Value::Choice(s)) if !sm.is_yes_no => sm.update(
                 t,
-                "span-03",
+                crate::protocol::DEFAULT_MODEL,
                 Some(StateValue::Choice(s.clone())),
                 conf,
                 None,
             ),
             (Machine::Event(em), Value::Moment(fired)) => {
-                em.update_moment(t, "span-03", *fired, conf, None, true)
+                em.update_moment(t, crate::protocol::DEFAULT_MODEL, *fired, conf, None, true)
             }
-            (Machine::Count(cm), Value::Count(v)) => cm.update_count(t, "span-03", *v, conf),
+            (Machine::Count(cm), Value::Count(v)) => {
+                cm.update_count(t, crate::protocol::DEFAULT_MODEL, *v, conf)
+            }
             (Machine::Location(lm), val) => {
                 lm.update_v2(val, conf);
                 Vec::new()
@@ -975,3 +793,7 @@ impl FilterEngine {
         lines.join("\n")
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/internal/signals.rs"]
+pub(crate) mod fixtures;

@@ -64,6 +64,7 @@ export class StateSignal extends Signal {
   readonly minConf: number | null;
   readonly timeout: number;
   private count = 0;
+  private proposed: Value = UNKNOWN;
   private current: Value = UNKNOWN;
   private unverified = false;
   private stateId: string | null = null;
@@ -81,7 +82,8 @@ export class StateSignal extends Signal {
       throw new TypeError(`StateSignal cannot handle ${this.kind} questions`);
     }
     const [onDelay, offDelay] = pair(opts.debounce ?? [0.6, 1.0], "debounce");
-    if (onDelay < 0 || offDelay < 0) throw new RangeError("debounce times must be >= 0");
+    if (![onDelay, offDelay].every((x) => Number.isFinite(x) && x >= 0))
+      throw new RangeError("debounce times must be >= 0");
     let bounds: [number, number] | null = null;
     if (opts.hysteresis != null) {
       if (this.kind !== "yes_no")
@@ -135,6 +137,7 @@ export class StateSignal extends Signal {
   reset(): void {
     this.last = null;
     this.unverified = false;
+    this.proposed = UNKNOWN;
     this.current = UNKNOWN;
     this.stateId = null;
     this.startT = 0;
@@ -160,7 +163,7 @@ export class StateSignal extends Signal {
     if (pYes === undefined || pYes === null) {
       pYes = truthy(observation.value) ? conf : 1 - conf;
     }
-    if (this.current === true) return !(pYes <= lower);
+    if (this.active && this.current === true) return !(pYes <= lower);
     return pYes >= upper;
   }
 
@@ -169,7 +172,7 @@ export class StateSignal extends Signal {
     if (this.tracked(value)) return onDelay;
     // Untracked ("no"): leaving a "yes" state takes the off delay; establishing the
     // initial "no" emits nothing, so it is accepted immediately.
-    return this.active ? offDelay : 0;
+    return this.tracked(this.current) ? offDelay : 0;
   }
 
   private end(t: number, reason: string, source: string): SignalEvent[] {
@@ -196,8 +199,7 @@ export class StateSignal extends Signal {
     const t = observation.t;
     if (this.lastT !== null && t - this.lastT > this.timeout) {
       events.push(...this.end(this.lastT, "stale", observation.source));
-      this.current = UNKNOWN;
-      this.candidate = UNKNOWN;
+      this.clearState();
     }
     this.lastT = t;
     this.last = observation;
@@ -205,6 +207,8 @@ export class StateSignal extends Signal {
     const value = this.classify(observation);
     if (value === UNKNOWN) return events;
     const conf = observation.conf ?? 0;
+    if (value === this.proposed) return events;
+    this.proposed = UNKNOWN;
     if (value === this.current) {
       this.candidate = UNKNOWN;
       if (this.active) this.peak = Math.max(this.peak, conf);
@@ -220,6 +224,24 @@ export class StateSignal extends Signal {
     if (t - this.candidateSince < this.delayFor(value) - EPSILON) return events;
 
     const begin = this.candidateSince;
+    if (this.kind === "choice" && this.requireVerification) {
+      this.proposed = value;
+      this.candidate = UNKNOWN;
+      this.count++;
+      events.push(
+        new StateStarted({
+          t: begin,
+          name: this.name,
+          source: observation.source,
+          id: this.name + "-" + this.count,
+          value,
+          previous: this.value,
+          confirmedT: t,
+          conf: this.candidateConf,
+        }),
+      );
+      return events;
+    }
     events.push(...this.end(begin, "changed", observation.source));
     const previous = this.value;
     this.unverified = this.requireVerification && this.tracked(value);
@@ -246,6 +268,17 @@ export class StateSignal extends Signal {
     return events;
   }
 
+  /** @internal Commit a verified replacement before publishing its start. */
+  commitChoice(event: StateStarted): SignalEvent[] {
+    const ended = this.end(event.t, "changed", event.source);
+    this.current = event.value;
+    this.proposed = UNKNOWN;
+    this.stateId = event.id;
+    this.startT = event.t;
+    this.peak = event.conf;
+    return ended;
+  }
+
   override admit(): boolean {
     this.unverified = false;
     return true;
@@ -254,7 +287,18 @@ export class StateSignal extends Signal {
   override finish(reason = "session_ended"): SignalEvent[] {
     const source = this.last ? this.last.source : "";
     const end = this.lastT !== null ? this.lastT : this.startT;
-    return this.end(end, reason, source);
+    const events = this.end(end, reason, source);
+    this.clearState();
+    return events;
+  }
+
+  private clearState(): void {
+    this.proposed = UNKNOWN;
+    this.current = UNKNOWN;
+    this.candidate = UNKNOWN;
+    this.stateId = null;
+    this.unverified = false;
+    this.lastT = null;
   }
 
   override options(): Record<string, unknown> {

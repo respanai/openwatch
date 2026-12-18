@@ -1138,9 +1138,9 @@
           }
         ],
         "final": {
-          "value": true,
-          "active": true,
-          "since": 0.0
+          "value": null,
+          "active": false,
+          "since": null
         }
       }
     },
@@ -1178,7 +1178,7 @@
       "expected": {
         "events": [],
         "final": {
-          "value": false,
+          "value": null,
           "active": false,
           "since": null
         }
@@ -1647,9 +1647,9 @@
           }
         ],
         "final": {
-          "value": "red",
-          "active": true,
-          "since": 0.4
+          "value": null,
+          "active": false,
+          "since": null
         }
       }
     },

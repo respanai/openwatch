@@ -5,6 +5,8 @@ Keep your capture loop and send raw VP9 frames or encoded images. The SDK handle
 
 Start with the [quickstart and migration guide](docs/quickstart.md). Python and TypeScript now use `OpenWatch.connect`.
 
+> **Development version** · `0.1.0-alpha.8` (Python `0.1.0a8`) is unreleased. See the [v2 migration notes](docs/reference/architecture.md#migrating-low-level-v2-code) for source builds.
+>
 > **Alpha release** · [Download v0.1.0-alpha.7 for all six SDKs](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.7).
 > Version `0.1.0-alpha.7` requires a gateway that supports Span-03 protocol v2. Use `0.1.0-alpha.6` with older gateways.
 > Each SDK defaults to `https://gateway.respan.ai`. Python uses version `0.1.0a7`.

@@ -1,12 +1,17 @@
 #pragma once
 
-#include "openwatch/close_codes.hpp"
 
 #include <optional>
 #include <stdexcept>
 #include <string>
 
 namespace openwatch {
+
+namespace detail {
+constexpr bool retryable_close(int code) noexcept {
+    return code == 1001 || code == 1005 || code == 1006 || code == 1011 || code == 1012 || code == 1013;
+}
+} // namespace detail
 
 enum class ErrorCode {
     Unauthorized,
@@ -22,6 +27,7 @@ enum class ErrorCode {
     InvalidConfig,
     Protocol,
     Transport,
+    Timeout,
     Server,
     Closed,
     Other,
@@ -48,68 +54,19 @@ inline std::string error_type_name(ErrorCode code) {
         case ErrorCode::UnknownModel:    return "invalid_request";
         case ErrorCode::OutOfCredits:    return "out_of_credits";
         case ErrorCode::AlreadyAttached: return "conflict";
-        case ErrorCode::BadFrame:        return "protocol";
+        case ErrorCode::BadFrame:        return "protocol_error";
         case ErrorCode::BadRequest:      return "invalid_request";
         case ErrorCode::InvalidInput:    return "invalid_request";
         case ErrorCode::InvalidVp9:      return "invalid_request";
         case ErrorCode::InvalidConfig:   return "invalid_request";
-        case ErrorCode::Protocol:        return "protocol";
+        case ErrorCode::Protocol:        return "protocol_error";
+        case ErrorCode::Timeout:         return "timeout";
         case ErrorCode::Transport:       return "transport";
         case ErrorCode::Server:          return "server_error";
         case ErrorCode::Closed:          return "closed";
         case ErrorCode::Other:           return "other";
     }
     return "other";
-}
-
-inline ErrorCode error_code_from_api(const std::string& code, std::optional<int> status = std::nullopt) {
-    if (code == "unauthorized" || code == "forbidden") return ErrorCode::Unauthorized;
-    if (code == "not_found" || code == "no_such_stream" || code == "unknown_stream") return ErrorCode::NotFound;
-    if (code == "no_room" || code == "too_many_streams" || code == "capacity_exceeded" || code == "rate_limited") {
-        return ErrorCode::NoRoom;
-    }
-    if (code == "unknown_model") return ErrorCode::UnknownModel;
-    if (code == "out_of_credits") return ErrorCode::OutOfCredits;
-    if (code == "already_attached" || code == "conflict") return ErrorCode::AlreadyAttached;
-    if (code == "protocol_error") return ErrorCode::Protocol;
-    if (code == "bad_frame" || code == "seq_gap") return ErrorCode::BadFrame;
-    if (code == "bad_request" || code == "invalid_request" || code == "validation_error") {
-        return ErrorCode::BadRequest;
-    }
-    if (code == "internal_error" || code == "bad_gateway" || code == "service_unavailable"
-        || code == "gateway_timeout" || code == "server_error") {
-        return ErrorCode::Server;
-    }
-    if (status.has_value()) {
-        int s = *status;
-        if (s == 401 || s == 403) return ErrorCode::Unauthorized;
-        if (s == 402) return ErrorCode::OutOfCredits;
-        if (s == 404) return ErrorCode::NotFound;
-        if (s == 409) return ErrorCode::AlreadyAttached;
-        if (s == 429) return ErrorCode::NoRoom;
-        if (s == 400 || s == 422) return ErrorCode::BadRequest;
-        if (s >= 500) return ErrorCode::Server;
-    }
-    return ErrorCode::Other;
-}
-
-inline ErrorCode error_code_from_ws_close(int code) {
-    switch (code) {
-        case 4001: return ErrorCode::Unauthorized;
-        case 4004: return ErrorCode::NotFound;
-        case 4009: return ErrorCode::AlreadyAttached;
-        case 4400: return ErrorCode::BadFrame;
-        case 4402: return ErrorCode::OutOfCredits;
-        case 1001:
-        case 1005:
-        case 1006:
-        case 1011:
-        case 1012:
-        case 1013:
-            return ErrorCode::Transport;
-        default:
-            return ErrorCode::Other;
-    }
 }
 
 class OpenWatchError : public std::runtime_error {
@@ -155,9 +112,9 @@ private:
             return is_retryable_http_status(*http_status);
         }
         if (ws_close_code.has_value()) {
-            return is_retryable_close_code(*ws_close_code);
+            return detail::retryable_close(*ws_close_code);
         }
-        return code == ErrorCode::Transport || code == ErrorCode::NoRoom || code == ErrorCode::Server;
+        return code == ErrorCode::Timeout || code == ErrorCode::Transport || code == ErrorCode::NoRoom || code == ErrorCode::Server;
     }
 
     ErrorCode code_;
@@ -167,9 +124,5 @@ private:
     std::string message_;
     bool retryable_ = false;
 };
-
-using Error = OpenWatchError;
-
-OpenWatchError error_from_http(int status, const std::string& body);
 
 } // namespace openwatch

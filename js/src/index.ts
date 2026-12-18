@@ -1,8 +1,8 @@
 /** openwatch: build real-time video applications and agents on Span-03. */
 
 export { VERSION } from "./version.js";
-export type { Where } from "./client/types.js";
-export { imageBytes, sniffImageType, type FrameData, type ImageType } from "./client/image.js";
+export type { Where } from "./coordinates.js";
+export { imageBytes, sniffImageType, type FrameData, type ImageType } from "./image.js";
 export { observation, type Observation } from "./observations.js";
 export * from "./signals/index.js";
 export { Timeline, type Segment } from "./timeline.js";
@@ -11,13 +11,14 @@ export {
   EventFired,
   StateStarted,
   StateEnded,
-  type SignalEvent,
+  SignalEvent,
   type Verification,
 } from "./events.js";
 export { OpenWatchError } from "./error.js";
 export { type Question, type QuestionKind } from "./questions.js";
 export {
   type Answer,
+  type AnswerValue,
   type FrameResult,
   type StreamConfig,
   type CreateStreamResponse,

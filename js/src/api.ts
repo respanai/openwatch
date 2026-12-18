@@ -225,7 +225,7 @@ export class OpenWatch {
   }
 
   /** single best-effort DELETE with short timeout (<= 5s) and no retry loop. */
-  async deleteStreamBestEffort(streamId: string): Promise<void> {
+  private async deleteStreamBestEffort(streamId: string): Promise<void> {
     const shortTimeoutMs = Math.min(this.httpTimeoutMs, this.endDrainTimeoutMs, 5000);
     await this.deleteStream(streamId, { allowRetry: false, timeoutMs: shortTimeoutMs });
   }
@@ -241,7 +241,7 @@ export class OpenWatch {
         this.wsConnectTimeoutMs,
         (ws, initialAck) =>
           new Stream(
-            this,
+            () => this.deleteStreamBestEffort(created.id),
             {
               id: created.id,
               wsUrl: created.ws_url,

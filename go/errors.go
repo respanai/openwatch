@@ -29,14 +29,10 @@ const (
 	ErrorTypeConflict       ErrorType = "conflict"
 	ErrorTypeRateLimited    ErrorType = "rate_limited"
 	ErrorTypeServerError    ErrorType = "server_error"
-	ErrorTypeProtocol       ErrorType = "protocol"
+	ErrorTypeProtocol       ErrorType = "protocol_error"
 	ErrorTypeTransport      ErrorType = "transport"
 	ErrorTypeUnknown        ErrorType = "unknown"
 )
-
-// HTTPRetryStatuses lists the HTTP status codes eligible for automatic retry
-// per spec/protocol/state_machine.json.
-var HTTPRetryStatuses = []int{429, 500, 502, 503, 504}
 
 // IsHTTPRetryStatus reports whether status is retryable per spec/protocol/state_machine.json.
 func IsHTTPRetryStatus(status int) bool {
@@ -48,9 +44,9 @@ func IsHTTPRetryStatus(status int) bool {
 	}
 }
 
-// ClassifyHTTPError maps an HTTP status and optional body error code to the canonical
+// classifyHTTPError maps an HTTP status and optional body error code to the canonical
 // (ErrorType, retryable) pair defined in spec/protocol/http_errors.json.
-func ClassifyHTTPError(status int, bodyCode string) (ErrorType, bool) {
+func classifyHTTPError(status int, bodyCode string) (ErrorType, bool) {
 	switch status {
 	case 400, 422:
 		return ErrorTypeInvalidRequest, false
@@ -68,7 +64,7 @@ func ClassifyHTTPError(status int, bodyCode string) (ErrorType, bool) {
 		return ErrorTypeServerError, true
 	}
 	if status >= 500 && status <= 599 {
-		return ErrorTypeServerError, true
+		return ErrorTypeServerError, false
 	}
 	switch bodyCode {
 	case "invalid_request", "validation_error", "bad_request":
@@ -102,13 +98,12 @@ const (
 	ErrorCodeAlreadyAttached ErrorCode = "already_attached"
 	ErrorCodeBadFrame        ErrorCode = "bad_frame"
 	ErrorCodeBadRequest      ErrorCode = "bad_request"
-	ErrorCodeInvalidInput    ErrorCode = "invalid_input"
 	ErrorCodeTransport       ErrorCode = "transport"
 	ErrorCodeServer          ErrorCode = "server"
 )
 
-// ErrorCodeFromAPICode maps a wire API error code string and optional HTTP status to an ErrorCode.
-func ErrorCodeFromAPICode(code string, status int) ErrorCode {
+// errorCodeFromAPICode maps a wire API error code string and optional HTTP status to an ErrorCode.
+func errorCodeFromAPICode(code string, status int) ErrorCode {
 	switch code {
 	case "unauthorized", "forbidden":
 		return ErrorCodeUnauthorized
@@ -152,46 +147,6 @@ func ErrorCodeFromAPICode(code string, status int) ErrorCode {
 	}
 }
 
-// ErrorCodeFromWSClose maps a Span-03 v2 WebSocket close code to an ErrorCode.
-func ErrorCodeFromWSClose(code int) ErrorCode {
-	switch code {
-	case 4001:
-		return ErrorCodeUnauthorized
-	case 4004:
-		return ErrorCodeNotFound
-	case 4009:
-		return ErrorCodeAlreadyAttached
-	case 4400:
-		return ErrorCodeBadFrame
-	case 4402:
-		return ErrorCodeOutOfCredits
-	case 1001, 1005, 1006, 1011, 1012, 1013:
-		return ErrorCodeTransport
-	default:
-		return ErrorCode(fmt.Sprintf("ws_%d", code))
-	}
-}
-
-// ErrorTypeFromWSClose maps a Span-03 v2 WebSocket close code to its canonical (ErrorType, retryable).
-func ErrorTypeFromWSClose(code int) (ErrorType, bool) {
-	switch ClassifyCloseCode(code) {
-	case CloseActionReconnect:
-		return ErrorTypeTransport, true
-	case CloseActionFatalAuth:
-		return ErrorTypeAuth, false
-	case CloseActionFatalNotFound:
-		return ErrorTypeNotFound, false
-	case CloseActionFatalConflict:
-		return ErrorTypeConflict, false
-	case CloseActionFatalProtocol:
-		return ErrorTypeProtocol, false
-	case CloseActionFatalCredits:
-		return ErrorTypeOutOfCredits, false
-	default:
-		return ErrorTypeUnknown, false
-	}
-}
-
 // APIError represents an error returned by the OpenWatch HTTP API or WebSocket close code.
 type APIError struct {
 	Status    int
@@ -217,9 +172,9 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("openwatch API error [%s]: %s", e.Code, e.Message)
 }
 
-// ParseHTTPError parses both v2 flat error bodies ({"error":"no_room","message":"..."})
+// parseHTTPError parses both v2 flat error bodies ({"error":"no_room","message":"..."})
 // and nested legacy error envelopes ({"error":{"code":"...","message":"..."}}).
-func ParseHTTPError(status int, body string) *APIError {
+func parseHTTPError(status int, body string) *APIError {
 	var raw struct {
 		Error   json.RawMessage `json:"error"`
 		Message string          `json:"message"`
@@ -231,10 +186,10 @@ func ParseHTTPError(status int, body string) *APIError {
 			if msg == "" {
 				msg = codeStr
 			}
-			errType, retryable := ClassifyHTTPError(status, codeStr)
+			errType, retryable := classifyHTTPError(status, codeStr)
 			return &APIError{
 				Status:    status,
-				Code:      ErrorCodeFromAPICode(codeStr, status),
+				Code:      errorCodeFromAPICode(codeStr, status),
 				Type:      errType,
 				Message:   msg,
 				retryable: retryable,
@@ -249,10 +204,10 @@ func ParseHTTPError(status int, body string) *APIError {
 			if msg == "" {
 				msg = body
 			}
-			errType, retryable := ClassifyHTTPError(status, nested.Code)
+			errType, retryable := classifyHTTPError(status, nested.Code)
 			return &APIError{
 				Status:    status,
-				Code:      ErrorCodeFromAPICode(nested.Code, status),
+				Code:      errorCodeFromAPICode(nested.Code, status),
 				Type:      errType,
 				Message:   msg,
 				retryable: retryable,
@@ -265,10 +220,10 @@ func ParseHTTPError(status int, body string) *APIError {
 	} else if len(trimmed) > 300 {
 		trimmed = trimmed[:300]
 	}
-	errType, retryable := ClassifyHTTPError(status, "")
+	errType, retryable := classifyHTTPError(status, "")
 	return &APIError{
 		Status:    status,
-		Code:      ErrorCodeFromAPICode("", status),
+		Code:      errorCodeFromAPICode("", status),
 		Type:      errType,
 		Message:   trimmed,
 		retryable: retryable,

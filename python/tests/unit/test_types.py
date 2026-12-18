@@ -1,5 +1,5 @@
 def test_where_to_pixels() -> None:
-    from openwatch.client import Where
+    from openwatch import Where
 
     where = Where(point=(0.5, 0.25), box=(0.1, 0.2, 0.3, 0.4))
     assert where.box_pixels(640, 360) == (64, 72, 192, 144)

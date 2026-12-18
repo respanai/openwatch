@@ -14,7 +14,7 @@ export { LocationSignal, type LocationSignalOptions } from "./location.js";
 export { StateSignal, type StateSignalOptions } from "./state.js";
 export { AskVerifier, type VerifierFn, type VerifierLike } from "./verify.js";
 
-export interface SnakeCaseSignalAliases {
+interface SnakeCaseSignalAliases {
   /** Snake-case alias for `minConf` (matches Python SDK filter configs). */
   min_conf?: number | null;
 }
@@ -30,7 +30,7 @@ const SNAKE_OPTION_ALIASES: Record<string, string> = {
 };
 
 /** Normalize snake_case filter aliases (`min_conf`) to camelCase signal options. */
-export function normalizeSignalOptions(options: SignalOptions): Record<string, unknown> {
+function normalizeSignalOptions(options: SignalOptions): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(options)) {
     if (value === undefined) continue;

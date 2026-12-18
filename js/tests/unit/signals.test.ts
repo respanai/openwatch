@@ -113,7 +113,7 @@ describe("signal state", () => {
 });
 
 describe("verify", () => {
-  const ctx = (value: unknown, conf = 0.9): VerifierContext => ({
+  const ctx = (value: string | boolean, conf = 0.9): VerifierContext => ({
     weight: "span-03-v14",
     ask: async (question) => ({
       question: question.id,

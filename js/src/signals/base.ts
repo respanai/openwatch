@@ -53,6 +53,14 @@ export interface VerifyOptions {
 
 /** Checks that options are known to a signal, like Python keyword arguments. */
 export function checkOptions(signal: string, options: object, allowed: readonly string[]): void {
+  for (const [key, value] of Object.entries(options)) {
+    if (value == null || key === "integer" || key === "hysteresis" || key === "debounce") continue;
+    if (!Number.isFinite(value) || value < 0 || (key === "minConf" && value > 1)) {
+      throw new RangeError(
+        key + " must be finite and >= 0" + (key === "minConf" ? " and <= 1" : ""),
+      );
+    }
+  }
   const unknown = Object.keys(options).filter((k) => !allowed.includes(k));
   if (unknown.length) {
     throw new TypeError(`${signal} got unexpected options: ${unknown.sort().join(", ")}`);

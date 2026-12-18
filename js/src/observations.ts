@@ -7,7 +7,7 @@
  * them.
  */
 
-import type { Where } from "./client/types.js";
+import type { Where } from "./coordinates.js";
 
 /**
  * One model output about one moment.

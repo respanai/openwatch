@@ -29,47 +29,35 @@ using Value = std::variant<std::nullptr_t, bool, double, std::string, std::vecto
 using Values = std::map<std::string, Value>;
 using StateValue = std::variant<std::nullptr_t, bool, std::string>;
 
-enum class StreamEventType {
-    StateStarted,
-    StateEnded,
-    EventFired,
-    CountChanged,
+struct StateStarted {
+    std::string id, name, source;
+    double t = 0, confirmed_t = 0;
+    StateValue value = nullptr, previous = nullptr;
+    double conf = 0;
 };
 
-/// Typed semantic event emitted by FilterEngine and individual signal state machines.
-struct StreamEvent {
-    StreamEventType type = StreamEventType::EventFired;
-    std::string id;
-    std::string name;
-    std::string source;
-    double t = 0.0;
-
-    // StateStarted fields
-    double confirmed_t = 0.0;
+struct StateEnded {
+    std::string id, name, source;
+    double t = 0, start_t = 0, duration = 0;
     StateValue value = nullptr;
-    StateValue previous = nullptr;
-    double conf = 0.0;
-
-    // StateEnded fields
-    double start_t = 0.0;
-    double duration = 0.0;
-    double peak_conf = 0.0;
+    double peak_conf = 0;
     std::string reason;
-
-    // EventFired fields
-    std::optional<WhereLoc> where_loc;
-
-    // CountChanged fields
-    double count_value = 0.0;
-    std::optional<double> count_previous;
-
-    std::string to_json() const;
-    std::string type_name() const;
 };
 
-/// Round half to even (Python `round()` / IEEE-754 banker's rounding pinned by `spec/signals/`).
-double round_half_to_even(double x) noexcept;
+struct EventFired {
+    std::string name, source;
+    double t = 0, conf = 0;
+    std::optional<WhereLoc> where_loc;
+};
 
+struct CountChanged {
+    std::string name, source;
+    double t = 0, count_value = 0;
+    std::optional<double> count_previous;
+};
+
+using StreamEvent = std::variant<StateStarted, StateEnded, EventFired, CountChanged>;
+std::string event_to_json(const StreamEvent& event);
 
 class FilterCore;
 
@@ -87,7 +75,6 @@ public:
     std::string finish_json(const std::string& reason = "stream_ended");
     Values values() const;
     std::string values_json() const;
-    std::string watch_state_json(const std::string& id) const;
     const std::deque<StreamEvent>& events() const noexcept;
     std::string events_json() const;
     std::string timeline_text() const;

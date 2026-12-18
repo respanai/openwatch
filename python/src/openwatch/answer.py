@@ -5,8 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, cast
 
-from .client import Where
-from .observations import Observation
+from .observations import Observation, Where
 from .protocol import is_finite_number
 
 
