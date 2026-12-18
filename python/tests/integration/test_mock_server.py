@@ -99,7 +99,6 @@ async def test_mock_scenario_normal(mock_server_url: str, monkeypatch: pytest.Mo
     async with OpenWatch(api_key="test-key") as client:
         stream = await client.connect(
             questions=_default_questions(),
-            fps=5,
             metadata={"scenario": "normal"},
         )
         assert stream.state == "open"
@@ -140,7 +139,6 @@ async def test_mock_scenario_drop_1011_once(mock_server_url: str) -> None:
         OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
         await client.connect(
             questions=_default_questions(),
-            fps=5,
             metadata={"scenario": "drop_1011_once", "hold_seconds": 5},
         ) as stream,
     ):
@@ -179,7 +177,6 @@ async def test_mock_scenario_replay_duplicate_result_p4(mock_server_url: str) ->
         await client.connect(
             questions=[{"id": "door", "text": "is the door open?", "type": "yes_no"}],
             filters={"door": {"debounce": 0.2}},
-            fps=5,
             metadata={"scenario": "replay_duplicate_result", "hold_seconds": 5},
         ) as stream,
     ):
@@ -215,7 +212,6 @@ async def test_mock_scenario_ack_then_drop_loop_p3(mock_server_url: str) -> None
     async with OpenWatch(api_key="test-key", base_url=mock_server_url) as client:
         stream = await client.connect(
             questions=_default_questions(),
-            fps=5,
             metadata={"scenario": "ack_then_drop_loop", "hold_seconds": 0.4},
         )
         try:
@@ -259,7 +255,6 @@ async def test_mock_scenario_fatal_on_connect_4001_p5(mock_server_url: str) -> N
         with pytest.raises(OpenWatchError) as exc_info:
             await client.connect(
                 questions=_default_questions(),
-                fps=5,
                 metadata={"scenario": "fatal_on_connect_4001"},
             )
         assert exc_info.value.code == "unauthorized"
@@ -280,7 +275,6 @@ async def test_mock_scenario_clean_close_1000_p1(mock_server_url: str) -> None:
         OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
         await client.connect(
             questions=_default_questions(),
-            fps=5,
             metadata={"scenario": "clean_close_1000"},
         ) as stream,
     ):
@@ -319,7 +313,6 @@ async def test_mock_scenario_bad_answer_p2(mock_server_url: str) -> None:
         OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
         await client.connect(
             questions=_default_questions(),
-            fps=5,
             metadata={"scenario": "bad_answer"},
         ) as stream,
     ):
@@ -344,7 +337,6 @@ async def test_mock_scenario_malformed_message_p2(mock_server_url: str) -> None:
         OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
         await client.connect(
             questions=[{"id": "q", "text": "is it there?", "type": "yes_no"}],
-            fps=5,
             metadata={"scenario": "malformed_message"},
         ) as stream,
     ):
@@ -366,7 +358,6 @@ async def test_mock_scenario_cold_start_429_p9(mock_server_url: str) -> None:
         OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
         await client.connect(
             questions=_default_questions(),
-            fps=5,
             metadata={"scenario": "cold_start_429", "cold_start_key": "py_test_429"},
         ) as stream,
     ):
@@ -388,7 +379,6 @@ async def test_mock_scenario_permanent_4001_on_reconnect_p16(mock_server_url: st
         OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
         await client.connect(
             questions=_default_questions(),
-            fps=5,
             metadata={"scenario": "permanent_4001_on_reconnect", "hold_seconds": 60},
         ) as stream,
     ):
@@ -417,7 +407,6 @@ async def test_send_vp9_never_drops_encoded_frames_with_max_fps_p6(mock_server_u
         OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
         await client.connect(
             questions=_default_questions(),
-            fps=5,
             max_fps=0.5,  # 2 seconds between paced frames
             metadata={"scenario": "normal"},
         ) as stream,
@@ -466,7 +455,6 @@ async def test_reattach_503_and_429_are_retried_py1(mock_server_url: str) -> Non
         ) as client,
         await client.connect(
             questions=_default_questions(),
-            fps=5,
             metadata={"scenario": "drop_1011_once", "hold_seconds": 5},
         ) as stream,
     ):
@@ -490,7 +478,6 @@ async def test_close_after_client_aclose_still_deletes_stream_py2(mock_server_ur
     client = OpenWatch(api_key="test-key", base_url=mock_server_url)
     stream = await client.connect(
         questions=_default_questions(),
-        fps=5,
         metadata={"scenario": "normal"},
     )
     stream_id = stream.stream_id
@@ -526,7 +513,6 @@ async def test_ws_connect_timeout_enforced_p12(mock_server_url: str) -> None:
         with pytest.raises(OpenWatchError) as exc_info:
             await client.connect(
                 questions=_default_questions(),
-                fps=5,
                 metadata={"scenario": "normal"},
             )
         assert exc_info.value.code == "transport"
@@ -549,7 +535,6 @@ async def test_bounded_queues_preserve_terminal_state_ended_p8(mock_server_url: 
         stream = await client.connect(
             questions=[{"id": "door", "text": "is the door open?", "type": "yes_no"}],
             filters={"door": {"debounce": 0.0}},
-            fps=5,
             metadata={"scenario": "normal"},
         )
         assert stream._result_queue.maxsize == MAX_RESULT_QUEUE

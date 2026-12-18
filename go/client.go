@@ -307,7 +307,7 @@ func (c *Client) Connect(ctx context.Context, cfg StreamConfig, filters map[stri
 	if err != nil {
 		return nil, err
 	}
-	stream, err := attachStream(ctx, c, cfg, *created, engine)
+	stream, err := attachStream(ctx, c, *created, engine)
 	if err != nil {
 		delCtx, cancel := context.WithTimeout(context.Background(), DefaultEndDrainTimeout)
 		_ = c.DeleteStream(delCtx, created.ID)
@@ -595,7 +595,6 @@ type Stream struct {
 	droppedFrames map[string]uint64
 	client        *Client
 	id            string
-	fps           uint8
 	created       CreateStreamResponse
 	mu            sync.Mutex
 	replay        *ReplayBuffer
@@ -715,7 +714,6 @@ func dialWSWithCancel(ctx context.Context, base *websocket.Dialer, urlStr string
 func attachStream(
 	ctx context.Context,
 	client *Client,
-	cfg StreamConfig,
 	created CreateStreamResponse,
 	engine *FilterEngine,
 ) (*Stream, error) {
@@ -797,7 +795,6 @@ func attachStream(
 	s := &Stream{
 		client:  client,
 		id:      created.ID,
-		fps:     cfg.FPS,
 		started: time.Now(), timestamps: make(map[uint64]uint64),
 		created:    created,
 		replay:     replay,
@@ -817,9 +814,6 @@ func attachStream(
 
 // ID returns the stream identifier assigned by the server.
 func (s *Stream) ID() string { return s.id }
-
-// FPS returns the configured stream FPS.
-func (s *Stream) FPS() uint8 { return s.fps }
 
 // State returns the current connection state machine state (P14).
 func (s *Stream) State() StreamState {

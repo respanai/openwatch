@@ -1,75 +1,5 @@
-import type { FrameResult, Where } from "./client/types.js";
+import type { Where } from "./client/types.js";
 import { now } from "./internal/async.js";
-import type { Frame } from "./sources/frame.js";
-
-interface EventInit {
-  t?: number | null;
-  at?: number;
-}
-
-export class SessionEvent {
-  readonly type: string = "event";
-  readonly t: number | null;
-  readonly at: number;
-
-  constructor(init: EventInit = {}) {
-    this.t = init.t ?? null;
-    this.at = init.at ?? now();
-  }
-}
-
-/**
- * Span-03's answers for one frame, with both clocks.
- *
- * `frame` is the exact image that was answered, so a UI can show answers and
- * pixels from the same moment. `lag` is how far the answer trails the moment it
- * describes. `dropped` is how many newer frames were skipped before this one to
- * stay current.
- */
-export class FrameAnswered extends SessionEvent {
-  override readonly type = "frame_answered" as const;
-  /** The answered frame's time. */
-  declare readonly t: number;
-  readonly result: FrameResult;
-  readonly frameIndex: number;
-  readonly streamId: string;
-  readonly model: string;
-  readonly capturedAt: number;
-  readonly sentAt: number;
-  readonly answeredAt: number;
-  readonly dropped: number;
-  readonly frame: Frame | null;
-
-  constructor(
-    init: EventInit & {
-      t: number;
-      result: FrameResult;
-      frameIndex: number;
-      streamId: string;
-      model: string;
-      capturedAt: number;
-      sentAt: number;
-      answeredAt: number;
-      dropped?: number;
-      frame?: Frame | null;
-    },
-  ) {
-    super(init);
-    this.result = init.result;
-    this.frameIndex = init.frameIndex;
-    this.streamId = init.streamId;
-    this.model = init.model;
-    this.capturedAt = init.capturedAt;
-    this.sentAt = init.sentAt;
-    this.answeredAt = init.answeredAt;
-    this.dropped = init.dropped ?? 0;
-    this.frame = init.frame ?? null;
-  }
-
-  get lag(): number {
-    return this.answeredAt - this.capturedAt;
-  }
-}
 
 /** A second opinion on a signal event, from an application verifier. */
 export interface Verification {
@@ -81,7 +11,8 @@ export interface Verification {
   detail?: string | null;
 }
 
-export interface SignalEventInit extends EventInit {
+export interface SignalEventInit {
+  at?: number;
   t: number;
   name: string;
   /** The model weight that produced the underlying answers. */
@@ -89,24 +20,26 @@ export interface SignalEventInit extends EventInit {
   verification?: Verification | null;
 }
 
-/** Base class for events derived from a watch's answers over time. */
-export class SignalEvent extends SessionEvent {
-  override readonly type: string = "signal";
+/** Base class for events derived from a question's answers over time. */
+export class SignalEvent {
+  readonly at: number;
+  readonly type: string = "signal";
   /** Signal events always refer to a moment in the video. */
-  declare readonly t: number;
+  readonly t: number;
   readonly name: string;
   readonly source: string;
   readonly verification: Verification | null;
 
   constructor(init: SignalEventInit) {
-    super(init);
+    this.t = init.t;
+    this.at = init.at ?? now();
     this.name = init.name;
     this.source = init.source;
     this.verification = init.verification ?? null;
   }
 }
 
-/** An {@link Event} watch fired. `t` is when it began (its onset). */
+/** A moment fired. `t` is when it began (its onset). */
 export class EventFired extends SignalEvent {
   override readonly type = "event_fired" as const;
   readonly conf: number;
@@ -189,7 +122,7 @@ export class StateEnded extends SignalEvent {
   }
 }
 
-/** A {@link Count} watch moved to a new level (after smoothing and deadband). */
+/** A count moved to a new level (after smoothing and deadband). */
 export class CountChanged extends SignalEvent {
   override readonly type = "count_changed" as const;
   readonly value: number;
@@ -208,6 +141,4 @@ export function withVerification<E extends SignalEvent>(event: E, verification: 
   return Object.assign(copy, event, { verification });
 }
 
-export type EventClass<E extends SessionEvent = SessionEvent> = abstract new (
-  ...args: never[]
-) => E;
+export type EventClass<E extends SignalEvent = SignalEvent> = abstract new (...args: never[]) => E;

@@ -3,19 +3,19 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Mapping
 from statistics import median
 from typing import Any
 
 from ..events import CountChanged, SignalEvent
 from ..observations import Observation
-from ..watches import Watch
 from .base import EventSelector, Signal
 
 __all__ = ["CountSignal"]
 
 
 class CountSignal(Signal):
-    """Emits :class:`CountChanged` when a :class:`Count` settles on a new level.
+    """Emits :class:`CountChanged` when a count settles on a new level.
 
     The level is the median of the answers in the last ``window`` seconds. A
     change is reported when the median moves at least ``deadband`` away from
@@ -24,18 +24,18 @@ class CountSignal(Signal):
 
     def __init__(
         self,
-        watch: Watch,
+        question: Mapping[str, Any],
         *,
         window: float = 1.0,
         deadband: float = 0.6,
         integer: bool = True,
         min_conf: float | None = None,
     ) -> None:
-        if watch.type != "number":
-            raise TypeError(f"CountSignal needs a Count watch, got {type(watch).__name__}")
+        super().__init__(question)
+        if self.kind != "count":
+            raise TypeError(f"{type(self).__name__} cannot handle {self.kind!r} questions")
         if window < 0 or deadband < 0:
             raise ValueError("window and deadband must be >= 0")
-        super().__init__(watch)
         self.window = window
         self.deadband = deadband
         self.integer = integer

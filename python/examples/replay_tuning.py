@@ -15,7 +15,8 @@ from openwatch import Recording, replay
 
 def main(path: str, watch: str, debounces: list[float]) -> None:
     recording = Recording.load(path)
-    print(f"{len(recording.frames)} recorded frames, watches {[w.name for w in recording.watches]}")
+    ids = [q["id"] for q in recording.questions]
+    print(f"{len(recording.frames)} recorded frames, questions {ids}")
     for debounce in debounces:
         result = replay(recording, options={watch: {"debounce": debounce}})
         segments = result.timeline.segments(watch)

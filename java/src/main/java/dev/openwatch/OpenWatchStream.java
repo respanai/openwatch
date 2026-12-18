@@ -111,7 +111,6 @@ public final class OpenWatchStream implements AutoCloseable {
     private final OpenWatchClient client;
     private final HttpClient http;
     private final Protocol.CreateStreamResponse created;
-    private final int fps;
 
     private final Object stateLock = new Object();
     private final Map<String, Long> droppedFrames = new java.util.HashMap<>();
@@ -149,7 +148,6 @@ public final class OpenWatchStream implements AutoCloseable {
     private OpenWatchStream(
             OpenWatchClient client,
             HttpClient http,
-            Protocol.StreamConfig config,
             Protocol.CreateStreamResponse created,
             FilterEngine engine,
             WebSocket initialWs,
@@ -158,7 +156,6 @@ public final class OpenWatchStream implements AutoCloseable {
         this.client = client;
         this.http = http;
         this.created = created;
-        this.fps = Math.max(1, config.fps());
         this.engine = engine;
         this.replay.applyServerAck(initialServerAck);
         this.workerThread = new Thread(() -> runLoop(initialWs), "openwatch-ws-" + created.id());
@@ -169,7 +166,6 @@ public final class OpenWatchStream implements AutoCloseable {
     static OpenWatchStream attach(
             OpenWatchClient client,
             HttpClient http,
-            Protocol.StreamConfig config,
             Protocol.CreateStreamResponse created,
             FilterEngine engine
     ) {
@@ -253,17 +249,13 @@ public final class OpenWatchStream implements AutoCloseable {
             );
         }
 
-        OpenWatchStream stream = new OpenWatchStream(client, http, config, created, engine, ws, initialServerAck);
+        OpenWatchStream stream = new OpenWatchStream(client, http, created, engine, ws, initialServerAck);
         listener.bindTarget(stream.loopQueue);
         return stream;
     }
 
     public String streamId() {
         return created.id();
-    }
-
-    public int fps() {
-        return fps;
     }
 
     /**

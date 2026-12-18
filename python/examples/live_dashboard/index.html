@@ -66,7 +66,7 @@ function escapeHtml(s) {
 
 function value(a) {
   if (a.type === "yes_no") return a.value ? "yes" : "no";
-  if (a.type === "number") return Math.round(a.value);
+  if (a.type === "count") return Math.round(a.value);
   return a.value;
 }
 
@@ -81,15 +81,19 @@ function render(frame) {
   setStatus();
   const now = new Date().toLocaleTimeString([], { hour12: false });
   $("meta").textContent =
-    `video t ${frame.t.toFixed(1)}s · answered ${now} · ${frame.fps.toFixed(2)} fps · lag ${frame.lag.toFixed(1)}s`;
+    `video t ${frame.t.toFixed(1)}s · answered ${now}`;
 
-  const answers = frame.answers.filter((a) => ["yes_no", "choice", "number"].includes(a.type));
+  const results = frame.answers.map(({question, value, confidence}) => ({
+    name: question, type: Object.keys(value)[0], value: Object.values(value)[0],
+    conf: confidence, fired: value.moment,
+  }));
+  const answers = results.filter((a) => ["yes_no", "choice", "count"].includes(a.type));
   $("answers").innerHTML = answers.map((a) =>
     `<div class="item"><dt>${escapeHtml(texts.get(a.name) || a.name)}</dt>
        <dd>${escapeHtml(value(a))}<span class="conf">${Math.round(a.conf * 100)}%</span></dd></div>`).join("");
 
-  frame.answers.filter((a) => a.type === "moment" && a.fired).forEach((a) => lastSeen.set(a.name, now));
-  const moments = frame.answers.filter((a) => a.type === "moment");
+  results.filter((a) => a.type === "moment" && a.fired).forEach((a) => lastSeen.set(a.name, now));
+  const moments = results.filter((a) => a.type === "moment");
   $("moments-section").hidden = moments.length === 0;
   $("moments").innerHTML = moments.map((a) => {
     const seen = lastSeen.get(a.name);
@@ -106,7 +110,7 @@ events.onmessage = (message) => {
   if (data.type === "hello") {
     camera = data.camera;
     state = data.state;
-    data.watches.forEach((w) => texts.set(w.name, w.text));
+    data.questions.forEach((q) => texts.set(q.id, q.text));
     setStatus();
   } else if (data.type === "state") {
     state = data.state;

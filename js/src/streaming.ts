@@ -13,6 +13,10 @@ import {
   withVerification,
   type SignalEvent,
 } from "./events.js";
+import { OpenWatchError } from "./error.js";
+import { questionKind, validateQuestion, type Question } from "./questions.js";
+export { OpenWatchError } from "./error.js";
+export { validateQuestion, type Question, type QuestionKind } from "./questions.js";
 import type { VerifierContext } from "./signals/base.js";
 import { DEFAULT_BASE_URL, env, resolveBaseUrl } from "./internal/gateway.js";
 import { observation, type Observation } from "./observations.js";
@@ -20,14 +24,12 @@ import {
   CountSignal,
   EventSignal,
   LocationSignal,
-  SignalSet,
   StateSignal,
   signalFor,
   type Signal,
   type SignalOptions,
 } from "./signals/index.js";
 import { Timeline } from "./timeline.js";
-import { coerceWatch, type Watch } from "./watches.js";
 
 export const DEFAULT_GATEWAY_URL = DEFAULT_BASE_URL;
 export const DEFAULT_MODEL = "span-03";
@@ -118,28 +120,6 @@ export function classifyHttpError(status: number, bodyCode?: string): HttpErrorI
   }
 }
 
-export class OpenWatchError extends Error {
-  readonly code: string;
-  readonly status?: number;
-  readonly retryable: boolean;
-  readonly bodyCode?: string;
-
-  constructor(
-    message: string,
-    code = "error",
-    status?: number,
-    retryable = false,
-    bodyCode?: string,
-  ) {
-    super(message);
-    this.name = "OpenWatchError";
-    this.code = code;
-    this.status = status;
-    this.retryable = retryable;
-    this.bodyCode = bodyCode;
-  }
-}
-
 /** Canonical Span-03 v2 WebSocket close code policy shared across all six OpenWatch SDKs. */
 export type CloseAction =
   | "clean_end"
@@ -177,20 +157,6 @@ export function classifyCloseCode(code: number): CloseAction {
   }
 }
 
-export type QuestionKind =
-  | "yes_no"
-  | "count"
-  | "moment"
-  | { choice: string[] }
-  | { points: { heatmap: boolean } }
-  | { boxes: { heatmap: boolean } };
-
-export interface Question {
-  id: string;
-  text: string;
-  type: QuestionKind;
-}
-
 export type FilterOptions = SignalOptions & {
   /** Optional explicit signal kind assertion (`event`, `state`, `count`, `location`). */
   signal?: "event" | "state" | "count" | "location";
@@ -200,7 +166,6 @@ export type FilterOptions = SignalOptions & {
 export interface StreamConfig {
   verifierContext?: VerifierContext;
   model?: string;
-  fps?: number;
   res?: number;
   questions: Question[];
   /** Optional per-question client-side filter options (`debounce`, `hysteresis`, `throttle`, etc.). */
@@ -250,78 +215,6 @@ export interface Vp9FrameInfo {
   height?: number;
 }
 
-/** Validate a single Span-03 v2 question against `spec/protocol/questions.json`. */
-export function validateQuestion(q: unknown): Question {
-  if (!q || typeof q !== "object" || Array.isArray(q)) {
-    throw new OpenWatchError("question must be an object", "invalid_config");
-  }
-  const rec = q as Record<string, unknown>;
-  if (typeof rec.id !== "string" || rec.id.trim().length === 0) {
-    throw new OpenWatchError("question id must be a non-empty string", "invalid_config");
-  }
-  if (typeof rec.text !== "string" || rec.text.trim().length === 0) {
-    throw new OpenWatchError(
-      `question '${rec.id}' text must be a non-empty string`,
-      "invalid_config",
-    );
-  }
-  const t = rec.type;
-  if (t === "yes_no" || t === "count" || t === "moment") {
-    return { id: rec.id, text: rec.text, type: t };
-  }
-  if (t && typeof t === "object" && !Array.isArray(t)) {
-    const typeObj = t as Record<string, unknown>;
-    const keys = Object.keys(typeObj);
-    if (keys.length === 1 && keys[0] === "choice") {
-      const choices = typeObj.choice;
-      if (!Array.isArray(choices) || choices.length < 2) {
-        throw new OpenWatchError(
-          `choice question '${rec.id}' must have at least 2 options`,
-          "invalid_config",
-        );
-      }
-      const seen = new Set<string>();
-      for (const opt of choices) {
-        if (typeof opt !== "string" || opt.trim().length === 0) {
-          throw new OpenWatchError(
-            `choice question '${rec.id}' options must be non-empty strings`,
-            "invalid_config",
-          );
-        }
-        if (seen.has(opt)) {
-          throw new OpenWatchError(
-            `choice question '${rec.id}' contains duplicate option '${opt}'`,
-            "invalid_config",
-          );
-        }
-        seen.add(opt);
-      }
-      return { id: rec.id, text: rec.text, type: { choice: choices as string[] } };
-    }
-    if (keys.length === 1 && (keys[0] === "points" || keys[0] === "boxes")) {
-      const cfg = typeObj[keys[0]];
-      if (
-        !cfg ||
-        typeof cfg !== "object" ||
-        Array.isArray(cfg) ||
-        typeof (cfg as Record<string, unknown>).heatmap !== "boolean"
-      ) {
-        throw new OpenWatchError(
-          `${keys[0]} question '${rec.id}' must specify { heatmap: boolean }`,
-          "invalid_config",
-        );
-      }
-      const heatmap = (cfg as { heatmap: boolean }).heatmap;
-      return {
-        id: rec.id,
-        text: rec.text,
-        type: keys[0] === "points" ? { points: { heatmap } } : { boxes: { heatmap } },
-      };
-    }
-  }
-  throw new OpenWatchError(`question '${rec.id}' has unknown type`, "invalid_config");
-}
-
 /** Validate a Span-03 v2 stream configuration before sending any HTTP request. */
 function prepareFilters(config: StreamConfig): FilterEngine {
   if (!config || typeof config !== "object") {
@@ -343,11 +236,6 @@ function prepareFilters(config: StreamConfig): FilterEngine {
   ) {
     throw new OpenWatchError("invalid per-kind rates", "invalid_config");
   }
-  if (config.fps !== undefined) {
-    if (typeof config.fps !== "number" || !Number.isFinite(config.fps) || config.fps <= 0) {
-      throw new OpenWatchError("fps must be a finite number > 0", "invalid_config");
-    }
-  }
   if (config.res !== undefined) {
     if (typeof config.res !== "number" || !Number.isFinite(config.res) || config.res <= 0) {
       throw new OpenWatchError("res must be a finite number > 0", "invalid_config");
@@ -355,14 +243,6 @@ function prepareFilters(config: StreamConfig): FilterEngine {
   }
   if (!Array.isArray(config.questions) || config.questions.length === 0) {
     throw new OpenWatchError("questions must be a non-empty array", "invalid_config");
-  }
-  const seenIds = new Set<string>();
-  for (const q of config.questions) {
-    const validated = validateQuestion(q);
-    if (seenIds.has(validated.id)) {
-      throw new OpenWatchError(`duplicate question id '${validated.id}'`, "invalid_config");
-    }
-    seenIds.add(validated.id);
   }
   // Also validate filters and signal construction eagerly so invalid filter options fail before POST.
   return new FilterEngine(config.questions, config.filters);
@@ -714,17 +594,6 @@ function raiseForHttpStatus(status: number, ok: boolean, text: string): void {
   throw new OpenWatchError(message, mapped.errorType, status, mapped.retryable, bodyCode);
 }
 
-function questionToWatch(q: Question): Watch {
-  if (q.type === "yes_no") return coerceWatch({ name: q.id, text: q.text, type: "yes_no" });
-  if (q.type === "count") return coerceWatch({ name: q.id, text: q.text, type: "number" });
-  if (q.type === "moment") return coerceWatch({ name: q.id, text: q.text, type: "moment" });
-  if ("choice" in q.type) {
-    return coerceWatch({ name: q.id, text: q.text, type: "choice", options: q.type.choice });
-  }
-  if ("points" in q.type) return coerceWatch({ name: q.id, text: q.text, type: "point" });
-  return coerceWatch({ name: q.id, text: q.text, type: "box" });
-}
-
 function camelKey(key: string): string {
   return key.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
 }
@@ -751,19 +620,6 @@ function normalizeFilterOptions(raw?: FilterOptions): {
 
 const ANSWER_VALUE_KEYS = ["yes_no", "count", "choice", "moment", "points", "boxes"] as const;
 type AnswerValueKey = (typeof ANSWER_VALUE_KEYS)[number];
-
-function expectedAnswerKey(kind: QuestionKind): AnswerValueKey {
-  if (typeof kind === "string") {
-    return kind;
-  }
-  if ("choice" in kind) {
-    return "choice";
-  }
-  if ("points" in kind) {
-    return "points";
-  }
-  return "boxes";
-}
 
 function validateAndParseAnswer(
   raw: unknown,
@@ -914,7 +770,7 @@ function answerToObservation(t: number, ans: Answer): Observation {
     return observation({
       t,
       name: ans.question,
-      kind: "number",
+      kind: "count",
       value: v.count,
       source: "span-03",
       conf: ans.confidence,
@@ -948,7 +804,7 @@ function answerToObservation(t: number, ans: Answer): Observation {
     return observation({
       t,
       name: ans.question,
-      kind: "point",
+      kind: "points",
       value: pts,
       where: first ? { point: [first.x, first.y], box: null } : null,
       source: "span-03",
@@ -960,7 +816,7 @@ function answerToObservation(t: number, ans: Answer): Observation {
   return observation({
     t,
     name: ans.question,
-    kind: "box",
+    kind: "boxes",
     value: bxs,
     where: first ? { point: null, box: [first.x0, first.y0, first.x1, first.y1] } : null,
     source: "span-03",
@@ -971,15 +827,16 @@ function answerToObservation(t: number, ans: Answer): Observation {
 /**
  * Integrated Span-03 v2 client-side filter & timeline engine.
  *
- * Maps v2 questions to watches/signals, parses snake_case or camelCase filter options,
+ * Maps v2 questions to signals, parses snake_case or camelCase filter options,
  * evaluates incoming v2 frame results (or raw observations), and tracks timeline & values.
  */
 export class FilterEngine {
   readonly timeline = new Timeline();
-  private readonly signals = new SignalSet();
+  private readonly signals = new Map<string, Signal>();
 
   constructor(questions: Question[], filters?: Record<string, FilterOptions>) {
-    const knownIds = new Set(questions.map((q) => q.id));
+    const validated = questions.map(validateQuestion);
+    const knownIds = new Set(validated.map((q) => q.id));
     for (const key of Object.keys(filters ?? {})) {
       if (!knownIds.has(key)) {
         throw new OpenWatchError(
@@ -988,24 +845,23 @@ export class FilterEngine {
         );
       }
     }
-    for (const rawQ of questions) {
-      const q = validateQuestion(rawQ);
+    for (const q of validated) {
       const { signalKind, opts } = normalizeFilterOptions(filters?.[q.id]);
       try {
-        const watch = questionToWatch(q);
+        if (this.signals.has(q.id)) throw new TypeError("duplicate question id " + q.id);
         let sig: Signal;
         if (signalKind === "event") {
-          sig = new EventSignal(watch, opts);
+          sig = new EventSignal(q, opts);
         } else if (signalKind === "state") {
-          sig = new StateSignal(watch, opts);
+          sig = new StateSignal(q, opts);
         } else if (signalKind === "count") {
-          sig = new CountSignal(watch, opts);
+          sig = new CountSignal(q, opts);
         } else if (signalKind === "location") {
-          sig = new LocationSignal(watch, opts);
+          sig = new LocationSignal(q, opts);
         } else {
-          sig = signalFor(watch, opts);
+          sig = signalFor(q, opts);
         }
-        this.signals.add(sig);
+        this.signals.set(q.id, sig);
       } catch (err) {
         if (err instanceof OpenWatchError) {
           throw err;
@@ -1024,7 +880,7 @@ export class FilterEngine {
 
   get values(): Record<string, unknown> {
     const out: Record<string, unknown> = {};
-    for (const signal of this.signals) {
+    for (const signal of this.signals.values()) {
       if (signal instanceof StateSignal) {
         out[signal.name] = signal.value;
       } else if (signal instanceof EventSignal) {
@@ -1032,7 +888,7 @@ export class FilterEngine {
       } else if (signal instanceof CountSignal) {
         out[signal.name] = signal.value;
       } else if (signal instanceof LocationSignal) {
-        out[signal.name] = signal.watch.type === "point" ? signal.point : signal.box;
+        out[signal.name] = signal.kind === "points" ? signal.point : signal.box;
       }
     }
     return out;
@@ -1050,9 +906,10 @@ export class FilterEngine {
     const accepted: SignalEvent[] = [];
     for (const answer of result.answers ?? []) {
       const observation = answerToObservation(result.t, answer);
-      for (let event of this.observe(observation)) {
+      for (let event of this.observe(observation, { gate: false })) {
         if (this.hiddenEnd(event)) continue;
         const signal = this.signals.get(event.name);
+        if (signal instanceof EventSignal && !signal.canDeliver(event.t)) continue;
         if (signal?.verifier && (event instanceof StateStarted || event instanceof EventFired)) {
           let verdict;
           try {
@@ -1072,6 +929,7 @@ export class FilterEngine {
           }
           event = withVerification(event, verdict);
         }
+        if (signal instanceof EventSignal && !signal.admit(event.t)) continue;
         this.timeline.addEvent(event);
         accepted.push(event);
       }
@@ -1123,10 +981,12 @@ export class FilterEngine {
 
   finish(reason = "stream_ended"): SignalEvent[] {
     const emitted: SignalEvent[] = [];
-    for (const ev of this.signals.finish(reason)) {
-      if (this.hiddenEnd(ev)) continue;
-      this.timeline.addEvent(ev);
-      emitted.push(ev);
+    for (const signal of this.signals.values()) {
+      for (const ev of signal.finish(reason)) {
+        if (this.hiddenEnd(ev)) continue;
+        this.timeline.addEvent(ev);
+        emitted.push(ev);
+      }
     }
     return emitted;
   }
@@ -1287,7 +1147,6 @@ export class Stream {
       wsUrl: string;
       token: string;
       holdSeconds: number;
-      fps: number;
       questions?: Question[];
       verifierContext?: VerifierContext;
       model?: string;
@@ -1305,7 +1164,7 @@ export class Stream {
     this.endDrainTimeoutMs = meta.endDrainTimeoutMs ?? TIMEOUTS_S.end_drain * 1000;
     this.filterEngine = meta.engine;
     for (const q of meta.questions ?? []) {
-      this.questionKinds.set(q.id, expectedAnswerKey(q.type));
+      this.questionKinds.set(q.id, questionKind(q));
     }
     if (meta.initialServerAck !== undefined && meta.initialServerAck > 0) {
       this.replay.applyServerAck(meta.initialServerAck);
@@ -2512,7 +2371,6 @@ export class OpenWatch {
           wsUrl: created.ws_url,
           token: created.token,
           holdSeconds: created.hold_seconds ?? TIMEOUTS_S.default_hold_seconds,
-          fps: config.fps ?? 5,
           questions: config.questions,
           engine,
           verifierContext: config.verifierContext,

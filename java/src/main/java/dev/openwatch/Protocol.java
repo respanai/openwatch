@@ -16,7 +16,6 @@ import java.util.Set;
 public final class Protocol {
     public static final String DEFAULT_BASE_URL = "https://gateway.respan.ai";
     public static final String DEFAULT_MODEL = "span-03";
-    public static final int DEFAULT_FPS = 5;
     public static final int DEFAULT_RES = 640;
     public static final long DEFAULT_HOLD_SECONDS = 60L;
     public static final int MIN_CHOICE_OPTIONS = 2;
@@ -321,7 +320,6 @@ public final class Protocol {
      */
     public static final class StreamConfig {
         private final String model;
-        private final int fps;
         private final int res;
         private final List<Question> questions;
         private final Map<String, Integer> answersPerS;
@@ -329,14 +327,12 @@ public final class Protocol {
 
         public StreamConfig(
                 String model,
-                int fps,
                 int res,
                 List<Question> questions,
                 Map<String, Integer> answersPerS,
                 Map<String, Object> metadata
         ) {
             this.model = model != null ? model : DEFAULT_MODEL;
-            this.fps = fps;
             this.res = res;
             this.questions = questions == null ? List.of() : List.copyOf(questions);
             this.answersPerS = answersPerS == null ? Map.of() : Map.copyOf(answersPerS);
@@ -344,7 +340,7 @@ public final class Protocol {
         }
 
         public static StreamConfig of(List<Question> questions) {
-            return new StreamConfig(DEFAULT_MODEL, DEFAULT_FPS, DEFAULT_RES, questions, Map.of(), Map.of());
+            return new StreamConfig(DEFAULT_MODEL, DEFAULT_RES, questions, Map.of(), Map.of());
         }
 
         public static StreamConfig of(Question... questions) {
@@ -352,32 +348,24 @@ public final class Protocol {
         }
 
         public StreamConfig withModel(String model) {
-            return new StreamConfig(model, fps, res, questions, answersPerS, metadata);
-        }
-
-        public StreamConfig withFps(int fps) {
-            return new StreamConfig(model, fps, res, questions, answersPerS, metadata);
+            return new StreamConfig(model, res, questions, answersPerS, metadata);
         }
 
         public StreamConfig withRes(int res) {
-            return new StreamConfig(model, fps, res, questions, answersPerS, metadata);
+            return new StreamConfig(model, res, questions, answersPerS, metadata);
         }
 
         /** @hidden */
         public StreamConfig withAnswersPerS(Map<String, Integer> answersPerS) {
-            return new StreamConfig(model, fps, res, questions, answersPerS, metadata);
+            return new StreamConfig(model, res, questions, answersPerS, metadata);
         }
 
         public StreamConfig withMetadata(Map<String, Object> metadata) {
-            return new StreamConfig(model, fps, res, questions, answersPerS, metadata);
+            return new StreamConfig(model, res, questions, answersPerS, metadata);
         }
 
         public String model() {
             return model;
-        }
-
-        public int fps() {
-            return fps;
         }
 
         public int res() {
@@ -407,10 +395,6 @@ public final class Protocol {
                         || entry.getValue() < 0 || entry.getValue() > 255) {
                     throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "invalid per-kind rates");
                 }
-            }
-            if (fps <= 0 || fps > 255) {
-                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
-                        "fps must be in 1..255");
             }
             if (res <= 0 || res > 65535) {
                 throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
@@ -461,7 +445,6 @@ public final class Protocol {
         public static StreamConfig fromMap(Map<String, Object> map) {
             String model = Json.asString(map.get("model"));
             if (model == null) model = DEFAULT_MODEL;
-            Integer fps = Json.asInt(map.get("fps"));
             Integer res = Json.asInt(map.get("res"));
             Map<String, Integer> aps = new LinkedHashMap<>();
             if (map.containsKey("answers_per_s")) {
@@ -490,7 +473,6 @@ public final class Protocol {
             Map<String, Object> meta = Json.asMap(map.get("metadata"));
             return new StreamConfig(
                     model,
-                    fps != null ? fps : DEFAULT_FPS,
                     res != null ? res : DEFAULT_RES,
                     qs,
                     aps,

@@ -36,8 +36,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
-from .client import DEFAULT_BASE_URL, resolve_base_url
-from .client.types import Where
+from .client import DEFAULT_BASE_URL, Where, resolve_base_url
 from .client.ws import (
     WebSocketClosed,
     WebSocketConnection,
@@ -46,10 +45,10 @@ from .client.ws import (
 )
 from .events import EventFired, SignalEvent, StateEnded, StateStarted, Verification
 from .observations import Observation
+from .questions import question_kind
 from .signals import CountSignal, EventSignal, LocationSignal, Signal, StateSignal
 from .signals.verify import VerifierContext
 from .timeline import Timeline
-from .watches import Category, Condition, Count, Event, Location
 
 DEFAULT_GATEWAY_URL = DEFAULT_BASE_URL
 DEFAULT_MODEL = "span-03"
@@ -73,10 +72,6 @@ EVENT_QUEUE_CAPACITY = MAX_EVENT_QUEUE
 HTTP_RETRY_STATUSES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
 POST_CREATE_RETRY_STATUSES: frozenset[int] = frozenset({429, 503})
 
-MIN_CHOICE_OPTIONS = 2
-MAX_CHOICE_OPTIONS = 32
-GDP_HEADER_BYTES = 62
-GDP_PAYLOAD_BUFFER = 1
 EncoderBackend = Literal["auto", "gstreamer", "ffmpeg"]
 StreamState = Literal["connecting", "open", "reconnecting", "closing", "closed", "failed"]
 CloseAction = Literal[
@@ -546,44 +541,11 @@ def classify_close_code(code: int) -> CloseDisposition:
 # ---------------------------------------------------------------------------
 
 
-def _parse_question_kind(raw_type: Any, qid: str) -> tuple[str, list[str] | None]:
-    if isinstance(raw_type, str):
-        if raw_type in ("yes_no", "count", "moment", "points", "boxes"):
-            return raw_type, None
-        raise OpenWatchError(
-            f"unsupported question type {raw_type!r} for question {qid!r}",
-            code="invalid_config",
-        )
-    if isinstance(raw_type, Mapping):
-        mapping = cast("Mapping[str, Any]", raw_type)
-        if "choice" in mapping:
-            raw_opts = mapping["choice"]
-            if not isinstance(raw_opts, Sequence) or isinstance(raw_opts, str | bytes):
-                raise OpenWatchError(
-                    f"choice question {qid!r} requires a list of options",
-                    code="invalid_config",
-                )
-            opts = [str(o) for o in cast("Sequence[Any]", raw_opts)]
-            if (
-                len(opts) < MIN_CHOICE_OPTIONS
-                or len(opts) > MAX_CHOICE_OPTIONS
-                or any(not o.strip() for o in opts)
-                or len(set(opts)) != len(opts)
-            ):
-                raise OpenWatchError(
-                    f"choice question {qid!r} requires "
-                    f"{MIN_CHOICE_OPTIONS}..={MAX_CHOICE_OPTIONS} unique non-empty options",
-                    code="invalid_config",
-                )
-            return "choice", opts
-        if "points" in mapping:
-            return "points", None
-        if "boxes" in mapping:
-            return "boxes", None
-    raise OpenWatchError(
-        f"unsupported question type {raw_type!r} for question {qid!r}",
-        code="invalid_config",
-    )
+def _validated_kind(question: Mapping[str, Any]) -> str:
+    try:
+        return question_kind(question)
+    except ValueError as exc:
+        raise OpenWatchError(str(exc), code="invalid_config") from exc
 
 
 def _extract_min_conf(opts: Mapping[str, Any]) -> float | None:
@@ -645,12 +607,7 @@ class FilterEngine:
 
         for q in questions:
             qid = str(q["id"]).strip()
-            text = str(q.get("text", "")).strip()
-            if not text:
-                raise OpenWatchError(
-                    f"question {qid!r} text must not be empty", code="invalid_config"
-                )
-            kind, choice_opts = _parse_question_kind(q.get("type"), qid)
+            kind = _validated_kind(q)
             opts = flt_map.get(qid, {})
             declared_signal = opts.get("signal")
             if declared_signal is not None and declared_signal != _expected_signal_by_kind[kind]:
@@ -662,24 +619,12 @@ class FilterEngine:
 
             try:
                 signal: Signal
-                if kind == "yes_no":
+                if kind in ("yes_no", "choice"):
                     debounce = opts.get("debounce", (0.6, 1.0))
                     hysteresis = opts.get("hysteresis")
                     timeout = float(opts.get("timeout", 3.0))
                     signal = StateSignal(
-                        Condition(text, name=qid),
-                        debounce=debounce,
-                        hysteresis=hysteresis,
-                        min_conf=min_conf,
-                        timeout=timeout,
-                    )
-                elif kind == "choice":
-                    assert choice_opts is not None
-                    debounce = opts.get("debounce", (0.6, 1.0))
-                    hysteresis = opts.get("hysteresis")
-                    timeout = float(opts.get("timeout", 3.0))
-                    signal = StateSignal(
-                        Category(text, choice_opts, name=qid),
+                        q,
                         debounce=debounce,
                         hysteresis=hysteresis,
                         min_conf=min_conf,
@@ -688,7 +633,7 @@ class FilterEngine:
                 elif kind == "moment":
                     throttle = float(opts.get("throttle", 0.0))
                     signal = EventSignal(
-                        Event(text, name=qid),
+                        q,
                         throttle=throttle,
                         min_conf=min_conf,
                     )
@@ -697,23 +642,14 @@ class FilterEngine:
                     deadband = float(opts.get("deadband", 0.6))
                     integer = bool(opts.get("integer", True))
                     signal = CountSignal(
-                        Count(text, name=qid),
+                        q,
                         window=window,
                         deadband=deadband,
                         integer=integer,
                         min_conf=min_conf,
                     )
-                elif kind == "points":
-                    signal = LocationSignal(
-                        Location(text, shape="point", name=qid),
-                        min_conf=min_conf,
-                    )
-                    self._location_values[qid] = []
                 else:
-                    signal = LocationSignal(
-                        Location(text, shape="box", name=qid),
-                        min_conf=min_conf,
-                    )
+                    signal = LocationSignal(q, min_conf=min_conf)
                     self._location_values[qid] = []
             except (TypeError, ValueError) as exc:
                 raise OpenWatchError(str(exc), code="invalid_config") from exc
@@ -760,6 +696,12 @@ class FilterEngine:
                     continue
                 if isinstance(event, StateStarted | EventFired):
                     signal = self.signal(event.name)
+                    if (
+                        isinstance(signal, EventSignal)
+                        and self._gate_events
+                        and not signal.can_deliver(event.t)
+                    ):
+                        continue
                     if signal.verifier is not None:
                         try:
                             verdict = await signal.verifier(event, context)
@@ -778,6 +720,12 @@ class FilterEngine:
                                 self._suppressed.add((event.name, event.id))
                             continue
                         event = replace(event, verification=verdict)
+                    if (
+                        isinstance(signal, EventSignal)
+                        and self._gate_events
+                        and not signal.admit(event.t)
+                    ):
+                        continue
                 self.timeline.add_event(event)
                 accepted.append(event)
         return accepted
@@ -796,6 +744,8 @@ class FilterEngine:
                 code="invalid_config",
             )
         events = self._observe(t, answer)
+        if isinstance(signal, EventSignal) and self._gate_events:
+            events = [event for event in events if signal.admit(event.t)]
         for event in events:
             self.timeline.add_event(event)
         return events
@@ -837,7 +787,7 @@ class FilterEngine:
         loc_items: list[dict[str, Any]] | None = None
 
         if isinstance(signal, StateSignal):
-            if signal.watch.type == "yes_no":
+            if signal.kind == "yes_no":
                 if val_map is not None and "yes_no" in val_map:
                     v = val_map["yes_no"]
                     if not (isinstance(v, bool) or v is None):
@@ -903,10 +853,10 @@ class FilterEngine:
                 else cast("Any", raw_val)
             )
             obs = Observation(
-                t=t, name=qid, kind="number", value=raw_count, source=source, conf=conf
+                t=t, name=qid, kind="count", value=raw_count, source=source, conf=conf
             )
         elif isinstance(signal, LocationSignal):
-            if signal.watch.type == "point":
+            if signal.kind == "points":
                 raw_pts: Any = (
                     val_map["points"]
                     if val_map is not None and "points" in val_map
@@ -928,7 +878,7 @@ class FilterEngine:
                 obs = Observation(
                     t=t,
                     name=qid,
-                    kind="point",
+                    kind="points",
                     value=loc_items,
                     source=source,
                     conf=conf,
@@ -960,7 +910,7 @@ class FilterEngine:
                 obs = Observation(
                     t=t,
                     name=qid,
-                    kind="box",
+                    kind="boxes",
                     value=loc_items,
                     source=source,
                     conf=conf,
@@ -979,10 +929,7 @@ class FilterEngine:
             signal.update(obs)
             return []
 
-        emitted = signal.update(obs)
-        if isinstance(signal, EventSignal) and self._gate_events:
-            emitted = [e for e in emitted if not isinstance(e, EventFired) or signal.admit(e.t)]
-        return emitted
+        return signal.update(obs)
 
     def finish(self, reason: str = "stream_ended") -> list[SignalEvent]:
         """Close any active states and record their :class:`StateEnded` events."""
@@ -1148,7 +1095,6 @@ def _build_stream_config(
     *,
     questions: Sequence[Mapping[str, Any]] | None,
     model: str,
-    fps: int,
     res: int,
     answers_per_s: Mapping[str, int] | None,
     metadata: Mapping[str, Any] | None,
@@ -1219,7 +1165,7 @@ def _build_stream_config(
         text = str(q.get("text", "")).strip()
         if not text:
             raise OpenWatchError(f"question {qid!r} text must not be empty", code="invalid_config")
-        _parse_question_kind(q.get("type"), qid)
+        _validated_kind(q)
         q["id"] = qid
         q["text"] = text
         validated_questions.append(q)
@@ -1487,6 +1433,14 @@ class _DefaultVerifierContext:
         )
 
 
+def _validate_max_fps(value: float | None) -> float | None:
+    if value is None:
+        return None
+    if _is_finite_number(value) and value > 0:
+        return float(value)
+    raise OpenWatchError(f"max_fps must be finite and > 0, got {value!r}", code="invalid_config")
+
+
 class Stream:
     """Async pure-Python Span-03 protocol v2 WebSocket stream.
 
@@ -1509,7 +1463,7 @@ class Stream:
         client: OpenWatch,
         ws: WebSocketConnection,
         created: dict[str, Any],
-        fps: int,
+        max_fps: float | None = None,
         engine: FilterEngine,
         verifier_context: VerifierContext | None = None,
         replay: ReplayBuffer,
@@ -1520,7 +1474,6 @@ class Stream:
         self._client = client
         self._created = created
         self.stream_id: str = str(created["id"])
-        self.fps: int = max(1, int(fps))
         self._engine = engine
         self._verifier_context = (
             verifier_context
@@ -1537,7 +1490,7 @@ class Stream:
         self._started_ns = time.monotonic_ns()
         self._last_ms = -1
         self._timestamps: dict[int, int] = {}
-        self._max_fps: float | None = None
+        self._max_fps = max_fps
         self._last_paced: float | None = None
         self._state: StreamState = "open"
         self._error: OpenWatchError | None = None
@@ -1624,16 +1577,7 @@ class Stream:
             raise OpenWatchError("stream is closed", code="closed")
 
     def set_max_fps(self, max_fps: float | None) -> None:
-        if max_fps is not None:
-            val = float(max_fps)
-            if not math.isfinite(val) or val <= 0.0:
-                raise OpenWatchError(
-                    f"max_fps must be finite and > 0, got {max_fps!r}",
-                    code="invalid_config",
-                )
-            self._max_fps = val
-        else:
-            self._max_fps = None
+        self._max_fps = _validate_max_fps(max_fps)
 
     def should_send(self) -> bool:
         """Advisory pacing check: returns ``True`` when the next frame may be encoded/sent."""
@@ -2408,7 +2352,6 @@ class OpenWatch:
         *,
         questions: Sequence[Mapping[str, Any]] | None = None,
         model: str = DEFAULT_MODEL,
-        fps: int = 5,
         res: int = 640,
         answers_per_s: Mapping[str, int] | None = None,
         metadata: Mapping[str, Any] | None = None,
@@ -2419,7 +2362,6 @@ class OpenWatch:
             config,
             questions=questions,
             model=model,
-            fps=fps,
             res=res,
             answers_per_s=answers_per_s,
             metadata=metadata,
@@ -2492,7 +2434,6 @@ class OpenWatch:
         questions: Sequence[Mapping[str, Any]] | None = None,
         filters: Mapping[str, Mapping[str, Any]] | None = None,
         model: str = DEFAULT_MODEL,
-        fps: int = 5,
         res: int = 640,
         answers_per_s: Mapping[str, int] | None = None,
         metadata: Mapping[str, Any] | None = None,
@@ -2509,22 +2450,25 @@ class OpenWatch:
             config,
             questions=questions,
             model=model,
-            fps=fps,
             res=res,
             answers_per_s=answers_per_s,
             metadata=metadata,
         )
         engine = FilterEngine(payload["questions"], filters)
-        created = await self._post_stream(payload)
-        stream_id = str(created["id"])
-        attach_url = _build_ws_attach_url(str(created["ws_url"]), str(created["token"]), 0)
+        max_fps = _validate_max_fps(max_fps)
+        replay = ReplayBuffer(max_bytes=max_buffer_bytes, max_frames=max_buffer_frames)
+        ack_interval_s = max(0.05, float(ack_interval_s))
         connect_timeout = (
             max(0.05, float(ws_connect_timeout_s))
             if ws_connect_timeout_s is not None
             else self._ws_connect_timeout_s
         )
+        created = await self._post_stream(payload)
+        stream_id = str(created["id"])
         ws: WebSocketConnection | None = None
+        stream: Stream | None = None
         try:
+            attach_url = _build_ws_attach_url(str(created["ws_url"]), str(created["token"]), 0)
             ws = await asyncio.wait_for(
                 self._ws_connect(attach_url, {}, []),
                 timeout=connect_timeout,
@@ -2548,12 +2492,22 @@ class OpenWatch:
                     )
                 initial_ack_seq = int(init_msg["seq"])
                 break
+            replay.apply_server_ack(initial_ack_seq)
+            created.setdefault("model", payload["model"])
+            stream = Stream(
+                client=self,
+                ws=ws,
+                created=created,
+                max_fps=max_fps,
+                engine=engine,
+                verifier_context=verifier_context,
+                replay=replay,
+                ws_connect=self._ws_connect,
+                ack_interval_s=ack_interval_s,
+                ws_connect_timeout_s=connect_timeout,
+            )
+            return stream
         except WebSocketClosed as closed:
-            if ws is not None:
-                with contextlib.suppress(Exception):
-                    await ws.close()
-            with contextlib.suppress(Exception):
-                await self.delete_stream_best_effort(stream_id)
             disp = classify_close_code(closed.code)
             msg = closed.reason or f"WebSocket closed with code {closed.code}"
             raise OpenWatchError(
@@ -2563,42 +2517,22 @@ class OpenWatch:
                 retryable=disp.retryable,
             ) from closed
         except OpenWatchError:
-            if ws is not None:
-                with contextlib.suppress(Exception):
-                    await ws.close()
-            with contextlib.suppress(Exception):
-                await self.delete_stream_best_effort(stream_id)
             raise
         except Exception as exc:
-            if ws is not None:
-                with contextlib.suppress(Exception):
-                    await ws.close()
-            with contextlib.suppress(Exception):
-                await self.delete_stream_best_effort(stream_id)
             raise OpenWatchError(
                 f"WebSocket connect failed: {exc}",
                 code="transport",
                 retryable=True,
             ) from exc
-
-        replay = ReplayBuffer(max_bytes=max_buffer_bytes, max_frames=max_buffer_frames)
-        replay.apply_server_ack(initial_ack_seq)
-        created.setdefault("model", payload["model"])
-        stream = Stream(
-            client=self,
-            ws=ws,
-            created=created,
-            fps=fps,
-            engine=engine,
-            verifier_context=verifier_context,
-            replay=replay,
-            ws_connect=self._ws_connect,
-            ack_interval_s=ack_interval_s,
-            ws_connect_timeout_s=connect_timeout,
-        )
-        if max_fps is not None:
-            stream.set_max_fps(max_fps)
-        return stream
+        finally:
+            # Until the Stream takes ownership, cancellation and setup errors
+            # must release both the local socket and the server-side stream.
+            if stream is None:
+                if ws is not None:
+                    with contextlib.suppress(Exception):
+                        await ws.close()
+                with contextlib.suppress(Exception):
+                    await self.delete_stream_best_effort(stream_id)
 
     async def aclose(self) -> None:
         if self._closed:
@@ -2633,71 +2567,6 @@ def parse_ivf_frames(ivf_bytes: bytes) -> list[bytes]:
         frames.append(ivf_bytes[pos : pos + frame_size])
         pos += frame_size
     return frames
-
-
-def parse_gdp_frames(gdp_bytes: bytes) -> list[bytes]:
-    """Extract raw VP9 frame payloads from a GStreamer Data Protocol (``gdppay``) byte stream."""
-    pos = 0
-    frames: list[bytes] = []
-    total_len = len(gdp_bytes)
-    while pos + GDP_HEADER_BYTES <= total_len:
-        payload_type = struct.unpack(">H", gdp_bytes[pos + 4 : pos + 6])[0]
-        payload_len = struct.unpack(">I", gdp_bytes[pos + 6 : pos + 10])[0]
-        end = pos + GDP_HEADER_BYTES + payload_len
-        if end > total_len:
-            break
-        if payload_type == GDP_PAYLOAD_BUFFER and payload_len > 0:
-            frames.append(gdp_bytes[pos + GDP_HEADER_BYTES : end])
-        pos = end
-    return frames
-
-
-def build_gstreamer_vp9_args(
-    source: str,
-    *,
-    fps: int = 5,
-    res: int = 640,
-    keyint: int | None = None,
-) -> list[str]:
-    """Legacy GDP diagnostic arguments. Vp9Source uses the native GStreamer API worker."""
-    gop = keyint if keyint is not None else max(1, fps * 2)
-    if source.startswith("rtsp://"):
-        src_part = [
-            "rtspsrc",
-            f"location={source}",
-            "protocols=tcp",
-            "latency=100",
-            "!",
-            "decodebin",
-        ]
-    elif source == "videotestsrc":
-        src_part = ["videotestsrc", "num-buffers=15"]
-    else:
-        src_part = ["filesrc", f"location={source}", "!", "decodebin"]
-    return [
-        "-q",
-        *src_part,
-        "!",
-        "videorate",
-        "!",
-        f"video/x-raw,framerate={fps}/1",
-        "!",
-        "videoconvert",
-        "!",
-        "videoscale",
-        "!",
-        f"video/x-raw,width={res}",
-        "!",
-        "vp9enc",
-        "deadline=1",
-        "cpu-used=8",
-        f"keyframe-max-dist={gop}",
-        "!",
-        "gdppay",
-        "!",
-        "fdsink",
-        "fd=1",
-    ]
 
 
 class Vp9Source:
@@ -2843,10 +2712,6 @@ class Vp9Source:
                 while await reader.read(65536):
                     pass
             await proc.wait()
-
-
-# Compatibility with the original public name. gst_bin now points at the native worker.
-GStreamerVp9Source = Vp9Source
 
 
 def encode_video_to_vp9_frames(

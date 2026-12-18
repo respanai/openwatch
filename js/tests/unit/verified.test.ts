@@ -51,7 +51,9 @@ it("attaches an optional verdict before publication", async () => {
 });
 it("propagates verification errors", async () => {
   const filters = engine("yes_no");
-  filters.getSignal("door")!.verify("yes_no:Still open?", { require: true });
+  filters
+    .getSignal("door")!
+    .verify({ id: "check", type: "yes_no", text: "Still open?" }, { require: true });
   await expect(filters.processVerified(result("yes_no"), context)).rejects.toMatchObject({
     code: "verification_error",
   });
@@ -85,4 +87,23 @@ it("prefers explicit credentials, then RESPAN_API_KEY", () => {
   vi.stubEnv("OPENWATCH_API_KEY", "other");
   expect(new OpenWatch()).toMatchObject({ apiKey: "test-env" });
   expect(new OpenWatch({ apiKey: "provided" })).toMatchObject({ apiKey: "provided" });
+});
+
+it.each([true, false])("throttles delivered moments only (require=%s)", async (require) => {
+  const filters = new FilterEngine([{ id: "door", text: "Open?", type: "moment" }], {
+    door: { throttle: 5 },
+  });
+  const calls: number[] = [];
+  filters.getSignal("door")!.verify(
+    async (event) => {
+      calls.push(event.t);
+      return { passed: event.t > 1, source: "test" };
+    },
+    { require },
+  );
+  for (const t of [1, 2, 3, 4, 7]) {
+    await filters.processVerified(result("moment", Boolean(t % 2), t), context);
+  }
+  expect(calls).toEqual(require ? [1, 3] : [1, 7]);
+  expect(filters.timeline.events().map((e) => e.t)).toEqual(require ? [3] : [1, 7]);
 });

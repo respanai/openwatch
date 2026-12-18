@@ -156,7 +156,6 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   it("scenario: normal — full lifecycle, zero duplicates, clean close & DELETE", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
-      fps: 5,
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
       metadata: { scenario: "normal" },
     });
@@ -197,7 +196,6 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   it("scenario: drop_1011_once — reconnects transparently and replays from keyframe", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
-      fps: 5,
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
       metadata: { scenario: "drop_1011_once", hold_seconds: 10 },
     });
@@ -232,7 +230,6 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   it("scenario: replay_duplicate_result (P4) — drops seq < clientAck before delivery and filters", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
-      fps: 5,
       questions: [{ id: "people", text: "how many people?", type: "count" }],
       metadata: { scenario: "replay_duplicate_result", hold_seconds: 10 },
     });
@@ -259,7 +256,6 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   it("scenario: ack_then_drop_loop (P3) — persistent hold deadline terminates instead of looping", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
-      fps: 5,
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
       metadata: { scenario: "ack_then_drop_loop", hold_seconds: 1 },
     });
@@ -287,7 +283,6 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     await expect(
       client.connect({
-        fps: 5,
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
         metadata: { scenario: "fatal_on_connect_4001" },
       }),
@@ -313,7 +308,6 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   it("scenario: clean_close_1000 (P1, P13, P14, TS3) — transitions to closed, rejects sends, never hangs", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
-      fps: 5,
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
       filters: { door: { debounce: 0 } },
       metadata: { scenario: "clean_close_1000" },
@@ -353,7 +347,6 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   it("scenario: bad_answer (P2) — rejects wrongly typed answer values with fatal_protocol", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
-      fps: 5,
       questions: [
         { id: "door", text: "is the door open?", type: "yes_no" },
         { id: "people", text: "how many people?", type: "count" },
@@ -377,7 +370,6 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   it("scenario: malformed_message (P2) — value:null transitions stream to failed without crashing Node", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
-      fps: 5,
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
       metadata: { scenario: "malformed_message" },
     });
@@ -396,7 +388,6 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   it("scenario: cold_start_429 (P9) — retries HTTP 429 with backoff and succeeds", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
-      fps: 5,
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
       metadata: { scenario: "cold_start_429", cold_start_key: "ts_sdk_test" },
     });
@@ -412,7 +403,6 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   it("scenario: permanent_4001_on_reconnect (P16) — fails immediately on 4001 during reconnect", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
-      fps: 5,
       questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
       metadata: { scenario: "permanent_4001_on_reconnect", hold_seconds: 30 },
     });
@@ -430,26 +420,24 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     await stream.close();
   });
 
-  it("TS1 & TS3: validates config/questions/fps BEFORE POST /v1/streams (throws OpenWatchError)", async () => {
+  it("TS1 & TS3: validates config/questions/res BEFORE POST /v1/streams (throws OpenWatchError)", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
 
     await expect(
       client.connect({
-        fps: 0,
+        res: 0,
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
       }),
     ).rejects.toMatchObject({ name: "OpenWatchError", code: "invalid_config" });
 
     await expect(
       client.connect({
-        fps: 5,
         questions: [],
       }),
     ).rejects.toMatchObject({ name: "OpenWatchError", code: "invalid_config" });
 
     await expect(
       client.connect({
-        fps: 5,
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
         filters: { nonexistent: { debounce: 0.2 } },
       }),
@@ -562,7 +550,6 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     try {
       const client = new OpenWatch({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
       const stream = await client.connect({
-        fps: 5,
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
       });
 

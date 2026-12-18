@@ -7,7 +7,6 @@ from typing import Any
 import pytest
 
 from fakes.images import PNG, jpeg
-from openwatch.events import EventHub, FrameAnswered, SessionEnded, SessionEvent
 from openwatch.sources import Frame, FrameBus, Images, JpegSplitter, RingBuffer, image_size
 
 
@@ -112,30 +111,21 @@ async def test_bus_source_errors_reach_subscribers() -> None:
         await task
 
 
-async def test_event_hub_filters_and_survives_bad_listeners() -> None:
-    hub = EventHub()
-    calls: list[str] = []
-
-    def bad(event: SessionEvent) -> None:
-        raise RuntimeError("boom")
-
-    hub.add_listener(bad)
-    hub.add_listener(lambda e: calls.append(e.kind))
-    ended: list[SessionEnded] = []
-
-    async def read() -> None:
-        async for event in hub.subscribe(SessionEnded):
-            ended.append(event)
-
-    reader = asyncio.create_task(read())
+async def test_poll_releases_producer_when_all_queue_is_full() -> None:
+    sub = FrameBus(Images([jpeg()]), fps=5).subscribe("all", maxsize=2)
+    await sub.deliver(frame(0))
+    await sub.deliver(frame(1))
+    producer = asyncio.create_task(sub.deliver(frame(2)))
     await asyncio.sleep(0)
-    hub.publish(SessionEvent(t=0.0))
-    hub.publish(SessionEnded(reason="done"))
-    hub.close()
-    await reader
-    assert calls == ["event", "ended"]
-    assert [e.reason for e in ended] == ["done"]
-    assert not isinstance(ended[0], FrameAnswered)
+    assert not producer.done()
+    newest = sub.poll()
+    assert newest is not None
+    assert newest.t == 1
+    assert sub.take_dropped() == 1
+    await asyncio.wait_for(producer, 1)
+    resumed = sub.poll()
+    assert resumed is not None
+    assert resumed.t == 2
 
 
 async def test_bus_closes_the_source_when_cancelled() -> None:
@@ -358,3 +348,16 @@ async def test_encode_frame_bytes_supports_bytes_path_pil_pyav_and_opencv(
     assert len(cv_frames) == 2
     assert cv_frames[0].data == sample
     assert cap.released is False  # caller retains ownership of passed cap
+
+
+async def test_close_unblocks_all_producers_without_enqueuing_more_frames() -> None:
+    sub = FrameBus(Images([jpeg()]), fps=5).subscribe("all", maxsize=1)
+    first = frame(0)
+    await sub.deliver(first)
+    producer = asyncio.create_task(sub.deliver(frame(1)))
+    await asyncio.sleep(0)
+    assert not producer.done()
+    await sub.aclose()
+    await asyncio.wait_for(producer, 1)
+    assert await sub.get() is first
+    assert await sub.get() is None

@@ -235,7 +235,7 @@ class OpenWatchTest {
     void createStreamAttachesIdempotencyKeyAndOnlyRetries429And503N3() throws Exception {
         Protocol.StreamConfig cfg = Protocol.StreamConfig.of(
                 Protocol.Question.yesNo("door", "is the door open?")
-        ).withFps(5).withRes(640);
+        ).withRes(640);
 
         List<String> seenKeys = Collections.synchronizedList(new ArrayList<>());
         AtomicInteger attempts = new AtomicInteger();
@@ -385,7 +385,7 @@ class OpenWatchTest {
         })) {
             Protocol.StreamConfig cfg = Protocol.StreamConfig.of(
                     Protocol.Question.yesNo("door", "is the door open?")
-            ).withFps(5).withRes(640);
+            ).withRes(640);
             try (OpenWatchClient client = new OpenWatchClient("test-key", srv.baseUrl());
                  OpenWatchStream stream = client.connect(cfg)) {
                 assertTrue(thirdAttach.await(8, TimeUnit.SECONDS),
@@ -412,7 +412,7 @@ class OpenWatchTest {
         })) {
             Protocol.StreamConfig cfg = Protocol.StreamConfig.of(
                     Protocol.Question.yesNo("door", "is the door open?")
-            ).withFps(5).withRes(640);
+            ).withRes(640);
             try (OpenWatchClient client = new OpenWatchClient("test-key", srv.baseUrl());
                  OpenWatchStream stream = client.connect(cfg)) {
                 stream.sendVp9(Vp9.syntheticKeyframe(640, 360, new byte[]{1}));
@@ -432,7 +432,7 @@ class OpenWatchTest {
         })) {
             Protocol.StreamConfig cfg = Protocol.StreamConfig.of(
                     Protocol.Question.yesNo("door", "is the door open?")
-            ).withFps(5).withRes(640);
+            ).withRes(640);
             try (OpenWatchClient client = new OpenWatchClient("test-key", srv.baseUrl());
                  OpenWatchStream stream = client.connect(cfg)) {
                 OpenWatchException err = assertThrows(OpenWatchException.class, () -> stream.receiveResult(5_000));

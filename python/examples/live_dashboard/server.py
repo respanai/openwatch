@@ -21,23 +21,21 @@ from typing import Any
 from aiohttp import web
 from examples.image_loop import run_images
 
-from openwatch import LiveStream, OpenWatch
-from openwatch.events import FrameAnswered
-from openwatch.watches import coerce_watches
+from openwatch import Frame, LiveStream, OpenWatch
 
 FREMONT_ST = "https://wzmedia.dot.ca.gov/D4/W80_at_Fremont_St_Ofr.stream/playlist.m3u8"
 PAGE = Path(__file__).with_name("index.html")
 KEEP_FRAMES = 8
 
-WATCHES: dict[str, dict[str, Any]] = {
-    "vehicles": {"type": "number", "text": "vehicles on the road"},
-    "traffic": {
-        "type": "choice",
+QUESTIONS: list[dict[str, Any]] = [
+    {"id": "vehicles", "text": "vehicles on the road", "type": "count"},
+    {
+        "id": "traffic",
         "text": "how heavy the traffic is",
-        "options": ["light", "moderate", "heavy"],
+        "type": {"choice": ["light", "moderate", "heavy"]},
     },
-    "stopped": {"type": "yes_no", "text": "a vehicle is stopped on the road or shoulder"},
-}
+    {"id": "stopped", "text": "a vehicle is stopped on the road or shoulder", "type": "yes_no"},
+]
 
 
 class Page:
@@ -50,7 +48,6 @@ class Page:
         self.state = "idle"
         self.last: dict[str, Any] | None = None
         self.count = 0
-        self.watches_api = [w.to_api() for w in coerce_watches(WATCHES)]
 
     def push(self, payload: dict[str, Any]) -> None:
         for queue in self.clients:
@@ -74,16 +71,7 @@ class Page:
             "id": self.count,
             "t": t,
             "model": model,
-            "answers": [
-                {
-                    "name": a.name,
-                    "type": a.type,
-                    "value": a.value,
-                    "conf": a.conf,
-                    "fired": a.fired,
-                }
-                for a in answers
-            ],
+            "answers": answers,
         }
         self.push(self.last)
 
@@ -92,7 +80,7 @@ class Page:
             "type": "hello",
             "camera": self.camera,
             "state": self.state,
-            "watches": self.watches_api,
+            "questions": QUESTIONS,
         }
 
 
@@ -140,16 +128,15 @@ def make_app(url: str, client: OpenWatch, minutes: float | None, out: Path) -> w
     app.add_routes(routes(page))
 
     async def runner() -> None:
-        def display(event: FrameAnswered) -> None:
-            if event.frame is not None:
-                page.on_result(event.frame.data, event.result.t, event.model, event.result.answers)
+        def display(frame: Frame, result: dict[str, Any], model: str) -> None:
+            page.on_result(frame.data, result["t"], model, result["answers"])
 
         page.on_state("connecting")
         try:
             await run_images(
                 client,
                 LiveStream(url).frames(fps=5),
-                WATCHES,
+                QUESTIONS,
                 {},
                 record=out / "answers.jsonl",
                 on_frame=display,

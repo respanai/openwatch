@@ -92,7 +92,6 @@ public:
     LiveStream& operator=(const LiveStream&) = delete;
 
     std::string stream_id() const;
-    uint8_t fps() const;
 
     void set_max_fps(std::optional<double> max_fps);
     bool should_send() const;

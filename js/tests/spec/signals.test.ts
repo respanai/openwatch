@@ -1,10 +1,10 @@
-import { parseWhere } from "../../src/client/types.js";
+import type { Where } from "../../src/client/types.js";
 /**
  * Shared signal conformance cases (`spec/signals/*.json`).
  *
  * Auto-discovers all JSON files in `spec/signals/` and runs every case through:
  * 1. The v2 `signals` classes (`EventSignal`, `StateSignal`, `CountSignal`, `LocationSignal`), AND
- * 2. The v2 `FilterEngine` (question-to-watch mapping, option normalization, signal evaluation).
+ * 2. The v2 `FilterEngine` (question mapping, option normalization, signal evaluation).
  */
 
 import { readFileSync, readdirSync } from "node:fs";
@@ -20,11 +20,9 @@ import {
   StateEnded,
   StateSignal,
   StateStarted,
-  coerceWatch,
   type Signal,
   type SignalEvent,
   type Question,
-  type WatchLike,
 } from "../../src/index.js";
 import { observation } from "../../src/observations.js";
 
@@ -36,7 +34,7 @@ type Json = Record<string, unknown>;
 interface Case {
   description: string;
   signal: "event" | "state" | "count" | "location";
-  watch: WatchLike;
+  watch: { name: string; text: string; type: string; options?: string[] };
   options?: Json;
   defaults?: Json;
   observations?: Json[];
@@ -93,8 +91,7 @@ function plain(value: unknown): unknown {
   return value ?? null;
 }
 
-function watchToQuestion(watchLike: WatchLike): Question {
-  const w = coerceWatch(watchLike);
+function watchToQuestion(w: Case["watch"]): Question {
   if (w.type === "yes_no") return { id: w.name, text: w.text, type: "yes_no" };
   if (w.type === "number") return { id: w.name, text: w.text, type: "count" };
   if (w.type === "moment") return { id: w.name, text: w.text, type: "moment" };
@@ -106,12 +103,12 @@ function watchToQuestion(watchLike: WatchLike): Question {
 }
 
 function runV2Case(c: Case): { events: Json[]; final: Json } {
-  const watch = coerceWatch(c.watch);
+  const question = watchToQuestion(c.watch);
   const options = Object.fromEntries(
     Object.entries(c.options ?? {}).map(([k, v]) => [camel(k), v]),
   );
   const cls = SIGNALS[c.signal] as new (watch: unknown, opts: Json) => Signal;
-  const signal = new cls(watch, options);
+  const signal = new cls(question, options);
   const events: SignalEvent[] = [];
   for (const raw of c.observations ?? []) {
     const o = { ...c.defaults, ...raw };
@@ -119,12 +116,12 @@ function runV2Case(c: Case): { events: Json[]; final: Json } {
       ...signal.update(
         observation({
           t: o.t as number,
-          name: watch.name,
-          kind: watch.type,
+          name: question.id,
+          kind: signal.kind,
           value: o.value ?? null,
           source: (o.source as string | undefined) ?? "span-03-v14",
           conf: (o.conf as number | undefined) ?? null,
-          where: parseWhere(o.where),
+          where: o.where ? { box: null, point: null, ...(o.where as Partial<Where>) } : null,
           probs: (o.probs as Record<string, number> | undefined) ?? {},
           fired: (o.fired as boolean | null | undefined) ?? null,
           meta: o.onset != null ? { onset: o.onset } : {},
@@ -160,11 +157,11 @@ function runFilterEngineCase(c: Case): { events: Json[]; final: Json } {
         observation({
           t: o.t as number,
           name: q.id,
-          kind: signal.watch.type,
+          kind: signal.kind,
           value: o.value ?? null,
           source: (o.source as string | undefined) ?? "span-03-v14",
           conf: (o.conf as number | undefined) ?? null,
-          where: parseWhere(o.where),
+          where: o.where ? { box: null, point: null, ...(o.where as Partial<Where>) } : null,
           probs: (o.probs as Record<string, number> | undefined) ?? {},
           fired: (o.fired as boolean | null | undefined) ?? null,
           meta: o.onset != null ? { onset: o.onset } : {},

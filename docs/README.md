@@ -10,7 +10,7 @@ source: a change to an SDK updates its pages in the same pull request.
 ## Start here
 
 - [Quickstart](quickstart.md): set an API key, open a stream, push frames and read answers.
-- [Watches](concepts/watches.md): the plain-English questions a stream answers, and their six types.
+- [Questions](concepts/watches.md): the plain-English questions a stream answers, and their six types.
 - [Events and values](concepts/events.md) and [Filters](concepts/filters.md): turn flickering per-frame answers into
   stable state.
 

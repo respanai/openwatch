@@ -1,5 +1,4 @@
 export { FrameBus, Subscription, type DeliveryPolicy } from "./bus.js";
-export { ExistingVideo, type ExistingVideoOptions } from "./existing.js";
 export {
   contentTypeFor,
   frameSize,

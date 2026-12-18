@@ -40,7 +40,7 @@ func run(ctx context.Context, input io.Reader) error {
 	cfg := openwatch.NewStreamConfig(openwatch.Question{
 		ID: "door", Text: "Is the door open?", Kind: openwatch.KindYesNo(),
 	})
-	cfg.FPS, cfg.Res = 5, 640
+	cfg.Res = 640
 	stream, err := client.Connect(ctx, cfg, nil)
 	if err != nil {
 		return err

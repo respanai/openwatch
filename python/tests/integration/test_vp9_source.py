@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from openwatch.streaming import (
-    GStreamerVp9Source,
     OpenWatchError,
     Vp9Source,
     parse_vp9_header,
@@ -17,7 +16,6 @@ from openwatch.streaming import (
 
 
 def test_invalid_settings() -> None:
-    assert GStreamerVp9Source is Vp9Source
     with pytest.raises(ValueError, match="fps"):
         Vp9Source("test.mp4", fps=0)
 

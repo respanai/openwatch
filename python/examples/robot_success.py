@@ -10,11 +10,15 @@ from openwatch import OpenWatch, VideoFile
 
 
 async def main(clip: str, seconds: float | None, record: str | None) -> None:
-    watches: dict[str, dict[str, Any]] = {
-        "insert": {"type": "moment", "text": "the robot puts the marker pen into the yellow cup"},
-        "inside": {"type": "yes_no", "text": "the marker pen is inside the yellow cup"},
-        "cup": {"type": "box", "text": "the yellow cup"},
-    }
+    questions: list[dict[str, Any]] = [
+        {
+            "id": "insert",
+            "text": "the robot puts the marker pen into the yellow cup",
+            "type": "moment",
+        },
+        {"id": "inside", "text": "the marker pen is inside the yellow cup", "type": "yes_no"},
+        {"id": "cup", "text": "the yellow cup", "type": {"boxes": {"heatmap": False}}},
+    ]
     filters: dict[str, dict[str, Any]] = {
         "insert": {"throttle": 2.0},
         "inside": {"debounce": (0.6, 1.0)},
@@ -22,7 +26,7 @@ async def main(clip: str, seconds: float | None, record: str | None) -> None:
 
     async with OpenWatch() as client:
         frames = VideoFile(clip, duration=seconds).frames(fps=5)
-        stream = await run_images(client, frames, watches, filters, record=record)
+        stream = await run_images(client, frames, questions, filters, record=record)
         print(stream.timeline.to_text())
         print("success" if stream.values.get("inside") else "not done")
 

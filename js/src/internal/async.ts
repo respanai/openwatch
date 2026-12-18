@@ -49,59 +49,6 @@ export class Deferred<T = void> {
   }
 }
 
-/** Serializes async work: each `run` starts after the previous one settles. */
-export class Mutex {
-  private tail: Promise<unknown> = Promise.resolve();
-
-  run<T>(fn: () => Promise<T>): Promise<T> {
-    const result = this.tail.then(fn, fn);
-    this.tail = result.catch(() => undefined);
-    return result;
-  }
-}
-
-/** Simple async FIFO queue with explicit EOF via `close()` and optional bounded capacity. */
-export class AsyncQueue<T> {
-  private readonly items: T[] = [];
-  private readonly waiters: Array<(result: IteratorResult<T, undefined>) => void> = [];
-  private closed = false;
-
-  constructor(private readonly maxSize?: number) {}
-
-  push(item: T): void {
-    if (this.closed) return;
-    const waiter = this.waiters.shift();
-    if (waiter) {
-      waiter({ value: item, done: false });
-    } else {
-      if (this.maxSize !== undefined && this.items.length >= this.maxSize) {
-        this.items.shift();
-      }
-      this.items.push(item);
-    }
-  }
-
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    while (this.waiters.length) {
-      this.waiters.shift()!({ value: undefined, done: true });
-    }
-  }
-
-  next(): Promise<IteratorResult<T, undefined>> {
-    if (this.items.length) {
-      return Promise.resolve({ value: this.items.shift()!, done: false });
-    }
-    if (this.closed) {
-      return Promise.resolve({ value: undefined, done: true });
-    }
-    return new Promise((resolve) => {
-      this.waiters.push(resolve);
-    });
-  }
-}
-
 /** Wall-clock time in seconds (the unit every duration in this package uses). */
 export function now(): number {
   return Date.now() / 1000;

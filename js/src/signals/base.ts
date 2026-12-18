@@ -1,14 +1,14 @@
 /** Signal base class and event selectors. */
 
-import type { Answer, AskResult } from "../client/types.js";
-import type { EventClass, SessionEvent, SignalEvent, Verification } from "../events.js";
+import type { Answer } from "../streaming.js";
+import { questionKind, validateQuestion, type Question } from "../questions.js";
+import type { EventClass, SignalEvent, Verification } from "../events.js";
 import type { Observation } from "../observations.js";
-import { Watch, type WatchLike } from "../watches.js";
 import { AskVerifier, type VerifierFn, type VerifierLike } from "./verify.js";
 
 /** What a verifier may use from the session. */
 export interface VerifierContext {
-  ask(question: WatchLike, opts?: { t?: number }): Promise<AskResult>;
+  ask(question: Question, opts?: { t?: number }): Promise<Answer>;
   /** Weight the current stream runs on (`null` before it opens). */
   readonly weight: string | null;
 }
@@ -25,7 +25,7 @@ export class EventSelector<S extends SignalEvent = SignalEvent> {
     readonly predicate: ((event: S) => boolean) | null = null,
   ) {}
 
-  matches(event: SessionEvent): event is S {
+  matches(event: SignalEvent): event is S {
     if (!(event instanceof this.kind) || event.name !== this.name) return false;
     return this.predicate === null || this.predicate(event);
   }
@@ -60,19 +60,21 @@ export function checkOptions(signal: string, options: object, allowed: readonly 
 }
 
 /**
- * Turns one watch's observations into lifecycle events.
+ * Turns one question's observations into lifecycle events.
  *
  * Signals are pure and synchronous: feed observations in time order through
  * {@link update}, call {@link finish} at the end.
  */
 export abstract class Signal {
-  readonly watch: Watch;
+  readonly question: Question;
+  readonly kind: ReturnType<typeof questionKind>;
   last: Observation | null = null;
   verifier: VerifierFn | null = null;
   requireVerification = false;
 
-  constructor(watch: Watch) {
-    this.watch = watch;
+  constructor(question: Question) {
+    this.question = validateQuestion(question);
+    this.kind = questionKind(this.question);
   }
 
   /**
@@ -83,14 +85,17 @@ export abstract class Signal {
    * verification are suppressed; otherwise they are delivered with
    * `event.verification` attached.
    */
-  verify(check: WatchLike | VerifierLike, opts: VerifyOptions = {}): this {
-    if (typeof check === "string" || check instanceof Watch || isQuestionObject(check)) {
+  verify(check: Question | VerifierLike, opts: VerifyOptions = {}): this {
+    if (check && typeof check === "object" && "id" in check && "type" in check) {
       const verifier = new AskVerifier(check, {
         ...(opts.accept ? { accept: opts.accept } : {}),
         minConf: opts.minConf ?? null,
       });
       this.verifier = (event, ctx) => verifier.verify(event, ctx);
     } else {
+      if (typeof check !== "function" && typeof check?.verify !== "function") {
+        throw new TypeError("expected a v2 question or verifier");
+      }
       if (opts.accept !== undefined || (opts.minConf !== undefined && opts.minConf !== null)) {
         throw new TypeError("accept/minConf apply to question checks only");
       }
@@ -102,7 +107,7 @@ export abstract class Signal {
   }
 
   get name(): string {
-    return this.watch.name;
+    return this.question.id;
   }
 
   /** Consume one observation and return the events it caused. */
@@ -125,17 +130,8 @@ export abstract class Signal {
     const opts = Object.entries(this.options())
       .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
       .join(", ");
-    return `${this.constructor.name}(${String(this.watch)}${opts ? `, ${opts}` : ""})`;
+    return `${this.constructor.name}(${this.name}${opts ? `, ${opts}` : ""})`;
   }
-}
-
-function isQuestionObject(value: unknown): value is { text: string } {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as { text?: unknown }).text === "string" &&
-    typeof (value as { verify?: unknown }).verify !== "function"
-  );
 }
 
 export type { Verification };

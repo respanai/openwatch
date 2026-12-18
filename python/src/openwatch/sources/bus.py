@@ -41,7 +41,10 @@ class Subscription:
         self.dropped_total = 0
         self._maxsize = max(1, maxsize)
         self._items: deque[Frame] = deque()
-        self._cond = asyncio.Condition()
+        # poll() is synchronous. Events let it wake producers without a lock
+        # or a detached notification task. Recheck the queue after every wake.
+        self._available = asyncio.Event()
+        self._space = asyncio.Event()
         self._closed = False
         self._error: BaseException | None = None
         self._dropped = 0
@@ -63,37 +66,37 @@ class Subscription:
         """Called by :class:`FrameBus` for each frame."""
         if not self._wants(frame):
             return
-        async with self._cond:
-            if self.policy == "latest":
-                if self._items:
-                    self._items.clear()
-                    self._dropped += 1
-                    self.dropped_total += 1
-            else:
-                await self._cond.wait_for(lambda: len(self._items) < self._maxsize or self._closed)
-                if self._closed:
-                    return
-            self._items.append(frame)
-            self._cond.notify_all()
+        if self.policy == "all":
+            while len(self._items) >= self._maxsize and not self._closed:
+                self._space.clear()
+                await self._space.wait()
+        if self._closed:
+            return
+        if self.policy == "latest" and self._items:
+            self._items.clear()
+            self._dropped += 1
+            self.dropped_total += 1
+        self._items.append(frame)
+        self._available.set()
 
     async def finish(self, error: BaseException | None = None) -> None:
-        """Called by :class:`FrameBus` when the source ends (or fails with ``error``)."""
-        async with self._cond:
-            self._closed = True
-            self._error = error
-            self._cond.notify_all()
+        """Wake both readers and producers when the source ends."""
+        self._closed = True
+        self._error = error
+        self._available.set()
+        self._space.set()
 
     async def get(self) -> Frame | None:
-        """Next frame, or ``None`` once the bus has ended and nothing is left."""
-        async with self._cond:
-            await self._cond.wait_for(lambda: bool(self._items) or self._closed)
-            if self._items:
-                frame = self._items.popleft()
-                self._cond.notify_all()
-                return frame
-            if self._error is not None:
-                raise self._error
-            return None
+        """Next frame, or None after the last frame has been drained."""
+        while not self._items and not self._closed:
+            self._available.clear()
+            await self._available.wait()
+        if self._items:
+            self._space.set()
+            return self._items.popleft()
+        if self._error is not None:
+            raise self._error
+        return None
 
     def poll(self) -> Frame | None:
         """The newest frame already waiting, without blocking (older ones count as dropped)."""
@@ -103,6 +106,7 @@ class Subscription:
         self._dropped += len(self._items)
         self.dropped_total += len(self._items)
         self._items.clear()
+        self._space.set()
         return frame
 
     def take_dropped(self) -> int:

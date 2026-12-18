@@ -371,7 +371,6 @@ void run_protocol_questions_spec(const fs::path& path) {
         std::string desc = c.value("description", "");
         json cfg{
             {"model", "span-03"},
-            {"fps", 5},
             {"res", 640},
             {"questions", json::array({c.at("question")})},
         };
@@ -386,7 +385,6 @@ void run_protocol_questions_spec(const fs::path& path) {
         std::string desc = c.value("description", "");
         json cfg{
             {"model", "span-03"},
-            {"fps", 5},
             {"res", 640},
             {"questions", json::array({c.at("question")})},
         };
@@ -854,7 +852,6 @@ json make_scenario_config(
     meta["scenario"] = scenario;
     return json{
         {"model", "span-03"},
-        {"fps", 5},
         {"res", 640},
         {"questions", questions},
         {"metadata", meta},
@@ -873,6 +870,17 @@ void test_shared_mock_server_scenarios() {
         OW_CHECK(stream.state() == openwatch::StreamState::Open);
         OW_CHECK(!stream.last_error().has_value());
         std::string sid = stream.stream_id();
+
+        for (const auto& input : std::vector<std::pair<const uint8_t*, size_t>>{
+                 {nullptr, 0}, {nullptr, 8}, {kf.data(), 0}}) {
+            bool invalid = false;
+            try {
+                (void)stream.send_vp9(input.first, input.second);
+            } catch (const openwatch::OpenWatchError& e) {
+                invalid = e.code() == openwatch::ErrorCode::InvalidVp9;
+            }
+            OW_CHECK(invalid);
+        }
 
         // P6: Even with max_fps=0.1, send_vp9 must NOT drop encoded VP9 frames.
         stream.set_max_fps(0.1);
@@ -1402,7 +1410,7 @@ void test_p2_malformed_raw_server_json_never_terminates() {
         "not valid json {{{",
     };
     const std::string config = R"({
-        "model": "span-03", "fps": 5, "res": 640,
+        "model": "span-03", "res": 640,
         "questions": [{"id": "door", "text": "is the door open?", "type": "yes_no"}]
     })";
     auto kf = openwatch::synthetic_vp9_keyframe(640, 360, {1});
@@ -1439,7 +1447,7 @@ void test_live_send_image_ingress() {
 
     openwatch::OpenWatchClient client("test-key", server.base_url());
     const std::string config = R"({
-        "model": "span-03", "fps": 5, "res": 640,
+        "model": "span-03", "res": 640,
         "questions": [{"id": "door", "text": "is the door open?", "type": "yes_no"}]
     })";
 
@@ -1469,7 +1477,7 @@ void test_cp2_concurrent_close_and_receive_no_race() {
     MockV2Server server;
     openwatch::OpenWatchClient client("test-key", server.base_url());
     const std::string config = R"({
-        "model": "span-03", "fps": 5, "res": 640,
+        "model": "span-03", "res": 640,
         "questions": [{"id": "door", "text": "is the door open?", "type": "yes_no"}]
     })";
 
@@ -1501,7 +1509,7 @@ void test_cp2_concurrent_close_and_receive_no_race() {
 
 void test_n3_n12_n15_http_retry_and_delete_semantics() {
     const std::string config = R"({
-        "model": "span-03", "fps": 5, "res": 640,
+        "model": "span-03", "res": 640,
         "questions": [{"id": "door", "text": "is the door open?", "type": "yes_no"}]
     })";
 
@@ -1599,7 +1607,7 @@ void test_n4_idle_stream_survives_second_drop_after_hold_seconds() {
     MockV2Server server(opts);
     openwatch::OpenWatchClient client("test-key", server.base_url());
     const std::string config = R"({
-        "model": "span-03", "fps": 5, "res": 640,
+        "model": "span-03", "res": 640,
         "questions": [{"id": "door", "text": "is the door open?", "type": "yes_no"}]
     })";
     auto kf = openwatch::synthetic_vp9_keyframe(640, 480, {1, 2});
@@ -1653,7 +1661,7 @@ void test_n7_unknown_server_message_ignored() {
 
     openwatch::OpenWatchClient client("test-key", server.base_url());
     const std::string config = R"({
-        "model": "span-03", "fps": 5, "res": 640,
+        "model": "span-03", "res": 640,
         "questions": [{"id": "door", "text": "is the door open?", "type": "yes_no"}]
     })";
     auto kf = openwatch::synthetic_vp9_keyframe(640, 480, {1, 2});

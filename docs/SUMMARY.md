@@ -10,7 +10,7 @@ this file, and CI checks that every page in `docs/` is listed here exactly once.
 
 ## Concepts
 
-- [Watches](concepts/watches.md)
+- [Questions](concepts/watches.md)
 - [Events and values](concepts/events.md)
 - [Filters](concepts/filters.md)
 - [Features](concepts/features.md)

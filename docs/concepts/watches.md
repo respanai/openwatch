@@ -1,4 +1,4 @@
-# Watches and questions
+# Questions
 
 Each stream has a fixed set of questions. Use a unique `id` to correlate answers with questions, configure filters and read values.
 
@@ -13,6 +13,6 @@ Each stream has a fixed set of questions. Use a unique `id` to correlate answers
 ]
 ```
 
-Use `yes_no` and `choice` for ongoing states. Use `moment` for a discrete occurrence. The local signal types `number`, `point` and `box` correspond to the wire types `count`, `points` and `boxes`.
+Use `yes_no` and `choice` for ongoing states. Use `moment` for a discrete occurrence. Use `count` for quantities, `points` for positions and `boxes` for regions. The Python and TypeScript signal constructors accept these same question objects.
 
 Configure [filters](filters.md) by question ID. A filter changes how your application interprets the answer. It has no effect on the question sent to the model.

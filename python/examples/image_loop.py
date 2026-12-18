@@ -3,93 +3,46 @@
 import asyncio
 import time
 from collections.abc import AsyncIterator, Callable
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
-from openwatch import Frame, OpenWatch, Stream
-from openwatch.client import Answer, FrameResult
-from openwatch.events import FrameAnswered
-from openwatch.recording import Recorder
-from openwatch.watches import coerce_watches
-
-
-def questions(watches: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    result: list[dict[str, Any]] = []
-    for name, spec in watches.items():
-        kind: Any = spec["type"]
-        if kind == "choice":
-            kind = {"choice": spec["options"]}
-        elif kind == "number":
-            kind = "count"
-        elif kind == "box":
-            kind = {"boxes": {"heatmap": False}}
-        result.append({"id": name, "type": kind, "text": spec["text"]})
-    return result
+from openwatch import Frame, OpenWatch, Recorder, Stream
 
 
 async def run_images(
     client: OpenWatch,
     frames: AsyncIterator[Frame],
-    watches: dict[str, dict[str, Any]],
+    questions: list[dict[str, Any]],
     filters: dict[str, dict[str, Any]],
     *,
     record: str | Path | None = None,
-    on_frame: Callable[[FrameAnswered], None] | None = None,
+    on_frame: Callable[[Frame, dict[str, Any], str], None] | None = None,
     on_event: Callable[[Any], None] = print,
 ) -> Stream:
-    pending: dict[int, tuple[Frame, float]] = {}
-    recorder = Recorder(record) if record else None
+    pending: dict[int, Frame] = {}
+    output = Recorder(record, questions=questions, filters=filters) if record else nullcontext()
 
     async def results(stream: Stream) -> None:
         async for raw in stream.results():
+            if recorder:
+                recorder.write(raw)
             if raw.get("error"):
                 print(raw["error"])
             # The gateway can drop inputs. Never match frames by arrival order.
             seq = raw.get("client_seq", raw["seq"])
-            pair = pending.pop(seq, None)
-            if pair is None:
-                continue
-            frame, sent = pair
-            answers: list[Answer] = []
-            for item in raw.get("answers", []):
-                name = item["question"]
-                kind = watches[name]["type"]
-                value = next(iter(item["value"].values()), None)
-                answers.append(
-                    Answer(
-                        name=name,
-                        type=kind,
-                        value=value,
-                        conf=item["confidence"],
-                        fired=value if kind == "moment" else None,
-                    )
-                )
-            event = FrameAnswered(
-                t=raw["t"],
-                frame_index=frame.index,
-                stream_id=stream.stream_id,
-                model=stream.model,
-                captured_at=frame.captured_at,
-                sent_at=sent,
-                answered_at=time.time(),
-                frame=frame,
-                result=FrameResult(frame=raw["seq"], t=raw["t"], answers=answers, client_seq=seq),
-            )
-            if recorder:
-                recorder(event)
-            if on_frame:
-                on_frame(event)
+            frame = pending.pop(seq, None)
+            if frame is not None and on_frame:
+                on_frame(frame, raw, stream.model)
 
     async def events(stream: Stream) -> None:
         async for event in stream.events():
             on_event(event)
 
-    try:
-        if recorder:
-            recorder.start(watches=coerce_watches(watches), meta={"signals": filters})
+    with output as recorder:
         async with (
             asyncio.TaskGroup() as tasks,
-            await client.connect(questions=questions(watches), filters=filters) as stream,
+            await client.connect(questions=questions, filters=filters) as stream,
         ):
             tasks.create_task(results(stream))
             tasks.create_task(events(stream))
@@ -101,13 +54,9 @@ async def run_images(
                 delay = start + frame.t - time.monotonic()
                 if delay > 0:
                     await asyncio.sleep(delay)
-                sent = time.time()
                 seq = await stream.send_image(frame.data)
                 if seq is not None:
-                    pending[seq] = (frame, sent)
+                    pending[seq] = frame
                     if len(pending) > 64:
                         del pending[next(iter(pending))]
         return stream
-    finally:
-        if recorder:
-            recorder.close()

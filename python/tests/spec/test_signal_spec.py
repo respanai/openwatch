@@ -2,7 +2,7 @@
 
 Runs all 50 conformance cases against BOTH:
 1. v2 :mod:`openwatch.signals` classes directly, and
-2. v2 :class:`openwatch.streaming.FilterEngine` (testing question-to-watch mapping,
+2. v2 :class:`openwatch.streaming.FilterEngine` (testing question mapping,
    filter option parsing, and v2 Answer decoding per S3).
 """
 
@@ -19,7 +19,6 @@ from openwatch.events import CountChanged, EventFired, SignalEvent, StateEnded, 
 from openwatch.observations import Observation
 from openwatch.signals import CountSignal, EventSignal, LocationSignal, Signal, StateSignal
 from openwatch.streaming import FilterEngine, OpenWatchError
-from openwatch.watches import coerce_watch
 
 # The cases live at the repository root, shared with the TypeScript SDK.
 SPEC_DIR = Path(__file__).resolve().parents[3] / "spec" / "signals"
@@ -84,12 +83,12 @@ def observation(watch_name: str, watch_type: str, raw: dict[str, Any]) -> Observ
 
 def run_case(case: dict[str, Any]) -> dict[str, Any]:
     """Run one case through v2 openwatch.signals and return what happened."""
-    watch = coerce_watch(case["watch"])
-    signal = SIGNALS[case["signal"]](watch, **case.get("options", {}))
+    question = _v2_question_from_watch(case["watch"])
+    signal = SIGNALS[case["signal"]](question, **case.get("options", {}))
     defaults = case.get("defaults", {})
     events: list[SignalEvent] = []
     for raw in case.get("observations", []):
-        events += signal.update(observation(watch.name, watch.type, {**defaults, **raw}))
+        events += signal.update(observation(signal.name, signal.kind, {**defaults, **raw}))
     for reason in case.get("finish", []):
         events += signal.finish(reason)
     if case.get("gate"):

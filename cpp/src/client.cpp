@@ -339,7 +339,6 @@ struct LiveStream::Impl {
 
     OpenWatchClient client;
     CreateStreamResponse created;
-    uint8_t fps = 5;
 
     // Serializes close() and ~Impl() (CP2)
     std::mutex close_mu;
@@ -398,10 +397,9 @@ struct LiveStream::Impl {
     uint64_t current_gen = 0;
     std::thread worker_thread;
 
-    Impl(OpenWatchClient c, CreateStreamResponse cr, uint8_t f, FilterEngine eng)
+    Impl(OpenWatchClient c, CreateStreamResponse cr, FilterEngine eng)
         : client(std::move(c)),
           created(std::move(cr)),
-          fps(f),
           replay(),
           engine(std::move(eng)) {}
 
@@ -1575,14 +1573,6 @@ std::string LiveStream::stream_id() const {
     return impl->created.id;
 }
 
-uint8_t LiveStream::fps() const {
-    auto impl = impl_;
-    if (!impl) {
-        return 0;
-    }
-    return impl->fps;
-}
-
 void LiveStream::set_max_fps(std::optional<double> max_fps) {
     auto impl = impl_;
     if (!impl) {
@@ -1616,6 +1606,9 @@ bool LiveStream::should_send() const {
 std::optional<uint64_t> LiveStream::send_vp9(const uint8_t* data, size_t len, std::optional<uint64_t> timestamp) {
     if (!impl_) {
         throw OpenWatchError(ErrorCode::Closed, "stream is closed");
+    }
+    if (!data || len == 0) {
+        throw OpenWatchError(ErrorCode::InvalidVp9, "VP9 payload must not be empty");
     }
     std::vector<uint8_t> vp9(data, data + len);
     return send_vp9(vp9, timestamp);
@@ -1904,13 +1897,6 @@ void OpenWatchClient::validate_config(const nlohmann::json& config) {
         : std::string(DEFAULT_MODEL);
     if (is_blank(model)) {
         throw OpenWatchError(ErrorCode::InvalidConfig, "model must not be empty");
-    }
-    if (config.contains("fps") && !config["fps"].is_number_integer()) {
-        throw OpenWatchError(ErrorCode::InvalidConfig, "fps must be an integer in 1..255");
-    }
-    int fps = config.contains("fps") ? config["fps"].get<int>() : 5;
-    if (fps <= 0 || fps > 255) {
-        throw OpenWatchError(ErrorCode::InvalidConfig, "fps must be in 1..255");
     }
     if (config.contains("answers_per_s")) {
         const auto& rates = config["answers_per_s"];
@@ -2225,14 +2211,8 @@ LiveStream OpenWatchClient::connect(
     validate_config(config);
     FilterEngine engine(config.at("questions"), filters);
 
-    uint8_t fps = static_cast<uint8_t>(
-        config.contains("fps") && config["fps"].is_number_integer()
-            ? config["fps"].get<int>()
-            : 5
-    );
-
     CreateStreamResponse created = create_stream(config);
-    auto impl = std::make_shared<LiveStream::Impl>(*this, created, fps, std::move(engine));
+    auto impl = std::make_shared<LiveStream::Impl>(*this, created, std::move(engine));
     try {
         impl->attach_initial();
     } catch (...) {

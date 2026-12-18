@@ -187,7 +187,6 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
     try {
       const client = new OpenWatch({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
       const stream = await client.connect({
-        fps: 5,
         res: 640,
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
         filters: { door: { debounce: 0.2 } },
@@ -298,7 +297,6 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
     try {
       const client = new OpenWatch({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
       const stream = await client.connect({
-        fps: 5,
         res: 640,
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
       });
@@ -392,7 +390,6 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
       try {
         const client = new OpenWatch({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
         const stream = await client.connect({
-          fps: 5,
           res: 640,
           questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
         });
@@ -461,7 +458,6 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
         maxHttpRetries: 3,
       });
       const cfg = {
-        fps: 5,
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" as const }],
       };
 
@@ -514,7 +510,6 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
       const started = Date.now();
       await expect(
         client.createStream({
-          fps: 5,
           questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
         }),
       ).rejects.toMatchObject({ name: "OpenWatchError", code: "transport_error" });
@@ -596,7 +591,6 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
     try {
       const client = new OpenWatch({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
       const stream = await client.connect({
-        fps: 5,
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
         filters: { door: { debounce: 0, min_conf: 0.5 } },
       });
@@ -709,7 +703,6 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
     try {
       const client = new OpenWatch({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
       const stream = await client.connect({
-        fps: 5,
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
       });
 
@@ -807,7 +800,6 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
     try {
       const client = new OpenWatch({ apiKey: "test-key", baseUrl: `http://127.0.0.1:${port}` });
       const stream = await client.connect({
-        fps: 5,
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
       });
 

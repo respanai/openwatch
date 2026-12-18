@@ -813,6 +813,16 @@ fn mark_failed(
     results.push_preserving(Err(err), |r| r.is_err());
 }
 
+// Both an explicit close and dropping the last LiveStream cancel reconnect.
+// A closed watch stays ready even when its last value was false.
+fn close_requested(rx: &watch::Receiver<bool>) -> bool {
+    rx.has_changed().is_err() || *rx.borrow()
+}
+
+async fn wait_for_close(rx: &mut watch::Receiver<bool>) {
+    let _ = rx.wait_for(|closed| *closed).await;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_ws_loop(
     mut ws: WsStream,
@@ -841,7 +851,7 @@ async fn run_ws_loop(
 
     loop {
         if reconnecting {
-            if *close_rx.borrow() || ending_tx.is_some() {
+            if close_requested(&close_rx) || ending_tx.is_some() {
                 break;
             }
 
@@ -876,7 +886,7 @@ async fn run_ws_loop(
             let mut fatal_err: Option<OpenWatchError> = None;
 
             while Instant::now() < deadline {
-                if *close_rx.borrow() {
+                if close_requested(&close_rx) {
                     client_cancelled = true;
                     break;
                 }
@@ -888,15 +898,13 @@ async fn run_ws_loop(
                 }
                 let sleep_dur = Duration::from_millis(backoff_ms).min(remaining);
                 tokio::select! {
-                    _ = close_rx.changed() => {
-                        if *close_rx.borrow() {
-                            client_cancelled = true;
-                            break;
-                        }
+                    _ = wait_for_close(&mut close_rx) => {
+                        client_cancelled = true;
+                        break;
                     }
                     _ = tokio::time::sleep(sleep_dur) => {}
                 }
-                if *close_rx.borrow() {
+                if close_requested(&close_rx) {
                     client_cancelled = true;
                     break;
                 }
@@ -919,12 +927,9 @@ async fn run_ws_loop(
                 }
                 let connect_timeout = Duration::from_secs(WS_CONNECT_TIMEOUT_S).min(remaining);
                 let connect_res = tokio::select! {
-                    _ = close_rx.changed() => {
-                        if *close_rx.borrow() {
-                            client_cancelled = true;
-                            break;
-                        }
-                        continue;
+                    _ = wait_for_close(&mut close_rx) => {
+                        client_cancelled = true;
+                        break;
                     }
                     res = tokio::time::timeout(connect_timeout, tokio_tungstenite::connect_async(&url)) => res,
                 };
@@ -955,13 +960,9 @@ async fn run_ws_loop(
                     }
                     let ack_timeout = Duration::from_secs(WS_CONNECT_TIMEOUT_S).min(ack_remaining);
                     let first_msg = tokio::select! {
-                        _ = close_rx.changed() => {
-                            if *close_rx.borrow() {
-                                let _ = new_ws.close(None).await;
-                                client_cancelled = true;
-                                break;
-                            }
-                            continue;
+                        _ = wait_for_close(&mut close_rx) => {
+                            client_cancelled = true;
+                            break;
                         }
                         res = tokio::time::timeout(ack_timeout, new_ws.next()) => res,
                     };
@@ -1052,7 +1053,7 @@ async fn run_ws_loop(
                 };
                 let mut send_ok = true;
                 for encoded in to_replay {
-                    if *close_rx.borrow() {
+                    if close_requested(&close_rx) {
                         client_cancelled = true;
                         send_ok = false;
                         break;
@@ -1318,5 +1319,26 @@ async fn run_ws_loop(
     results.close();
     if let Some(done) = ending_tx {
         let _ = done.send(());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reconnect_cancelled_when_stream_is_dropped_or_closed() {
+        for explicit in [false, true] {
+            let (tx, mut rx) = watch::channel(false);
+            let cancel = wait_for_close(&mut rx);
+            tokio::pin!(cancel);
+            assert!(futures_util::poll!(&mut cancel).is_pending());
+            if explicit {
+                tx.send(true).unwrap();
+            } else {
+                drop(tx);
+            }
+            assert!(futures_util::poll!(&mut cancel).is_ready());
+        }
     }
 }

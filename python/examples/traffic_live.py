@@ -19,20 +19,21 @@ FREMONT_ST = "https://wzmedia.dot.ca.gov/D4/W80_at_Fremont_St_Ofr.stream/playlis
 
 
 async def main(url: str, minutes: float, out: Path) -> None:
-    watches: dict[str, dict[str, Any]] = {
-        "vehicles": {"type": "number", "text": "vehicles on the road"},
-        "traffic": {
-            "type": "choice",
+    questions: list[dict[str, Any]] = [
+        {"id": "vehicles", "text": "vehicles on the road", "type": "count"},
+        {
+            "id": "traffic",
             "text": "how heavy the traffic is",
-            "options": ["light", "moderate", "heavy"],
+            "type": {"choice": ["light", "moderate", "heavy"]},
         },
-        "stopped": {"type": "yes_no", "text": "a vehicle is stopped on the road or shoulder"},
-        "emergency": {
-            "type": "moment",
+        {"id": "stopped", "text": "a vehicle is stopped on the road or shoulder", "type": "yes_no"},
+        {
+            "id": "emergency",
             "text": "a vehicle with flashing emergency lights appears",
+            "type": "moment",
         },
-        "truck": {"type": "moment", "text": "a large truck drives by"},
-    }
+        {"id": "truck", "text": "a large truck drives by", "type": "moment"},
+    ]
     filters: dict[str, dict[str, Any]] = {
         "vehicles": {"window": 3.0, "deadband": 2.0},
         "traffic": {"debounce": 5.0},
@@ -60,7 +61,9 @@ async def main(url: str, minutes: float, out: Path) -> None:
             await source.aclose()
 
     async with OpenWatch() as client:
-        stream = await run_images(client, frames(), watches, filters, record=out / "answers.jsonl")
+        stream = await run_images(
+            client, frames(), questions, filters, record=out / "answers.jsonl"
+        )
         print(stream.timeline.to_text())
 
 

@@ -122,8 +122,7 @@ async with aclosing(source.frames()) as frames:
         await stream.send_vp9(frame)
 ```
 
-The older name `GStreamerVp9Source` remains an alias. If you set `gst_bin`,
-point it at `openwatch-gst-vp9`. Remove any override pointing to `gst-launch-1.0`.
+If you set `gst_bin`, point it at `openwatch-gst-vp9`. Remove any override pointing to `gst-launch-1.0`.
 The in-memory OpenCV/Pillow encoder is a separate FFmpeg feature.
 
 ### Node.js

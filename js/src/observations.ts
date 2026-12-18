@@ -8,12 +8,11 @@
  */
 
 import type { Where } from "./client/types.js";
-import type { FrameAnswered } from "./events.js";
 
 /**
  * One model output about one moment.
  *
- * `name` is the watch (or perceiver prompt) it answers, `kind` its answer type,
+ * `name` is the question ID it answers, `kind` its answer type,
  * `source` the model that produced it (`span-03-v14`, `sam3`, ...). `where` is
  * in frame fractions. `conf` is model-specific and uncalibrated.
  */
@@ -42,31 +41,4 @@ export function observation(
     meta: {},
     ...init,
   };
-}
-
-/** Split a frame's answers into one observation per watch. */
-export function observationsFrom(event: FrameAnswered): Observation[] {
-  const out: Observation[] = [];
-  for (const answer of event.result.answers) {
-    if (answer.name === null) continue;
-    const meta: Record<string, unknown> = { stream_id: event.streamId };
-    if (answer.type === "moment" && answer.t !== null) meta.onset = answer.t; // when it began
-    const probs: Record<string, number> = { ...answer.probs };
-    if (answer.p_yes !== null && !Object.hasOwn(probs, "yes")) {
-      probs.yes = answer.p_yes;
-    }
-    out.push({
-      t: event.result.t,
-      name: answer.name,
-      kind: answer.type,
-      value: answer.value,
-      source: event.model,
-      conf: answer.conf,
-      where: answer.where,
-      probs,
-      fired: answer.fired,
-      meta,
-    });
-  }
-  return out;
 }

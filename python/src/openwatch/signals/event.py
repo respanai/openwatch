@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from ..events import EventFired, SignalEvent
 from ..observations import Observation
-from ..watches import Watch
 from .base import EventSelector, Signal
 
 __all__ = ["EventSignal"]
@@ -27,12 +27,14 @@ class EventSignal(Signal):
             weight from recordings).
     """
 
-    def __init__(self, watch: Watch, *, throttle: float = 0.0, min_conf: float | None = None):
-        if watch.type != "moment":
-            raise TypeError(f"EventSignal needs an Event watch, got {type(watch).__name__}")
+    def __init__(
+        self, question: Mapping[str, Any], *, throttle: float = 0.0, min_conf: float | None = None
+    ):
+        super().__init__(question)
+        if self.kind != "moment":
+            raise TypeError(f"{type(self).__name__} cannot handle {self.kind!r} questions")
         if throttle < 0:
             raise ValueError("throttle must be >= 0")
-        super().__init__(watch)
         self.throttle = throttle
         self.min_conf = min_conf
         self.last_fired: float | None = None
@@ -63,11 +65,17 @@ class EventSignal(Signal):
             )
         ]
 
+    def can_deliver(self, t: float) -> bool:
+        """Check the throttle without reserving a delivery before verification."""
+        return (
+            self.throttle <= 0
+            or self._last_delivered is None
+            or t - self._last_delivered >= self.throttle
+        )
+
     def admit(self, t: float) -> bool:
-        """Delivery gate for ``throttle``: whether a fire at ``t`` may reach handlers now."""
-        if self.throttle <= 0:
-            return True
-        if self._last_delivered is not None and t - self._last_delivered < self.throttle:
+        """Commit the throttle only for a delivered fire."""
+        if not self.can_deliver(t):
             return False
         self._last_delivered = t
         return True

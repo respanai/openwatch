@@ -7,12 +7,10 @@ from .ffmpeg import LIVE_SCHEMES, JpegSplitter, LiveStream, VideoFile, Webcam, r
 from .images import ImageFolder, Images
 from .opencv import OpenCVSource
 from .ring import RingBuffer
-from .video import ExistingVideo
 
 __all__ = [
     "LIVE_SCHEMES",
     "DeliveryPolicy",
-    "ExistingVideo",
     "Frame",
     "FrameBus",
     "ImageFolder",
