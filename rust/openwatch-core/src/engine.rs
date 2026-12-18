@@ -83,7 +83,7 @@ impl DebounceSpec {
 pub struct WhereLoc {
     #[serde(default)]
     pub point: Option<[f64; 2]>,
-    #[serde(default)]
+    #[serde(default, rename = "box", alias = "box_coords")]
     pub box_coords: Option<[f64; 4]>,
 }
 
@@ -133,7 +133,12 @@ pub enum StreamEvent {
         source: String,
         t: f64,
         conf: f64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            rename = "where",
+            alias = "where_loc",
+            skip_serializing_if = "Option::is_none"
+        )]
         where_loc: Option<WhereLoc>,
     },
     CountChanged {
@@ -148,7 +153,7 @@ pub enum StreamEvent {
 
 /// Round half to even (Python `round()` semantics pinned by `spec/signals/`).
 pub fn round_half_to_even(x: f64) -> f64 {
-    x.round_ties_even()
+    x.round_ties_even() + 0.0
 }
 
 #[derive(Debug, Clone, PartialEq)]

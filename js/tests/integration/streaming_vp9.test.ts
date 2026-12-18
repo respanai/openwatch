@@ -213,7 +213,7 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
     }
   });
 
-  it("H4: reconnects on 1011 and replays frames queued during reconnect without duplicates", async () => {
+  it("reconnects on 1011 and replays frames queued during reconnect without duplicates", async () => {
     const receivedSeqs: number[] = [];
     let droppedOnce = false;
 
@@ -324,7 +324,7 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
     }
   });
 
-  it("H5: fails fast on permanent close codes (4001 and 4004) during reconnect", async () => {
+  it("fails fast on permanent close codes (4001 and 4004) during reconnect", async () => {
     for (const [fatalCode, expectedAction] of [
       [4001, "fatal_auth"],
       [4004, "fatal_not_found"],
@@ -405,7 +405,7 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
     }
   });
 
-  it("N3 & N12: POST /v1/streams sends Idempotency-Key, retries only 429/503; DELETE best-effort never retries", async () => {
+  it("POST /v1/streams sends Idempotency-Key, retries only 429/503; DELETE best-effort never retries", async () => {
     const postKeys: Array<string | undefined> = [];
     let postStatuses: number[] = [429, 503, 201];
     let deleteCount = 0;
@@ -474,7 +474,7 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
         expect(postKeys.length).toBe(1);
       }
 
-      // N12: deleteStreamBestEffort makes only a single attempt on 500.
+      // deleteStreamBestEffort makes only a single attempt on 500.
       deleteCount = 0;
       await expect(client.deleteStreamBestEffort("str_n3_2")).rejects.toBeInstanceOf(
         OpenWatchError,
@@ -485,7 +485,7 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
     }
   });
 
-  it("N19: keeps AbortController active across body read and enforces answer schema + default confidence 0.0", async () => {
+  it("keeps AbortController active across body read and enforces answer schema + default confidence 0.0", async () => {
     // Part 1: stalled HTTP response body times out cleanly.
     const stallSrv = http.createServer((_req, res) => {
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -606,7 +606,7 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
     }
   });
 
-  it("N4 & N7: idle stream resets stale reconnectDeadline after >= hold_seconds and ignores unknown server types", async () => {
+  it("idle stream resets stale reconnectDeadline after >= hold_seconds and ignores unknown server types", async () => {
     let connCount = 0;
     let triggerSecondDrop: (() => void) | null = null;
     let firstDropDone: (() => void) | null = null;
@@ -650,7 +650,7 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
           "",
         ].join("\r\n"),
       );
-      // N7: unknown message type before ack AND after ack must be ignored cleanly.
+      // unknown message type before ack AND after ack must be ignored cleanly.
       sendWsFrame(socket, 0x1, JSON.stringify({ type: "stats", fps: 5 }));
       sendWsFrame(socket, 0x1, JSON.stringify({ type: "ack", seq: 0 }));
       sendWsFrame(socket, 0x1, JSON.stringify({ type: "telemetry", gpu: 0.1 }));
@@ -707,7 +707,7 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
       expect(triggerSecondDrop).not.toBeNull();
       triggerSecondDrop!();
 
-      // Wait for reconnect #3 — N4 ensures stale deadline was reset so reconnect succeeds!
+      // Wait for reconnect #3 — the stale deadline was reset, so reconnect succeeds.
       await new Promise((r) => setTimeout(r, 450));
       expect(stream.state).toBe("open");
       expect(connCount).toBe(3);
@@ -721,7 +721,7 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
     }
   });
 
-  it("P9: fails fast on reconnect when WebSocket handshake error exposes HTTP 401/403/404", async () => {
+  it("fails fast on reconnect when WebSocket handshake error exposes HTTP 401/403/404", async () => {
     const RealWebSocket = globalThis.WebSocket;
     let wsCreated = 0;
 

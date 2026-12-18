@@ -113,6 +113,12 @@ export function encodeFrame(
     throw new OpenWatchError("seq must be >= 0", "invalid_config");
   }
   parseVp9Header(vp9);
+  return packFrame(seqBig, vp9, tMs);
+}
+
+// ReplayBuffer has already validated the payload.
+export function packFrame(seq: number | bigint, vp9: Uint8Array, tMs: number | bigint) {
+  const seqBig = BigInt(seq);
   const out = new Uint8Array(FRAME_HEADER_BYTES + vp9.length);
   const view = new DataView(out.buffer);
   view.setBigUint64(0, seqBig, false);
@@ -257,7 +263,7 @@ export class Vp9ReplayBuffer {
         // Keep a single keyframe even if it alone exceeds maxBytes.
         break;
       } else {
-        // P7: Single GOP exceeds cap with no later keyframe — clear cleanly rather than
+        // Single GOP exceeds cap with no later keyframe — clear cleanly rather than
         // dropping the keyframe and leaving an undecodable delta frame at the head.
         this.frames.length = 0;
         this.totalBytes = 0;

@@ -75,25 +75,17 @@ pub fn parse_vp9_header(bytes: &[u8]) -> Result<Vp9FrameInfo> {
         )));
     }
     let mut r = BitReader::new(bytes);
-    let frame_marker = r
-        .read_bits(2)
-        .ok_or_else(|| OpenWatchError::InvalidVp9("truncated frame_marker".to_string()))?;
+    let frame_marker = r.read_bits(2).ok_vp9("truncated frame_marker")?;
     if frame_marker != 2 {
         return Err(OpenWatchError::InvalidVp9(format!(
             "invalid VP9 frame_marker {frame_marker} (expected 2)"
         )));
     }
-    let profile_low = r
-        .read_bit()
-        .ok_or_else(|| OpenWatchError::InvalidVp9("truncated profile".to_string()))?;
-    let profile_high = r
-        .read_bit()
-        .ok_or_else(|| OpenWatchError::InvalidVp9("truncated profile".to_string()))?;
+    let profile_low = r.read_bit().ok_vp9("truncated profile")?;
+    let profile_high = r.read_bit().ok_vp9("truncated profile")?;
     let profile = (profile_high << 1) | profile_low;
     if profile == 3 {
-        let reserved = r.read_bit().ok_or_else(|| {
-            OpenWatchError::InvalidVp9("truncated profile reserved bit".to_string())
-        })?;
+        let reserved = r.read_bit().ok_vp9("truncated profile reserved bit")?;
         if reserved != 0 {
             return Err(OpenWatchError::InvalidVp9(
                 "invalid VP9 profile 3 reserved bit".to_string(),
@@ -101,9 +93,7 @@ pub fn parse_vp9_header(bytes: &[u8]) -> Result<Vp9FrameInfo> {
         }
     }
 
-    let show_existing_frame = r
-        .read_bit()
-        .ok_or_else(|| OpenWatchError::InvalidVp9("truncated show_existing_frame".to_string()))?;
+    let show_existing_frame = r.read_bit().ok_vp9("truncated show_existing_frame")?;
     if show_existing_frame == 1 {
         return Ok(Vp9FrameInfo {
             profile,
@@ -114,16 +104,9 @@ pub fn parse_vp9_header(bytes: &[u8]) -> Result<Vp9FrameInfo> {
         });
     }
 
-    let frame_type = r
-        .read_bit()
-        .ok_or_else(|| OpenWatchError::InvalidVp9("truncated frame_type".to_string()))?;
-    let show_frame = r
-        .read_bit()
-        .ok_or_else(|| OpenWatchError::InvalidVp9("truncated show_frame".to_string()))?
-        == 1;
-    let _error_resilient = r
-        .read_bit()
-        .ok_or_else(|| OpenWatchError::InvalidVp9("truncated error_resilient".to_string()))?;
+    let frame_type = r.read_bit().ok_vp9("truncated frame_type")?;
+    let show_frame = r.read_bit().ok_vp9("truncated show_frame")? == 1;
+    let _error_resilient = r.read_bit().ok_vp9("truncated error_resilient")?;
 
     let is_keyframe = frame_type == 0;
     if !is_keyframe {
@@ -138,15 +121,9 @@ pub fn parse_vp9_header(bytes: &[u8]) -> Result<Vp9FrameInfo> {
 
     // Keyframes carry sync code 0x49 0x83 0x42 immediately after error_resilient_mode
     // (bit 7 for profiles 0-2, bit 8 for profile 3; read bit-aligned per VP9 spec).
-    let sync0 = r
-        .read_bits(8)
-        .ok_or_else(|| OpenWatchError::InvalidVp9("truncated keyframe sync code".to_string()))?;
-    let sync1 = r
-        .read_bits(8)
-        .ok_or_else(|| OpenWatchError::InvalidVp9("truncated keyframe sync code".to_string()))?;
-    let sync2 = r
-        .read_bits(8)
-        .ok_or_else(|| OpenWatchError::InvalidVp9("truncated keyframe sync code".to_string()))?;
+    let sync0 = r.read_bits(8).ok_vp9("truncated keyframe sync code")?;
+    let sync1 = r.read_bits(8).ok_vp9("truncated keyframe sync code")?;
+    let sync2 = r.read_bits(8).ok_vp9("truncated keyframe sync code")?;
     if [sync0, sync1, sync2] != [0x49, 0x83, 0x42] {
         return Err(OpenWatchError::InvalidVp9(format!(
             "invalid VP9 keyframe sync code: {sync0:#04x} {sync1:#04x} {sync2:#04x}"
@@ -196,12 +173,16 @@ pub fn encode_v2_frame(seq: u64, vp9_bytes: &[u8]) -> Result<Vec<u8>> {
 
 /// Encode using the original stream-relative timestamp in milliseconds.
 pub fn encode_v2_frame_at(seq: u64, vp9_bytes: &[u8], t_ms: u64) -> Result<Vec<u8>> {
-    let _ = parse_vp9_header(vp9_bytes)?;
+    parse_vp9_header(vp9_bytes)?;
+    Ok(pack_vp9(seq, vp9_bytes, t_ms))
+}
+
+pub(crate) fn pack_vp9(seq: u64, vp9_bytes: &[u8], t_ms: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(FRAME_HEADER_BYTES + vp9_bytes.len());
     out.extend_from_slice(&seq.to_be_bytes());
     out.extend_from_slice(&t_ms.to_be_bytes());
     out.extend_from_slice(vp9_bytes);
-    Ok(out)
+    out
 }
 
 /// A validated VP9 payload borrowed from a v2 wire message.

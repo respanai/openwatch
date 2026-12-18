@@ -9,10 +9,10 @@ import {
   raiseForHttpStatus,
 } from "./protocol.js";
 import { prepareFilters } from "./filters.js";
-import { attachWsUrl, openWebSocketAndAwaitAck } from "./transport.js";
+import { attachWsUrl, backoffMs, openWebSocketAndAwaitAck } from "./transport.js";
 import { Stream } from "./stream.js";
 
-/** Safe retryable HTTP statuses for `POST /v1/streams` stream creation (N3). */
+/** Safe retryable HTTP statuses for `POST /v1/streams` stream creation. */
 const POST_CREATE_RETRY_STATUSES: readonly number[] = [429, 503];
 
 function parseRetryAfterMs(headerVal: string | null): number | null {
@@ -100,7 +100,7 @@ export class OpenWatch {
       let resp: Response;
       let text: string;
       try {
-        // N19: keep AbortController timer active through both headers AND body read.
+        // keep AbortController timer active through both headers AND body read.
         resp = await fetch(url, { ...init, signal: controller.signal });
         text = await resp.text();
       } catch (err) {
@@ -117,7 +117,7 @@ export class OpenWatch {
           true,
         );
         if (allowRetry && retryTransportErrors && attempt < maxAttempts) {
-          const backoff = Math.min(200 * 2 ** (attempt - 1), 3000);
+          const backoff = backoffMs(attempt);
           await new Promise((r) => setTimeout(r, backoff));
           continue;
         }
@@ -128,7 +128,7 @@ export class OpenWatch {
 
       if (allowRetry && attempt < maxAttempts && retryStatuses.includes(resp.status)) {
         const retryAfter = parseRetryAfterMs(resp.headers.get("retry-after"));
-        const delay = retryAfter ?? Math.min(200 * 2 ** (attempt - 1), 3000);
+        const delay = retryAfter ?? backoffMs(attempt);
         await new Promise((r) => setTimeout(r, delay));
         continue;
       }
@@ -154,7 +154,7 @@ export class OpenWatch {
       answers_per_s: config.answers_per_s,
       ...(config.metadata ? { metadata: config.metadata } : {}),
     };
-    // N3: attach UUID4 Idempotency-Key and only retry HTTP 429/503 (never 500/502/504 or timeouts).
+    // attach UUID4 Idempotency-Key and only retry HTTP 429/503 (never 500/502/504 or timeouts).
     const res = await this.fetchWithTimeoutAndRetry(
       `${this.baseUrl}/v1/streams`,
       {
@@ -182,8 +182,14 @@ export class OpenWatch {
     }
   }
 
+  private streamUrl(id: string): string {
+    if (!id || id === "." || id === "..")
+      throw new OpenWatchError("invalid stream id", "invalid_config");
+    return `${this.baseUrl}/v1/streams/${encodeURIComponent(id)}`;
+  }
+
   async getStream(streamId: string): Promise<Record<string, unknown>> {
-    const res = await this.fetchWithTimeoutAndRetry(`${this.baseUrl}/v1/streams/${streamId}`, {
+    const res = await this.fetchWithTimeoutAndRetry(this.streamUrl(streamId), {
       method: "GET",
       headers: this.headers(),
     });
@@ -203,7 +209,7 @@ export class OpenWatch {
     opts?: { allowRetry?: boolean; timeoutMs?: number },
   ): Promise<void> {
     const res = await this.fetchWithTimeoutAndRetry(
-      `${this.baseUrl}/v1/streams/${streamId}`,
+      this.streamUrl(streamId),
       {
         method: "DELETE",
         headers: this.headers(),
@@ -218,54 +224,41 @@ export class OpenWatch {
     }
   }
 
-  /** N12: single best-effort DELETE with short timeout (<= 5s) and no retry loop. */
+  /** single best-effort DELETE with short timeout (<= 5s) and no retry loop. */
   async deleteStreamBestEffort(streamId: string): Promise<void> {
     const shortTimeoutMs = Math.min(this.httpTimeoutMs, this.endDrainTimeoutMs, 5000);
     await this.deleteStream(streamId, { allowRetry: false, timeoutMs: shortTimeoutMs });
   }
 
   async connect(config: StreamConfig): Promise<Stream> {
-    // TS1 & TS3: validate config & questions eagerly BEFORE POST /v1/streams.
+    // validate config & questions eagerly BEFORE POST /v1/streams.
     const engine = prepareFilters(config);
     const created = await this.postStream(config);
-    const url = attachWsUrl(created.ws_url, created.token, 0);
-
-    // P5 & TS1: wait for ws_initial_ack before returning; DELETE stream on attach failure.
-    let ws: WebSocket;
-    let initialAck: number;
     try {
-      const opened = await openWebSocketAndAwaitAck(url, this.wsConnectTimeoutMs);
-      ws = opened.ws;
-      initialAck = opened.initialAck;
-    } catch (err) {
-      await this.deleteStreamBestEffort(created.id).catch(() => {});
-      throw err;
-    }
-
-    try {
-      return new Stream(
-        this,
-        {
-          id: created.id,
-          wsUrl: created.ws_url,
-          token: created.token,
-          holdSeconds: created.hold_seconds ?? TIMEOUTS_S.default_hold_seconds,
-          questions: config.questions,
-          engine,
-          verifierContext: config.verifierContext,
-          model: config.model,
-          initialServerAck: initialAck,
-          wsConnectTimeoutMs: this.wsConnectTimeoutMs,
-          endDrainTimeoutMs: this.endDrainTimeoutMs,
-        },
-        ws,
+      const url = attachWsUrl(created.ws_url, created.token, 0);
+      return await openWebSocketAndAwaitAck(
+        url,
+        this.wsConnectTimeoutMs,
+        (ws, initialAck) =>
+          new Stream(
+            this,
+            {
+              id: created.id,
+              wsUrl: created.ws_url,
+              token: created.token,
+              holdSeconds: created.hold_seconds ?? TIMEOUTS_S.default_hold_seconds,
+              questions: config.questions,
+              engine,
+              verifierContext: config.verifierContext,
+              model: config.model,
+              initialServerAck: initialAck,
+              wsConnectTimeoutMs: this.wsConnectTimeoutMs,
+              endDrainTimeoutMs: this.endDrainTimeoutMs,
+            },
+            ws,
+          ),
       );
     } catch (err) {
-      try {
-        ws.close(1000);
-      } catch {
-        // ignore
-      }
       await this.deleteStreamBestEffort(created.id).catch(() => {});
       throw err;
     }

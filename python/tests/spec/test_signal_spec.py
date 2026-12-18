@@ -2,8 +2,8 @@
 
 Runs all 50 conformance cases against BOTH:
 1. v2 :mod:`openwatch.signals` classes directly, and
-2. v2 :class:`openwatch.streaming.FilterEngine` (testing question mapping,
-   filter option parsing, and v2 Answer decoding per S3).
+2. v2 :class:`openwatch.FilterEngine` (testing question mapping,
+   filter option parsing, and v2 Answer decoding).
 """
 
 from __future__ import annotations
@@ -173,7 +173,7 @@ def _v2_answer_from_obs(qid: str, watch_type: str, obs: dict[str, Any]) -> dict[
 
 
 def run_case_v2_engine(case: dict[str, Any]) -> dict[str, Any]:
-    """Run one spec case end-to-end through v2 :class:`FilterEngine` (S3)."""
+    """Run one spec case end-to-end through v2 :class:`FilterEngine`."""
     watch = case["watch"]
     q = _v2_question_from_watch(watch)
     qid = q["id"]
@@ -241,7 +241,7 @@ def test_signal_spec(case: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("case", _cases())
 def test_signal_spec_v2_filter_engine(case: dict[str, Any]) -> None:
-    """S3: Run all 50 spec/signals/*.json cases through v2 FilterEngine."""
+    """Run all 50 spec/signals/*.json cases through v2 FilterEngine."""
     if case.get("raises"):
         with pytest.raises(OpenWatchError):
             run_case_v2_engine(case)

@@ -39,7 +39,7 @@ from .transport import (
     build_ws_attach_url,
     connect_and_await_ack,
 )
-from .vp9 import DEFAULT_MAX_BUFFER_FRAMES, ReplayBuffer, encode_frame
+from .vp9 import DEFAULT_MAX_BUFFER_FRAMES, ReplayBuffer, pack_frame
 
 if TYPE_CHECKING:
     from .api import OpenWatch
@@ -86,9 +86,9 @@ class Stream:
     * VP9 header validation and keyframe-first enforcement on :meth:`send_vp9`
     * Raw JPEG/PNG/WebP forwarding for edge transcoders via :meth:`send_image`
     * Keyframe-aligned :class:`ReplayBuffer` and periodic (~1 s) client acks
-    * Reconnect replay without duplicating queued frames (H4) or duplicate results (P4)
-    * Persistent ``hold_seconds`` reconnect deadline (P3) and fail-fast on fatal close codes (H5)
-    * Bounded queues (1024) preserving terminal ``StateEnded`` events and errors (P8, P14)
+    * Reconnect replay without duplicating queued frames or duplicate results
+    * Persistent ``hold_seconds`` reconnect deadline and fail-fast on fatal close codes
+    * Bounded queues (1024) preserving terminal ``StateEnded`` events and errors
     * Integrated 8-filter :class:`FilterEngine` exposing :meth:`receive`, :meth:`events`,
       :meth:`receive_event`, :attr:`values`, and :attr:`timeline`
     """
@@ -133,9 +133,8 @@ class Stream:
         self._closed = False
         self._delete_requested = False
         self._close_event = asyncio.Event()
-        self._terminal_event = asyncio.Event()
+        self._send_ready = asyncio.Event()
         self._results_done = False
-        self._events_done = False
         self._event_queue_drained = False
         self._terminal_events: deque[SignalEvent] = deque()
         self._end_pending: asyncio.Event | None = None
@@ -197,14 +196,14 @@ class Stream:
         self._set_state("failed")
         self._closed = True
         self._close_event.set()
-        self._terminal_event.set()
+        self._send_ready.set()
 
     def _mark_closed(self) -> None:
         if self._state != "failed":
             self._set_state("closed")
         self._closed = True
         self._close_event.set()
-        self._terminal_event.set()
+        self._send_ready.set()
 
     def _require_sendable(self) -> None:
         if self._state == "failed":
@@ -221,27 +220,18 @@ class Stream:
             return True
         return (time.monotonic() - self._last_paced) >= (1.0 / self._max_fps) - 1e-6
 
-    async def _enqueue_cmd(self, cmd: _OutboundFrame) -> None:
-        if not self._cmd_queue.full():
-            self._cmd_queue.put_nowait(cmd)
-            return
-        put_task = asyncio.create_task(self._cmd_queue.put(cmd))
-        term_task = asyncio.create_task(self._terminal_event.wait())
-        try:
-            done, _ = await asyncio.wait(
-                {put_task, term_task},
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if put_task not in done:
-                put_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await put_task
-                self._require_sendable()
-        finally:
-            if not term_task.done():
-                term_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await term_task
+    async def _wait_for_capacity(self) -> None:
+        # No await between taking a slot, assigning a sequence and enqueueing.
+        self._require_sendable()
+        while self._cmd_queue.full():
+            self._send_ready.clear()
+            await self._send_ready.wait()
+            self._require_sendable()
+
+    async def _take_cmd(self) -> _OutboundCmd:
+        command = await self._cmd_queue.get()
+        self._send_ready.set()
+        return command
 
     def signal(self, question_id: str) -> Signal:
         """Configure a signal before sending the first frame."""
@@ -266,7 +256,7 @@ class Stream:
         (which would break the VP9 reference chain); callers wanting rate limiting
         should check :meth:`should_send` before encoding.
         """
-        self._require_sendable()
+        await self._wait_for_capacity()
         if t_ms is None:
             t_ms = max(self._last_ms + 1, self._elapsed_ms())
         if type(t_ms) is not int or not self._last_ms < t_ms < 1 << 64:
@@ -275,9 +265,9 @@ class Stream:
             )
         seq = self._replay.push(vp9_bytes, t_ms)
         self._record_time(seq, t_ms)
-        encoded = encode_frame(seq, vp9_bytes, t_ms)
+        encoded = pack_frame(seq, vp9_bytes, t_ms)
         self._last_paced = time.monotonic()
-        await self._enqueue_cmd(_OutboundFrame(seq=seq, encoded=encoded))
+        self._cmd_queue.put_nowait(_OutboundFrame(seq=seq, encoded=encoded))
         return seq
 
     async def send_image(self, image_bytes: bytes) -> int | None:
@@ -290,11 +280,14 @@ class Stream:
         self._require_sendable()
         if not self.should_send():
             return None
+        await self._wait_for_capacity()
+        if not self.should_send():
+            return None
         seq = self._next_image_seq
         self._next_image_seq += 1
         self._record_time(seq, self._elapsed_ms())
         self._last_paced = time.monotonic()
-        await self._enqueue_cmd(_OutboundFrame(seq=None, encoded=image_bytes))
+        self._cmd_queue.put_nowait(_OutboundFrame(seq=None, encoded=image_bytes))
         return seq
 
     async def receive(self, *, wait_s: float | None = None) -> dict[str, Any] | None:
@@ -315,7 +308,7 @@ class Stream:
             return None
         if item is None:
             self._results_done = True
-            # N18: re-enqueue sentinel so all concurrent receive() waiters wake up.
+            # re-enqueue sentinel so all concurrent receive() waiters wake up.
             if self._result_queue.empty():
                 with contextlib.suppress(asyncio.QueueFull):
                     self._result_queue.put_nowait(None)
@@ -332,15 +325,17 @@ class Stream:
                 return
             yield res
 
+    def _terminal_event(self) -> SignalEvent | None:
+        if self._terminal_events:
+            return self._terminal_events.popleft()
+        if self._error is not None:
+            raise self._error
+        return None
+
     async def receive_event(self, *, wait_s: float | None = None) -> SignalEvent | None:
         """Wait for the next filtered :class:`SignalEvent`, or ``None`` on timeout/end."""
-        if self._events_done:
-            return None
         if self._event_queue_drained:
-            if self._terminal_events:
-                return self._terminal_events.popleft()
-            self._events_done = True
-            return None
+            return self._terminal_event()
         try:
             if wait_s is None:
                 item = await self._event_queue.get()
@@ -350,14 +345,11 @@ class Stream:
             return None
         if item is None:
             self._event_queue_drained = True
-            # N18: re-enqueue sentinel so all concurrent receive_event() waiters wake up.
+            # re-enqueue sentinel so all concurrent receive_event() waiters wake up.
             if self._event_queue.empty():
                 with contextlib.suppress(asyncio.QueueFull):
                     self._event_queue.put_nowait(None)
-            if self._terminal_events:
-                return self._terminal_events.popleft()
-            self._events_done = True
-            return None
+            return self._terminal_event()
         return item
 
     async def events(self) -> AsyncIterator[SignalEvent]:
@@ -396,7 +388,7 @@ class Stream:
         deadline: float,
         replayed_up_to: int | None,
     ) -> tuple[WebSocketConnection | None, int | None, bool, OpenWatchError | None, int | None]:
-        """Attempt reconnect + keyframe replay until ``deadline`` or fatal close code (H4/H5/P12).
+        """Attempt reconnect + keyframe replay until ``deadline`` or fatal close code.
 
         Returns ``(new_ws, new_replayed_up_to, clean_ended, fatal_err, reattach_ack_seq)``.
         """
@@ -407,7 +399,7 @@ class Stream:
 
         while time.monotonic() < deadline and not self._closed:
             attempt += 1
-            backoff = min(0.1 * (1 << min(attempt - 1, 5)), 3.0)
+            backoff = min(0.2 * (1 << min(attempt - 1, 5)), 3.0)
             remaining = deadline - time.monotonic()
             if remaining <= 0.0:
                 break
@@ -450,7 +442,7 @@ class Stream:
             try:
                 async with asyncio.timeout(deadline - time.monotonic()):
                     for frame in frames:
-                        await new_ws.send_bytes(encode_frame(frame.seq, frame.vp9, frame.t_ms))
+                        await new_ws.send_bytes(pack_frame(frame.seq, frame.vp9, frame.t_ms))
             except BaseException as exc:
                 with contextlib.suppress(Exception):
                     await new_ws.close()
@@ -515,7 +507,6 @@ class Stream:
         replayed_up_to: int | None = None
         hold_seconds = max(0.05, float(self._created.get("hold_seconds", DEFAULT_HOLD_SECONDS)))
         question_kinds = self._engine.question_kinds
-        cmd_queue = self._cmd_queue
         unsent: list[asyncio.Task[_OutboundCmd]] = []
         ack_interval_s = self._ack_interval_s
 
@@ -527,10 +518,10 @@ class Stream:
                         await ws.close()
                     now = time.monotonic()
                     if reconnect_deadline is not None and (now - last_attached_at) >= hold_seconds:
-                        # N4: clear stale deadline after stream stayed attached for >= hold_seconds.
+                        # clear stale deadline after stream stayed attached for >= hold_seconds.
                         reconnect_deadline = None
                     if reconnect_deadline is None:
-                        # P3: capture first-drop deadline and pre-drop progress markers.
+                        # capture first-drop deadline and pre-drop progress markers.
                         reconnect_deadline = now + hold_seconds
                         pre_drop_client_ack = self._replay.client_ack
                         pre_drop_server_ack = self._replay.server_ack
@@ -553,14 +544,14 @@ class Stream:
                     ws = new_ws
                     last_attached_at = time.monotonic()
                     self._set_state("open")
-                    # P3: only reset hold deadline if server_ack actually advanced past pre-drop.
+                    # only reset hold deadline if server_ack actually advanced past pre-drop.
                     if reattach_ack_seq is not None and reattach_ack_seq > pre_drop_server_ack:
                         reconnect_deadline = None
                     reconnecting = False
 
                 recv_task: asyncio.Task[str | bytes] = asyncio.create_task(ws.recv())
                 cmd_task: asyncio.Task[_OutboundCmd] | None = (
-                    (unsent.pop() if unsent else asyncio.create_task(cmd_queue.get()))
+                    (unsent.pop() if unsent else asyncio.create_task(self._take_cmd()))
                     if ending_event is None
                     else None
                 )
@@ -673,7 +664,7 @@ class Stream:
                                     should_exit_outer = True
                                     break
                             else:
-                                # H4: skip queued frames already sent by reconnect replay.
+                                # skip queued frames already sent by reconnect replay.
                                 if (
                                     cmd.seq is not None
                                     and replayed_up_to is not None
@@ -688,7 +679,7 @@ class Stream:
                                     except Exception:
                                         reconnecting = True
                                         break
-                                cmd_task = asyncio.create_task(cmd_queue.get())
+                                cmd_task = asyncio.create_task(self._take_cmd())
 
                         if ack_task in done:
                             cur_ack = self._replay.client_ack
@@ -724,7 +715,7 @@ class Stream:
                 await ws.close()
             if self._state not in ("closed", "failed"):
                 self._mark_closed()
-            # P8: store terminal StateEnded events in dedicated deque so they are never evicted.
+            # store terminal StateEnded events in dedicated deque so they are never evicted.
             for ev in self._engine.finish("stream_ended"):
                 self._terminal_events.append(ev)
             self._enqueue_event(None)
@@ -743,7 +734,7 @@ class Stream:
             self._state = "closing"
         self._closed = True
         self._close_event.set()
-        self._terminal_event.set()
+        self._send_ready.set()
         done = asyncio.Event()
         if not self._worker.done():
             try:

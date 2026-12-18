@@ -6,9 +6,9 @@ from typing import Any, cast
 
 from .answer import observation_from_answer
 from .errors import OpenWatchError
-from .events import EventFired, SignalEvent, StateEnded, StateStarted, Verification
+from .events import EventFired, SignalEvent, StateStarted, Verification
 from .protocol import validated_kind
-from .signals import CountSignal, EventSignal, LocationSignal, Signal, StateSignal
+from .signals import Signal, signal_for
 from .signals.verify import VerifierContext
 from .timeline import Timeline
 
@@ -55,7 +55,6 @@ class FilterEngine:
 
         self._order: list[str] = []
         self._signals: dict[str, Signal] = {}
-        self._suppressed: set[tuple[str, str]] = set()
         self._kinds: dict[str, str] = {}
         self._gate_events = gate_events
         self.timeline = Timeline(max_seconds=timeline_max_seconds)
@@ -79,41 +78,15 @@ class FilterEngine:
                     f"signal {declared_signal!r} is incompatible with question type {kind!r}",
                     code="invalid_config",
                 )
-            min_conf = _extract_min_conf(opts)
-
             try:
-                signal: Signal
-                if kind in ("yes_no", "choice"):
-                    debounce = opts.get("debounce", (0.6, 1.0))
-                    hysteresis = opts.get("hysteresis")
-                    timeout = float(opts.get("timeout", 3.0))
-                    signal = StateSignal(
-                        q,
-                        debounce=debounce,
-                        hysteresis=hysteresis,
-                        min_conf=min_conf,
-                        timeout=timeout,
-                    )
-                elif kind == "moment":
-                    throttle = float(opts.get("throttle", 0.0))
-                    signal = EventSignal(
-                        q,
-                        throttle=throttle,
-                        min_conf=min_conf,
-                    )
-                elif kind == "count":
-                    window = float(opts.get("window", 1.0))
-                    deadband = float(opts.get("deadband", 0.6))
-                    integer = bool(opts.get("integer", True))
-                    signal = CountSignal(
-                        q,
-                        window=window,
-                        deadband=deadband,
-                        integer=integer,
-                        min_conf=min_conf,
-                    )
-                else:
-                    signal = LocationSignal(q, min_conf=min_conf)
+                options = dict(opts)
+                options.pop("signal", None)
+                options["min_conf"] = _extract_min_conf(opts)
+                options.pop("minConf", None)
+                for key in ("timeout", "throttle", "window", "deadband"):
+                    if key in options:
+                        options[key] = float(options[key])
+                signal = signal_for(q, **options)
             except (TypeError, ValueError) as exc:
                 raise OpenWatchError(str(exc), code="invalid_config") from exc
 
@@ -155,8 +128,6 @@ class FilterEngine:
             if not isinstance(answer, Mapping):
                 continue
             for event in self._observe(t, cast(Mapping[str, Any], answer)):
-                if self._hidden_end(event):
-                    continue
                 if isinstance(event, StateStarted | EventFired):
                     signal = self.signal(event.name)
                     if self._gate_events and not signal.can_deliver(event.t):
@@ -175,21 +146,15 @@ class FilterEngine:
                                 code="verification_error",
                             ) from exc
                         if signal.require_verification and not verdict.passed:
-                            if isinstance(event, StateStarted):
-                                self._suppressed.add((event.name, event.id))
                             continue
                         event = replace(event, verification=verdict)
-                    if self._gate_events and not signal.admit(event.t):
+                    if (self._gate_events or signal.require_verification) and not signal.admit(
+                        event.t
+                    ):
                         continue
                 self.timeline.add_event(event)
                 accepted.append(event)
         return accepted
-
-    def _hidden_end(self, event: SignalEvent) -> bool:
-        if isinstance(event, StateEnded) and (event.name, event.id) in self._suppressed:
-            self._suppressed.remove((event.name, event.id))
-            return True
-        return False
 
     def process_answer(self, t: float, answer: Mapping[str, Any]) -> list[SignalEvent]:
         signal = self._signals.get(str(answer.get("question", "")))
@@ -224,8 +189,6 @@ class FilterEngine:
         emitted: list[SignalEvent] = []
         for qid in self._order:
             for ev in self._signals[qid].finish(reason):
-                if self._hidden_end(ev):
-                    continue
                 self.timeline.add_event(ev)
                 emitted.append(ev)
         return emitted

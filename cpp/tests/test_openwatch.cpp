@@ -259,9 +259,9 @@ void run_protocol_replay_buffer_spec(const fs::path& path) {
         }
     }
 
-    // P7 + N1 + N15: ReplayBuffer invariants across caught-up acks and oversized GOPs.
+    // ReplayBuffer invariants across caught-up acks and oversized GOPs.
     {
-        // N1: Caught-up server ack emptying the buffer mid-GOP must NOT drop subsequent deltas.
+        // Caught-up server ack emptying the buffer mid-GOP must NOT drop subsequent deltas.
         openwatch::ReplayBuffer buf(1048576, 100);
         OW_CHECK(buf.push(kf) == 0);
         OW_CHECK(buf.push(delta) == 1);
@@ -275,7 +275,7 @@ void run_protocol_replay_buffer_spec(const fs::path& path) {
         OW_CHECK(replayed.size() == 2 && replayed[0].seq == 3 && replayed[1].seq == 4);
     }
     {
-        // P7 / N1: A single GOP exceeding max_frames evicts the GOP and skips deltas until next keyframe.
+        // A single GOP exceeding max_frames evicts the GOP and skips deltas until next keyframe.
         openwatch::ReplayBuffer buf(1048576, 3);
         OW_CHECK(buf.push(kf) == 0);
         OW_CHECK(buf.push(delta) == 1);
@@ -283,12 +283,12 @@ void run_protocol_replay_buffer_spec(const fs::path& path) {
         OW_CHECK(buf.push(delta) == 3); // Exceeds max_frames=3 with no second keyframe
         OW_CHECK(buf.empty());
         auto frames = buf.frames_from(0);
-        OW_CHECK_MSG(frames.empty() || frames.front().is_keyframe, "P7 violated: delta at head after eviction");
+        OW_CHECK_MSG(frames.empty() || frames.front().is_keyframe, "delta at head after eviction");
         // Subsequent delta while awaiting keyframe after eviction must be skipped.
         OW_CHECK(buf.push(delta) == 4);
         OW_CHECK(buf.empty());
         frames = buf.frames_from(0);
-        OW_CHECK_MSG(frames.empty() || frames.front().is_keyframe, "P7 violated: delta pushed while awaiting keyframe");
+        OW_CHECK_MSG(frames.empty() || frames.front().is_keyframe, "delta pushed while awaiting keyframe");
         // Next keyframe recovers cleanly and subsequent deltas buffer again.
         OW_CHECK(buf.push(kf) == 5);
         OW_CHECK(buf.push(delta) == 6);
@@ -296,13 +296,13 @@ void run_protocol_replay_buffer_spec(const fs::path& path) {
         OW_CHECK(frames.size() == 2 && frames[0].seq == 5 && frames[0].is_keyframe && frames[1].seq == 6);
     }
     {
-        // N15: A single oversized keyframe exceeding max_bytes must be evicted, not retained.
+        // A single oversized keyframe exceeding max_bytes must be evicted, not retained.
         openwatch::ReplayBuffer buf(64 * 1024, 100);
         std::vector<uint8_t> huge_payload(70 * 1024, 0xAB);
         auto huge_kf = fixtures::synthetic_vp9_keyframe(1920, 1080, huge_payload);
         OW_CHECK(huge_kf.size() > 64 * 1024);
         OW_CHECK(buf.push(huge_kf) == 0);
-        OW_CHECK_MSG(buf.empty() && buf.total_bytes() == 0, "N15 violated: oversized lone keyframe not evicted");
+        OW_CHECK_MSG(buf.empty() && buf.total_bytes() == 0, "violated: oversized lone keyframe not evicted");
         // Deltas after oversized keyframe eviction are skipped until next normal keyframe.
         OW_CHECK(buf.push(delta) == 1);
         OW_CHECK(buf.empty());
@@ -310,7 +310,7 @@ void run_protocol_replay_buffer_spec(const fs::path& path) {
         OW_CHECK((buf.buffered_seqs() == std::vector<uint64_t>{2}));
     }
 
-    std::cout << "[PASS] spec/protocol/replay_buffer.json (" << case_count << " cases + P7/N1/N15 GOP invariants)\n";
+    std::cout << "[PASS] spec/protocol/replay_buffer.json (" << case_count << " cases + GOP invariants)\n";
 }
 
 void run_protocol_close_codes_spec(const fs::path& path) {
@@ -423,7 +423,7 @@ void run_protocol_state_machine_spec(const fs::path& path) {
     }
     OW_CHECK(actual_states == spec.at("states").get<std::vector<std::string>>());
 
-    // Verify P17 timeout constants.
+    // Verify timeout constants.
     const auto& timeouts = spec.at("timeouts_s");
     OW_CHECK(openwatch::HTTP_REQUEST_TIMEOUT_S == timeouts.at("http_request").get<int>());
     OW_CHECK(openwatch::WS_CONNECT_TIMEOUT_S == timeouts.at("ws_connect").get<int>());
@@ -431,13 +431,13 @@ void run_protocol_state_machine_spec(const fs::path& path) {
     OW_CHECK(openwatch::ACK_INTERVAL_S == timeouts.at("ack_interval").get<int>());
     OW_CHECK(openwatch::DEFAULT_HOLD_SECONDS == timeouts.at("default_hold_seconds").get<uint64_t>());
 
-    // Verify P8 queue limits.
+    // Verify queue limits.
     const auto& limits = spec.at("limits");
     OW_CHECK(openwatch::MAX_RESULT_QUEUE == limits.at("max_result_queue").get<size_t>());
     OW_CHECK(openwatch::MAX_EVENT_QUEUE == limits.at("max_event_queue").get<size_t>());
     OW_CHECK(openwatch::MAX_OUTBOUND_QUEUE == limits.at("max_outbound_queue").get<size_t>());
 
-    // Verify P9 HTTP retry statuses.
+    // Verify HTTP retry statuses.
     for (int s : spec.at("http_retry_statuses").get<std::vector<int>>()) {
         OW_CHECK_MSG(openwatch::is_retryable_http_status(s), "expected retryable HTTP status " + std::to_string(s));
     }
@@ -518,7 +518,7 @@ void test_all_protocol_specs_autodiscovered() {
 }
 
 // ============================================================================
-// 2. Shared Signal Conformance Tests (S2 auto-discover + S3 via v2 FilterEngine)
+// 2. Shared Signal Conformance Tests (auto-discovered, via v2 FilterEngine)
 // ============================================================================
 
 json run_signal_case_via_filter_engine(const json& c) {
@@ -738,7 +738,7 @@ void test_filter_engine_and_bounded_events() {
     auto closed = engine.finish_json("stream_ended");
     OW_CHECK(closed.find("state_ended") != std::string::npos);
 
-    // P2: LocationMachine::update_v2 must not throw on non-numeric x/y/x0..y1
+    // LocationMachine::update_v2 must not throw on non-numeric x/y/x0..y1
     openwatch::FilterEngine loc_eng(R"([
         {"id": "pts", "text": "pts?", "type": {"points": {"heatmap": false}}},
         {"id": "bxs", "text": "bxs?", "type": {"boxes": {"heatmap": false}}}
@@ -772,7 +772,7 @@ void test_filter_engine_and_bounded_events() {
 }
 
 // ============================================================================
-// 4. Shared Out-of-Process Spec Mock Server (spec/mock-server/server.mjs) (S2)
+// 4. Shared Out-of-Process Spec Mock Server (spec/mock-server/server.mjs)
 // ============================================================================
 
 class NodeMockServer {
@@ -868,7 +868,7 @@ void test_shared_mock_server_scenarios() {
     auto kf = fixtures::synthetic_vp9_keyframe(640, 480, {1, 2});
     auto delta = fixtures::synthetic_vp9_delta({3, 4});
 
-    // 1. normal (+ P6 max_fps never drops VP9, P10 concurrent senders, P11 flush on close)
+    // 1. normal (+ max_fps never drops VP9, concurrent senders, flush on close)
     {
         auto stream = client.connect(make_scenario_config("normal").dump());
         OW_CHECK(stream.state() == openwatch::StreamState::Open);
@@ -886,7 +886,7 @@ void test_shared_mock_server_scenarios() {
             OW_CHECK(invalid);
         }
 
-        // P6: Even with max_fps=0.1, send_vp9 must NOT drop encoded VP9 frames.
+        // Even with max_fps=0.1, send_vp9 must NOT drop encoded VP9 frames.
         stream.set_max_fps(0.1);
         OW_CHECK(stream.send_vp9(kf, 0) == std::optional<uint64_t>(0));
         bool rejected_duplicate_time = false;
@@ -899,7 +899,7 @@ void test_shared_mock_server_scenarios() {
         OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(1));
         OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(2));
 
-        // P10: Concurrent senders must never put frames on the wire out of order!
+        // Concurrent senders must never put frames on the wire out of order!
         std::vector<std::thread> senders;
         for (int t = 0; t < 4; ++t) {
             senders.emplace_back([&]() {
@@ -911,7 +911,7 @@ void test_shared_mock_server_scenarios() {
         }
         for (auto& th : senders) th.join();
 
-        // P11: close() must flush all 43 accepted frames before sending end!
+        // close() must flush all 43 accepted frames before sending end!
         stream.close();
         OW_CHECK(stream.state() == openwatch::StreamState::Closed);
         OW_CHECK(!stream.last_error().has_value());
@@ -924,7 +924,7 @@ void test_shared_mock_server_scenarios() {
             info.at("received_seqs").size() == 43,
             "expected all 43 frames flushed before end, got " + std::to_string(info.at("received_seqs").size())
         );
-        std::cout << "[PASS] mock-server scenario: normal (incl. P6, P10 concurrent, P11 flush)\n";
+        std::cout << "[PASS] mock-server scenario: normal (incl. concurrent senders, flush)\n";
     }
 
     // 2. drop_1011_once
@@ -961,7 +961,7 @@ void test_shared_mock_server_scenarios() {
         std::cout << "[PASS] mock-server scenario: drop_1011_once\n";
     }
 
-    // 3. replay_duplicate_result (P4)
+    // 3. replay_duplicate_result
     {
         auto stream = client.connect(make_scenario_config("replay_duplicate_result").dump());
         OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
@@ -972,16 +972,16 @@ void test_shared_mock_server_scenarios() {
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
         OW_CHECK(stream.send_vp9(delta) == std::optional<uint64_t>(2));
 
-        // Mock intentionally re-sends result seq=0 on reattach; P4 MUST drop it!
+        // Mock intentionally re-sends result seq=0 on reattach; MUST drop it!
         auto r1 = stream.receive_result(5000);
         auto r2 = stream.receive_result(5000);
         OW_CHECK(r1.has_value() && r1->seq == 1);
         OW_CHECK(r2.has_value() && r2->seq == 2);
         stream.close();
-        std::cout << "[PASS] mock-server scenario: replay_duplicate_result (P4 dedup)\n";
+        std::cout << "[PASS] mock-server scenario: replay_duplicate_result (dedup)\n";
     }
 
-    // 4. ack_then_drop_loop (P3 persistent hold deadline)
+    // 4. ack_then_drop_loop (persistent hold deadline)
     {
         auto t0 = std::chrono::steady_clock::now();
         auto stream = client.connect(make_scenario_config("ack_then_drop_loop", {{"hold_seconds", 1}}).dump());
@@ -1001,10 +1001,10 @@ void test_shared_mock_server_scenarios() {
         OW_CHECK(stream.state() == openwatch::StreamState::Failed);
         OW_CHECK(stream.last_error().has_value());
         stream.close();
-        std::cout << "[PASS] mock-server scenario: ack_then_drop_loop (P3 expired in " << elapsed_ms << "ms)\n";
+        std::cout << "[PASS] mock-server scenario: ack_then_drop_loop (expired in " << elapsed_ms << "ms)\n";
     }
 
-    // 5. fatal_on_connect_4001 (P5)
+    // 5. fatal_on_connect_4001
     {
         bool threw_4001 = false;
         try {
@@ -1015,11 +1015,11 @@ void test_shared_mock_server_scenarios() {
             OW_CHECK(e.ws_close_code() == std::optional<int>(4001));
             threw_4001 = true;
         }
-        OW_CHECK_MSG(threw_4001, "P5: connect() must wait for initial ack and throw on 4001");
-        std::cout << "[PASS] mock-server scenario: fatal_on_connect_4001 (P5)\n";
+        OW_CHECK_MSG(threw_4001, "connect() must wait for initial ack and throw on 4001");
+        std::cout << "[PASS] mock-server scenario: fatal_on_connect_4001\n";
     }
 
-    // 6. clean_close_1000 (P1 + P14)
+    // 6. clean_close_1000
     {
         auto stream = client.connect(make_scenario_config("clean_close_1000").dump());
         OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
@@ -1036,7 +1036,7 @@ void test_shared_mock_server_scenarios() {
         OW_CHECK(stream.state() == openwatch::StreamState::Closed);
         OW_CHECK(!stream.last_error().has_value());
 
-        // P1: Sending after clean close 1000 MUST fail immediately!
+        // Sending after clean close 1000 MUST fail immediately!
         bool send_failed = false;
         try {
             (void)stream.send_vp9(delta);
@@ -1044,12 +1044,12 @@ void test_shared_mock_server_scenarios() {
             OW_CHECK(e.code() == openwatch::ErrorCode::Closed);
             send_failed = true;
         }
-        OW_CHECK_MSG(send_failed, "P1: send_vp9 must fail after clean_close_1000");
+        OW_CHECK_MSG(send_failed, "send_vp9 must fail after clean_close_1000");
         stream.close();
-        std::cout << "[PASS] mock-server scenario: clean_close_1000 (P1, P14)\n";
+        std::cout << "[PASS] mock-server scenario: clean_close_1000\n";
     }
 
-    // 7. bad_answer (P2)
+    // 7. bad_answer
     {
         auto stream = client.connect(make_scenario_config("bad_answer").dump());
         OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
@@ -1060,17 +1060,16 @@ void test_shared_mock_server_scenarios() {
             OW_CHECK(e.code() == openwatch::ErrorCode::Protocol);
             threw_proto = true;
         }
-        OW_CHECK_MSG(threw_proto, "P2: bad_answer must fail stream with protocol error");
+        OW_CHECK_MSG(threw_proto, "bad_answer must fail stream with protocol error");
         OW_CHECK(stream.state() == openwatch::StreamState::Failed);
         OW_CHECK(stream.last_error().has_value());
         OW_CHECK(stream.client_ack() == 0);
         stream.close();
-        std::cout << "[PASS] mock-server scenario: bad_answer (P2)\n";
+        std::cout << "[PASS] mock-server scenario: bad_answer\n";
     }
 
-    // 8. malformed_message (P2)
-    {
-        auto stream = client.connect(make_scenario_config("malformed_message").dump());
+    for (const auto* scenario : {"malformed_message", "server_error"}) {
+        auto stream = client.connect(make_scenario_config(scenario).dump());
         OW_CHECK(stream.send_vp9(kf) == std::optional<uint64_t>(0));
         bool threw_proto = false;
         try {
@@ -1079,15 +1078,15 @@ void test_shared_mock_server_scenarios() {
             OW_CHECK(e.code() == openwatch::ErrorCode::Protocol);
             threw_proto = true;
         }
-        OW_CHECK_MSG(threw_proto, "P2: malformed_message must fail stream with protocol error");
+        OW_CHECK_MSG(threw_proto, "invalid result or server error must fail the stream");
         OW_CHECK(stream.state() == openwatch::StreamState::Failed);
         OW_CHECK(stream.last_error().has_value());
         OW_CHECK(stream.client_ack() == 0);
         stream.close();
-        std::cout << "[PASS] mock-server scenario: malformed_message (P2)\n";
+        std::cout << "[PASS] mock-server scenario: " << scenario << "\n";
     }
 
-    // 9. cold_start_429 (P9 retry with backoff)
+    // 9. cold_start_429 (retry with backoff)
     {
         auto stream = client.connect(make_scenario_config("cold_start_429", {{"cold_start_key", "cpp_test_1"}}).dump());
         OW_CHECK(stream.state() == openwatch::StreamState::Open);
@@ -1095,10 +1094,10 @@ void test_shared_mock_server_scenarios() {
         auto r0 = stream.receive_result(3000);
         OW_CHECK(r0.has_value() && r0->seq == 0);
         stream.close();
-        std::cout << "[PASS] mock-server scenario: cold_start_429 (P9)\n";
+        std::cout << "[PASS] mock-server scenario: cold_start_429\n";
     }
 
-    // 10. permanent_4001_on_reconnect (P14, P16)
+    // 10. permanent_4001_on_reconnect
     {
         auto stream = client.connect(make_scenario_config("permanent_4001_on_reconnect", {{"hold_seconds", 60}}).dump());
         auto t0 = std::chrono::steady_clock::now();
@@ -1125,7 +1124,7 @@ void test_shared_mock_server_scenarios() {
 }
 
 // ============================================================================
-// 5. Localhost Mock Span-03 v2 Server for P2 Raw JSON, Image, and CP2 Concurrency
+// 5. Localhost Mock Span-03 v2 Server for raw JSON, images and concurrency
 // ============================================================================
 
 struct MockV2Options {
@@ -1496,7 +1495,7 @@ void test_cp2_concurrent_close_and_receive_no_race() {
         std::atomic<bool> receiver_started{false};
         std::thread receiver([&]() {
             receiver_started.store(true);
-            auto r = stream->receive_result(-1); // Wait indefinitely until closed (tests P13 too!)
+            auto r = stream->receive_result(-1); // Wait indefinitely until closed
             OW_CHECK(!r.has_value());
         });
         while (!receiver_started.load()) {
@@ -1514,7 +1513,7 @@ void test_cp2_concurrent_close_and_receive_no_race() {
     }
 
     server.stop();
-    std::cout << "[PASS] test_cp2_concurrent_close_and_receive_no_race (5 iterations, incl. P13)\n";
+    std::cout << "[PASS] test_cp2_concurrent_close_and_receive_no_race (5 iterations)\n";
 }
 
 void test_n3_n12_n15_http_retry_and_delete_semantics() {
@@ -1523,7 +1522,7 @@ void test_n3_n12_n15_http_retry_and_delete_semantics() {
         "questions": [{"id": "door", "text": "is the door open?", "type": "yes_no"}]
     })";
 
-    // N3: POST /v1/streams MUST NOT retry 500, 502, or 504, and MUST attach a hex Idempotency-Key.
+    // POST /v1/streams MUST NOT retry 500, 502, or 504, and MUST attach a hex Idempotency-Key.
     for (int non_retryable_status : {500, 502, 504}) {
         MockV2Options opts;
         opts.post_status_sequence = {non_retryable_status};
@@ -1540,7 +1539,7 @@ void test_n3_n12_n15_http_retry_and_delete_semantics() {
         OW_CHECK_MSG(threw, "expected create_stream to fail on HTTP " + std::to_string(non_retryable_status));
         OW_CHECK_MSG(
             server.post_count() == 1,
-            "N3 violated: POST /v1/streams retried HTTP " + std::to_string(non_retryable_status)
+            "POST /v1/streams retried HTTP " + std::to_string(non_retryable_status)
         );
         auto keys = server.post_idempotency_keys();
         OW_CHECK(keys.size() == 1 && keys[0].size() == 32);
@@ -1550,7 +1549,7 @@ void test_n3_n12_n15_http_retry_and_delete_semantics() {
         server.stop();
     }
 
-    // N3: POST /v1/streams retries ONLY 429 and 503 with the same Idempotency-Key.
+    // POST /v1/streams retries ONLY 429 and 503 with the same Idempotency-Key.
     {
         MockV2Options opts;
         opts.post_status_sequence = {429, 503};
@@ -1566,7 +1565,7 @@ void test_n3_n12_n15_http_retry_and_delete_semantics() {
         server.stop();
     }
 
-    // N12: DELETE on close() is a single best-effort request with no retry loop.
+    // DELETE on close() is a single best-effort request with no retry loop.
     {
         MockV2Options opts;
         opts.delete_status = 503;
@@ -1579,12 +1578,12 @@ void test_n3_n12_n15_http_retry_and_delete_semantics() {
         }
         OW_CHECK_MSG(
             server.delete_count() == 1,
-            "N12 violated: expected single best-effort DELETE on close, got " + std::to_string(server.delete_count())
+            "expected single best-effort DELETE on close, got " + std::to_string(server.delete_count())
         );
         server.stop();
     }
 
-    // N15: Failed attach sends DELETE at most once (no double DELETE from connect() + ~Impl()).
+    // Failed attach sends DELETE at most once (no double DELETE from connect() + ~Impl()).
     {
         MockV2Options opts;
         opts.fail_attach_4001 = true;
@@ -1603,7 +1602,7 @@ void test_n3_n12_n15_http_retry_and_delete_semantics() {
         OW_CHECK(threw);
         OW_CHECK_MSG(
             server.delete_count() == 1,
-            "N15 violated: expected exactly 1 DELETE on failed attach, got " + std::to_string(server.delete_count())
+            "expected exactly 1 DELETE on failed attach, got " + std::to_string(server.delete_count())
         );
         server.stop();
     }
@@ -1647,7 +1646,7 @@ void test_n4_idle_stream_survives_second_drop_after_hold_seconds() {
 
     // Second transient drop after > hold_seconds of healthy idle time MUST get a fresh budget!
     server.close_all_ws(1011, "second idle drop");
-    OW_CHECK_MSG(wait_attach_open(3), "N4 violated: idle stream failed on second drop after > hold_seconds");
+    OW_CHECK_MSG(wait_attach_open(3), "idle stream failed on second drop after > hold_seconds");
     OW_CHECK(!stream.last_error().has_value());
 
     // Stream remains fully functional after second reconnect.
@@ -1685,14 +1684,38 @@ void test_n7_unknown_server_message_ignored() {
 
     auto r0 = stream.receive_result(3000);
     auto r1 = stream.receive_result(3000);
-    OW_CHECK_MSG(r0.has_value() && r0->seq == 0, "N7: stats message broke result 0");
-    OW_CHECK_MSG(r1.has_value() && r1->seq == 1, "N7: stats message broke result 1");
+    OW_CHECK_MSG(r0.has_value() && r0->seq == 0, "stats message broke result 0");
+    OW_CHECK_MSG(r1.has_value() && r1->seq == 1, "stats message broke result 1");
     OW_CHECK(stream.state() == openwatch::StreamState::Open);
     OW_CHECK(!stream.last_error().has_value());
 
     stream.close();
     server.stop();
     std::cout << "[PASS] test_n7_unknown_server_message_ignored\n";
+}
+
+void test_malformed_frame_result_is_rejected() {
+    openwatch::FilterEngine engine(
+        json::array({{{"id", "door"}, {"text", "is the door open?"}, {"type", "yes_no"}}}).dump()
+    );
+    for (const json& bad : {json("text"), json{{"answers", json::array()}}, json{{"t", "1"}}}) {
+        bool rejected = false;
+        try {
+            (void)engine.process_frame(bad.dump());
+        } catch (const openwatch::OpenWatchError& e) {
+            rejected = e.code() == openwatch::ErrorCode::InvalidInput;
+        }
+        OW_CHECK(rejected);
+    }
+    auto moved = std::move(engine);
+    OW_CHECK(engine.events().empty());
+    try {
+        (void)engine.values();
+        OW_CHECK(false);
+    } catch (const openwatch::OpenWatchError& e) {
+        OW_CHECK(e.code() == openwatch::ErrorCode::InvalidInput);
+    }
+    OW_CHECK(moved.events().empty());
 }
 
 } // namespace
@@ -1704,6 +1727,10 @@ int main() {
     OW_CHECK(round_half_to_even(std::nextafter(2.5, 3.0)) == 3.0);
     OW_CHECK(round_half_to_even(std::nextafter(3.5, 3.0)) == 3.0);
     OW_CHECK(round_half_to_even(0x1p63) == 0x1p63);
+    for (double x : {-0.5, -0.3, -0.0}) {
+        OW_CHECK(round_half_to_even(x) == 0.0 && !std::signbit(round_half_to_even(x)));
+    }
+    test_malformed_frame_result_is_rejected();
     std::cout << "OpenWatch Pure C++17 SDK Test Suite (v" << openwatch::version() << ")\n";
     OW_CHECK(!openwatch::version().empty());
     test_base_url_precedence();

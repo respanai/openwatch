@@ -170,6 +170,10 @@ def encode_frame(seq: int, vp9_bytes: bytes, t_ms: int = 0) -> bytes:
     parse_vp9_header(vp9_bytes)
     if type(t_ms) is not int or not 0 <= t_ms < 1 << 64:
         raise OpenWatchError("t_ms must be an unsigned 64-bit integer", code="invalid_config")
+    return pack_frame(seq, vp9_bytes, t_ms)
+
+
+def pack_frame(seq: int, vp9_bytes: bytes, t_ms: int) -> bytes:
     return struct.pack(">QQ", seq, t_ms) + vp9_bytes
 
 
@@ -333,7 +337,7 @@ class ReplayBuffer:
                     removed = self._frames.popleft()
                     self._total_bytes = max(0, self._total_bytes - len(removed.vp9))
             else:
-                # P7: A single GOP exceeded the buffer cap. Evicting only its head keyframe
+                # A single GOP exceeded the buffer cap. Evicting only its head keyframe
                 # would leave undecodable delta frames at the head, so clear the GOP and wait
                 # for the next keyframe before buffering again.
                 self._frames.clear()
@@ -365,7 +369,7 @@ async def read_ivf_frame(reader: asyncio.StreamReader, *, first: bool, code: str
         return None
     size = _packet_size(start + await reader.readexactly(11), code)
     frame = await reader.readexactly(size)
-    if not parse_vp9_header(frame).is_keyframe and first:
+    if first and not parse_vp9_header(frame).is_keyframe:
         raise OpenWatchError("expected a VP9 keyframe", code=code)
     return frame
 

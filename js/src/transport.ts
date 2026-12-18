@@ -110,11 +110,16 @@ export function extractFatalHandshakeError(event: Event): OpenWatchError | null 
   return null;
 }
 
-export function openWebSocketAndAwaitAck(
+export function backoffMs(attempt: number): number {
+  return Math.min(200 * 2 ** (attempt - 1), 3000);
+}
+
+export function openWebSocketAndAwaitAck<T>(
   url: string,
   timeoutMs: number,
+  attach: (socket: WebSocket, ack: number) => T,
   ws = new WebSocket(url),
-): Promise<{ ws: WebSocket; initialAck: number }> {
+): Promise<T> {
   return new Promise((resolve, reject) => {
     let settled = false;
 
@@ -170,9 +175,19 @@ export function openWebSocketAndAwaitAck(
           return;
         }
         if (settled) return;
-        settled = true;
+        // Bind the stream synchronously. A second frame may arrive before the next microtask.
         cleanup();
-        resolve({ ws, initialAck });
+        try {
+          const attached = attach(ws, initialAck);
+          settled = true;
+          resolve(attached);
+        } catch (err) {
+          fail(
+            err instanceof OpenWatchError
+              ? err
+              : new OpenWatchError(String(err), "transport_error", undefined, true),
+          );
+        }
       } else if (msg.type === "ended") {
         fail(new OpenWatchError("stream closed before initial ack", "closed"));
       } else if (msg.type === "error") {
@@ -187,7 +202,7 @@ export function openWebSocketAndAwaitAck(
           ),
         );
       }
-      // N7: ignore unrecognized string message types while waiting for initial ack.
+      // ignore unrecognized string message types while waiting for initial ack.
     };
 
     const onClose = (event: CloseEvent) => {

@@ -46,7 +46,8 @@ export class WebCodecsVp9Encoder {
       );
     }
     const fps = opts.fps ?? 5;
-    this.keyframeIntervalFrames = Math.max(1, fps * 2);
+    if (!Number.isFinite(fps) || fps <= 0) throw new RangeError("fps must be positive");
+    this.keyframeIntervalFrames = Math.max(1, Math.round(fps * 2));
     this.encoder = new g.VideoEncoder({
       output: (chunk) => {
         const buf = new Uint8Array(chunk.byteLength);

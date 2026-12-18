@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // VP9SourceOptions configures a local file or RTSP encoder. Zero values select defaults.
@@ -25,8 +26,67 @@ type VP9SourceOptions struct {
 type VP9Source struct {
 	cmd     *exec.Cmd
 	output  io.ReadCloser
+	stderr  *stderrTail
 	first   []byte
 	backend string
+}
+
+const (
+	maxEncoderStderrBytes = 4096
+	encoderWaitDelay      = 2 * time.Second
+)
+
+// stderrTail keeps the end of an encoder's stderr. Read it only after cmd.Wait.
+type stderrTail struct {
+	buf     []byte
+	secrets []string
+}
+
+func (t *stderrTail) Write(p []byte) (int, error) {
+	t.buf = append(t.buf, p...)
+	if extra := len(t.buf) - maxEncoderStderrBytes; extra > 0 {
+		t.buf = append(t.buf[:0], t.buf[extra:]...)
+	}
+	return len(p), nil
+}
+
+// wrap adds the encoder's message to err.
+func (t *stderrTail) wrap(err error) error {
+	msg := string(t.buf)
+	for _, secret := range t.secrets {
+		// The diagnostic tail may start in the middle of the URL.
+		if len(t.buf) == maxEncoderStderrBytes {
+			for i := 0; i < len(secret); i++ {
+				if strings.HasPrefix(msg, secret[i:]) {
+					msg = "***" + msg[len(secret)-i:]
+					break
+				}
+			}
+		}
+		msg = strings.ReplaceAll(msg, secret, "***")
+	}
+	if msg = strings.TrimSpace(msg); msg == "" {
+		return err
+	}
+	return fmt.Errorf("%w: %s", err, msg)
+}
+
+// Avoid echoing camera credentials and signed query strings in diagnostics.
+func urlSecrets(input string) []string {
+	_, rest, ok := strings.Cut(input, "://")
+	if !ok {
+		return nil
+	}
+	var secrets []string
+	if path, query, ok := strings.Cut(rest, "?"); ok && query != "" {
+		secrets = append(secrets, query)
+		rest = path
+	}
+	authority, _, _ := strings.Cut(rest, "/")
+	if i := strings.LastIndexByte(authority, '@'); i > 0 {
+		secrets = append(secrets, authority[:i])
+	}
+	return secrets
 }
 
 // NewVP9Source opens the encoder and checks its first frame before committing to it.
@@ -57,7 +117,7 @@ func NewVP9Source(ctx context.Context, input string, opts VP9SourceOptions) (*VP
 			worker = "openwatch-gst-vp9"
 		}
 		cmd := exec.CommandContext(ctx, worker, fps, res, gop, input)
-		src, err := startVP9Source(cmd, "gstreamer")
+		src, err := startVP9Source(cmd, "gstreamer", input)
 		if err == nil || opts.Backend == "gstreamer" {
 			return src, err
 		}
@@ -75,14 +135,18 @@ func NewVP9Source(ctx context.Context, input string, opts VP9SourceOptions) (*VP
 	scale := fmt.Sprintf("fps=%s,scale='min(%s,iw)':'min(%s,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2", fps, res, res)
 	args = append(args, "-an", "-vf", scale, "-pix_fmt", "yuv420p", "-c:v", "libvpx-vp9", "-g", gop,
 		"-deadline", "realtime", "-cpu-used", "8", "-lag-in-frames", "0", "-auto-alt-ref", "0", "-flush_packets", "1", "-f", "ivf", "pipe:1")
-	src, err := startVP9Source(exec.CommandContext(ctx, "ffmpeg", args...), "ffmpeg")
+	src, err := startVP9Source(exec.CommandContext(ctx, "ffmpeg", args...), "ffmpeg", input)
 	if err != nil {
 		return nil, errors.Join(gstErr, err)
 	}
 	return src, nil
 }
 
-func startVP9Source(cmd *exec.Cmd, backend string) (*VP9Source, error) {
+func startVP9Source(cmd *exec.Cmd, backend, input string) (*VP9Source, error) {
+	stderr := &stderrTail{secrets: urlSecrets(input)}
+	cmd.Stderr = stderr
+	// A grandchild holding stderr open must not block Wait after a kill.
+	cmd.WaitDelay = encoderWaitDelay
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -91,16 +155,17 @@ func startVP9Source(cmd *exec.Cmd, backend string) (*VP9Source, error) {
 		out.Close()
 		return nil, fmt.Errorf("start %s: %w", backend, err)
 	}
-	src := &VP9Source{cmd: cmd, output: out, backend: backend}
+	src := &VP9Source{cmd: cmd, output: out, stderr: stderr, backend: backend}
 	var header [32]byte
-	if _, err = io.ReadFull(out, header[:]); err == nil && string(header[:12]) == "DKIF\x00\x00\x20\x00VP90" {
-		src.first, err = src.readFrame(true)
-		if err == nil {
+	if _, err = io.ReadFull(out, header[:]); err == nil {
+		if string(header[:12]) != "DKIF\x00\x00\x20\x00VP90" {
+			err = errors.New("output is not VP9 in IVF")
+		} else if src.first, err = src.readFrame(true); err == nil {
 			return src, nil
 		}
 	}
 	src.Close()
-	return nil, fmt.Errorf("%s failed to produce an initial VP9 keyframe", backend)
+	return nil, fmt.Errorf("%s failed to produce an initial VP9 keyframe: %w", backend, stderr.wrap(err))
 }
 
 func (s *VP9Source) readFrame(first bool) ([]byte, error) {
@@ -116,11 +181,14 @@ func (s *VP9Source) readFrame(first bool) ([]byte, error) {
 	if _, err := io.ReadFull(s.output, frame); err != nil {
 		return nil, io.ErrUnexpectedEOF
 	}
+	if !first {
+		return frame, nil
+	}
 	info, err := ParseVP9Header(frame)
 	if err != nil {
 		return nil, err
 	}
-	if first && !info.IsKeyframe {
+	if !info.IsKeyframe {
 		return nil, errors.New("expected initial VP9 keyframe")
 	}
 	return frame, nil
@@ -143,11 +211,12 @@ func (s *VP9Source) Next() ([]byte, error) {
 	if err == io.EOF {
 		cmd := s.cmd
 		s.cmd = nil
-		if exit := cmd.Wait(); exit != nil {
-			return nil, fmt.Errorf("%s capture failed: %w", s.backend, exit)
+		if exit := cmd.Wait(); exit != nil && !errors.Is(exit, exec.ErrWaitDelay) {
+			return nil, fmt.Errorf("%s capture failed: %w", s.backend, s.stderr.wrap(exit))
 		}
 	} else if err != nil {
 		s.Close()
+		return nil, fmt.Errorf("%s capture failed: %w", s.backend, s.stderr.wrap(err))
 	}
 	return frame, err
 }

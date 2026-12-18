@@ -34,3 +34,18 @@ func TestBoundedQueueDrainsAndBroadcasts(t *testing.T) {
 		}
 	}
 }
+
+func TestEventQueuePreservesPendingEnds(t *testing.T) {
+	q := newEventQueue(2)
+	q.push(&StreamEvent{Type: EventStateEnded, ID: "a"})
+	q.push(&StreamEvent{})
+	q.push(&StreamEvent{Type: EventStateEnded, ID: "b"})
+	q.push(&StreamEvent{})
+	q.close(nil)
+	for _, id := range []string{"a", "b"} {
+		ev, err := q.recv(context.Background())
+		if err != nil || ev.ID != id {
+			t.Fatalf("want end %s, got %v, %v", id, ev, err)
+		}
+	}
+}

@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
- * Auto-discovers and verifies ALL {@code spec/protocol/*.json} conformance files (S2).
+ * Auto-discovers and verifies ALL {@code spec/protocol/*.json} conformance files.
  */
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
 class ProtocolSpecConformanceTest {
@@ -52,7 +52,7 @@ class ProtocolSpecConformanceTest {
                 case "http_errors.json" -> verifyHttpErrorsSpec(root);
                 case "questions.json" -> verifyQuestionsSpec(root);
                 case "state_machine.json" -> verifyStateMachineSpec(root);
-                default -> fail("Unhandled spec/protocol file discovered (S2): " + name);
+                default -> fail("Unhandled spec/protocol file discovered: " + name);
             }
             verified.add(name);
         }

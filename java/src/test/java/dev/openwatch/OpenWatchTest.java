@@ -39,8 +39,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Unit tests for JSON edge cases (JV3), strict protocol answer validation (JV1/P2),
- * and ReplayBuffer oversized-GOP eviction (P7).
+ * Unit tests for JSON edge cases, strict protocol answer validation,
+ * and ReplayBuffer oversized-GOP eviction.
  */
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
 class OpenWatchTest {
@@ -93,16 +93,16 @@ class OpenWatchTest {
         // Basic malformed JSON inputs.
         String[] badInputs = {
                 "", "{", "[1,]", "{\"a\":1,}", "01", "\"unterminated", "true false", "nul",
-                // JV3: non-ASCII hex digit (Arabic-Indic digit zero U+0660) in unicode escape
+                // non-ASCII hex digit (Arabic-Indic digit zero U+0660) in unicode escape
                 "\"\\u\u0660041\"",
-                // JV3: lone high surrogate
+                // lone high surrogate
                 "\"\\uD800\"",
                 "\"\\uD800a\"",
                 "\"\\uD800\\u0041\"",
-                // JV3: lone low surrogate
+                // lone low surrogate
                 "\"\\uDC00\"",
                 "\"a\\uDFFF\"",
-                // JV3: raw unescaped lone surrogates
+                // raw unescaped lone surrogates
                 "\"\uD800\"",
                 "\"\uDC00\""
         };
@@ -111,7 +111,7 @@ class OpenWatchTest {
                     "expected Json.parse to reject: " + bad);
         }
 
-        // JV3: asInt must reject 32-bit overflow and fractional numbers.
+        // asInt must reject 32-bit overflow and fractional numbers.
         assertEquals(42, Json.asInt(42L));
         assertEquals(Integer.MAX_VALUE, Json.asInt((long) Integer.MAX_VALUE));
         assertEquals(Integer.MIN_VALUE, Json.asInt((long) Integer.MIN_VALUE));
@@ -119,7 +119,7 @@ class OpenWatchTest {
         assertNull(Json.asInt((long) Integer.MIN_VALUE - 1L), "asInt must reject negative overflow");
         assertNull(Json.asInt(1.5), "asInt must reject fractional double");
 
-        // JV3: asLong must reject fractional values and out-of-range doubles.
+        // asLong must reject fractional values and out-of-range doubles.
         assertEquals(100L, Json.asLong(100L));
         assertEquals(100L, Json.asLong(100.0));
         assertNull(Json.asLong(1.5), "asLong must reject fractional double");
@@ -424,7 +424,7 @@ class OpenWatchTest {
             }
         }
 
-        // Invalid JSON must STILL fail the stream with ErrorCode.PROTOCOL (P2).
+        // Invalid JSON must STILL fail the stream with ErrorCode.PROTOCOL.
         try (MiniWsServer srv = new MiniWsServer(5, (attachIdx, in, out) -> {
             MiniWsServer.sendWsText(out, "{\"type\":\"ack\",\"seq\":0}");
             MiniWsServer.sendWsText(out, "not-valid-json{{{");

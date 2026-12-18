@@ -104,6 +104,16 @@ public final class FilterEngine {
         public Boolean integer() { return integer; }
         public Double minConf() { return minConf; }
 
+        private static void setNumber(Map<String, Object> map, String key, java.util.function.DoubleConsumer setter) {
+            Object raw = map.get(key);
+            if (raw == null) return;
+            Double value = Json.asDouble(raw);
+            if (value == null) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, key + " must be a number");
+            }
+            setter.accept(value);
+        }
+
         public static FilterOptions fromMap(Map<String, Object> map) {
             FilterOptions opts = new FilterOptions();
             if (map == null) {
@@ -144,48 +154,17 @@ public final class FilterEngine {
                 }
                 opts.hysteresis(upper, lower);
             }
-            if (map.containsKey("throttle") && map.get("throttle") != null) {
-                Double v = Json.asDouble(map.get("throttle"));
-                if (v == null) {
-                    throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "throttle must be a number");
-                }
-                opts.throttle(v);
-            }
-            if (map.containsKey("timeout") && map.get("timeout") != null) {
-                Double v = Json.asDouble(map.get("timeout"));
-                if (v == null) {
-                    throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "timeout must be a number");
-                }
-                opts.timeout(v);
-            }
-            if (map.containsKey("window") && map.get("window") != null) {
-                Double v = Json.asDouble(map.get("window"));
-                if (v == null) {
-                    throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "window must be a number");
-                }
-                opts.window(v);
-            }
-            if (map.containsKey("deadband") && map.get("deadband") != null) {
-                Double v = Json.asDouble(map.get("deadband"));
-                if (v == null) {
-                    throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "deadband must be a number");
-                }
-                opts.deadband(v);
-            }
+            setNumber(map, "throttle", opts::throttle);
+            setNumber(map, "timeout", opts::timeout);
+            setNumber(map, "window", opts::window);
+            setNumber(map, "deadband", opts::deadband);
+            setNumber(map, map.containsKey("min_conf") ? "min_conf" : "minConf", opts::minConf);
             if (map.containsKey("integer") && map.get("integer") != null) {
                 Boolean b = Json.asBoolean(map.get("integer"));
                 if (b == null) {
                     throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "integer must be a boolean");
                 }
                 opts.integer(b);
-            }
-            Object mc = map.containsKey("min_conf") ? map.get("min_conf") : map.get("minConf");
-            if (mc != null) {
-                Double v = Json.asDouble(mc);
-                if (v == null) {
-                    throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "min_conf must be a number");
-                }
-                opts.minConf(v);
             }
             return opts;
         }
@@ -1026,7 +1005,7 @@ public final class FilterEngine {
         String src = source != null ? source : "span-03";
         List<StreamEvent> emitted = new ArrayList<>();
         for (Protocol.Answer ans : frame.answers()) {
-            emitted.addAll(processAnswer(frame.t(), ans, src));
+            emitted.addAll(evaluateAnswer(frame.t(), ans, src));
         }
         recordEvents(emitted);
         return emitted;
@@ -1043,6 +1022,12 @@ public final class FilterEngine {
      * Process a single {@link Protocol.Answer} at video timestamp {@code t} with an explicit source tag.
      */
     public List<StreamEvent> processAnswer(double t, Protocol.Answer ans, String source) {
+        List<StreamEvent> events = evaluateAnswer(t, ans, source);
+        recordEvents(events);
+        return events;
+    }
+
+    private List<StreamEvent> evaluateAnswer(double t, Protocol.Answer ans, String source) {
         SignalMachine machine = machines.get(ans.question());
         if (machine == null) {
             return List.of();

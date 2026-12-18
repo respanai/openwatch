@@ -48,6 +48,8 @@ encoding, so skipped images can make these numbers differ. A `dropped` notificat
 adds its positive `count` to the cumulative counter for its `reason`. These totals
 describe notifications received by this SDK. A disconnect may prevent delivery.
 
+SDK reconnect attempts start after 200 ms. The delay doubles up to 3 seconds and stays within the server hold window.
+
 On transparent reconnects, `image_elapsed_ms` carries the elapsed time and `image_base` counts previous image send attempts,
 including skipped images and excluding queued images still awaiting their first
 send. The receiver adds this offset to the new socket's input indices. A retained

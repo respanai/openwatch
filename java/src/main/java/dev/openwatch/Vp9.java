@@ -68,10 +68,6 @@ public final class Vp9 {
             return out;
         }
 
-        Integer readBit() {
-            return readBits(1);
-        }
-
         int requireBits(int count, String errMsg) {
             Integer v = readBits(count);
             if (v == null) {
@@ -176,6 +172,10 @@ public final class Vp9 {
 
     public static byte[] encodeV2Frame(long seq, byte[] vp9, long tMs) {
         parseHeader(vp9);
+        return packFrame(seq, vp9, tMs);
+    }
+
+    static byte[] packFrame(long seq, byte[] vp9, long tMs) {
         return java.nio.ByteBuffer.allocate(FRAME_HEADER_BYTES + vp9.length)
                 .putLong(seq).putLong(tMs).put(vp9).array();
     }

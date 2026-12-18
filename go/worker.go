@@ -97,7 +97,7 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 
 	enterReconnect := func() {
 		reconnecting = true
-		// N4: If the connection stayed attached and healthy for at least hold_seconds,
+		// If the connection stayed attached and healthy for at least hold_seconds,
 		// grant a fresh reconnect budget even on an idle stream without ack progress.
 		if !reconnectDeadline.IsZero() && !lastAttachedAt.IsZero() &&
 			time.Since(lastAttachedAt) >= time.Duration(holdSecs)*time.Second {
@@ -163,7 +163,7 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 			endCh = nil
 			s.transition(StreamStateClosing, nil)
 
-			// P11: Flush all accepted outbound frames before sending {"type":"end"}.
+			// Flush all accepted outbound frames before sending {"type":"end"}.
 			if conn != nil {
 				pending := s.outbound.drainAll()
 				flushOK := true
@@ -273,7 +273,7 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 			if ev.msgType != websocket.TextMessage {
 				continue
 			}
-			// P2: Strictly validate incoming server JSON; fail stream on malformed message.
+			// Strictly validate incoming server JSON; fail stream on malformed message.
 			msg, err := ParseServerMsg(ev.data)
 			if err != nil {
 				s.transition(StreamStateFailed, err)
@@ -331,7 +331,7 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 				}
 
 				s.mu.Lock()
-				// P2: Validate every answer value type matches its declared Question Kind.
+				// Validate every answer value type matches its declared Question Kind.
 				for _, ans := range answers {
 					if kindErr := s.engine.ValidateAnswerKind(ans); kindErr != nil {
 						s.mu.Unlock()
@@ -339,7 +339,7 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 						return
 					}
 				}
-				// P4: Drop duplicate results (seq < client_ack) BEFORE filter evaluation & delivery.
+				// Drop duplicate results (seq < client_ack) BEFORE filter evaluation & delivery.
 				if msg.Seq < s.replay.ClientAck() {
 					s.mu.Unlock()
 					continue
@@ -351,7 +351,7 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 				emitted := s.engine.ProcessFrame(fr)
 				s.engineMu.Unlock()
 
-				// P3: Reset persistent hold deadline only on genuine forward progress.
+				// Reset persistent hold deadline only on genuine forward progress.
 				if !reconnectDeadline.IsZero() && newClientAck > preDropClientAck {
 					reconnectDeadline = time.Time{}
 				}
@@ -367,7 +367,7 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 				s.transition(StreamStateClosed, nil)
 				return
 			case ServerMsgTypeUnknown:
-				// N7: Ignore forward-compatible unrecognized server message types cleanly.
+				// Ignore forward-compatible unrecognized server message types cleanly.
 			}
 		}
 	}

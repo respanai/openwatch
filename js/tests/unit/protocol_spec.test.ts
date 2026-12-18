@@ -139,7 +139,7 @@ const discoveredFiles = readdirSync(SPEC_DIR)
 
 const HANDLED_FILES = new Set<string>();
 
-describe("spec/protocol/*.json auto-discovery (S2)", () => {
+describe("spec/protocol/*.json auto-discovery", () => {
   it("discovers and handles every protocol spec JSON file without pinning", () => {
     expect(discoveredFiles.length).toBeGreaterThanOrEqual(6);
     for (const file of discoveredFiles) {
@@ -225,7 +225,7 @@ for (const file of discoveredFiles) {
         });
       }
 
-      it("P7: single GOP exceeding max_frames never leaves a delta frame at buffer head", () => {
+      it("single GOP exceeding max_frames never leaves a delta frame at buffer head", () => {
         const buf = new Vp9ReplayBuffer({ maxBytes: 1024 * 1024, maxFrames: 3 });
         expect(buf.push(kf)).toBe(0);
         expect(buf.push(delta)).toBe(1);

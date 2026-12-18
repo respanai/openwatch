@@ -1,7 +1,7 @@
 """End-to-end integration tests against the shared ``spec/mock-server/server.mjs``.
 
 Spawns ``node ../spec/mock-server/server.mjs --port 0`` and exercises all 10
-cross-SDK scenarios plus Python-specific regressions (P1–P17, PY1, PY2).
+cross-SDK scenarios plus Python-specific regressions.
 """
 
 from __future__ import annotations
@@ -163,7 +163,7 @@ async def test_mock_scenario_drop_1011_once(mock_server_url: str) -> None:
 
 @pytest.mark.asyncio
 async def test_mock_scenario_replay_duplicate_result_p4(mock_server_url: str) -> None:
-    """Scenario: replay_duplicate_result (P4) — drops duplicate seq=0 before delivery & filters."""
+    """Scenario: replay_duplicate_result — drops duplicate seq=0 before delivery & filters."""
     await _reset(mock_server_url)
     kf = synthetic_vp9_keyframe(640, 480)
     delta = synthetic_vp9_delta()
@@ -185,7 +185,7 @@ async def test_mock_scenario_replay_duplicate_result_p4(mock_server_url: str) ->
         assert await stream.send_vp9(delta, t_ms=200) == 1
         r1 = await stream.receive(wait_s=5.0)
         assert r1 is not None
-        # P4: duplicate seq=0 MUST have been dropped!
+        # duplicate seq=0 MUST have been dropped!
         assert r1["seq"] == 1
 
         assert await stream.send_vp9(delta, t_ms=400) == 2
@@ -201,7 +201,7 @@ async def test_mock_scenario_replay_duplicate_result_p4(mock_server_url: str) ->
 
 @pytest.mark.asyncio
 async def test_mock_scenario_ack_then_drop_loop_p3(mock_server_url: str) -> None:
-    """Scenario: ack_then_drop_loop (P3) — hold deadline does NOT reset on reattach ack."""
+    """Scenario: ack_then_drop_loop — hold deadline does NOT reset on reattach ack."""
     await _reset(mock_server_url)
     start = time.monotonic()
 
@@ -217,12 +217,12 @@ async def test_mock_scenario_ack_then_drop_loop_p3(mock_server_url: str) -> None
             assert stream.state == "failed"
             assert stream.error is exc_info.value
 
-            # P14: error is preserved on subsequent receive() calls.
+            # error is preserved on subsequent receive() calls.
             with pytest.raises(OpenWatchError) as exc_info2:
                 await stream.receive(wait_s=1.0)
             assert exc_info2.value is stream.error
 
-            # P1: sending fails immediately once failed.
+            # sending fails immediately once failed.
             with pytest.raises(OpenWatchError):
                 await stream.send_vp9(synthetic_vp9_keyframe(320, 240))
         finally:
@@ -234,7 +234,7 @@ async def test_mock_scenario_ack_then_drop_loop_p3(mock_server_url: str) -> None
 
 @pytest.mark.asyncio
 async def test_mock_scenario_fatal_on_connect_4001_p5(mock_server_url: str) -> None:
-    """Scenario: fatal_on_connect_4001 (P5) — connect() fails on 4001 and DELETEs the stream."""
+    """Scenario: fatal_on_connect_4001 — connect() fails on 4001 and DELETEs the stream."""
     await _reset(mock_server_url)
     seen_ids: list[str] = []
 
@@ -262,7 +262,7 @@ async def test_mock_scenario_fatal_on_connect_4001_p5(mock_server_url: str) -> N
 
 @pytest.mark.asyncio
 async def test_mock_scenario_clean_close_1000_p1(mock_server_url: str) -> None:
-    """Scenario: clean_close_1000 (P1 + P14) — transitions to closed and rejects sends."""
+    """Scenario: clean_close_1000 — transitions to closed and rejects sends."""
     await _reset(mock_server_url)
     kf = synthetic_vp9_keyframe(640, 480)
     delta = synthetic_vp9_delta()
@@ -289,7 +289,7 @@ async def test_mock_scenario_clean_close_1000_p1(mock_server_url: str) -> None:
         assert stream.state == "closed"
         assert stream.error is None
 
-        # P1: subsequent send_vp9 / send_image MUST fail immediately.
+        # subsequent send_vp9 / send_image MUST fail immediately.
         with pytest.raises(OpenWatchError) as exc_info:
             await stream.send_vp9(delta)
         assert exc_info.value.code == "closed"
@@ -301,7 +301,7 @@ async def test_mock_scenario_clean_close_1000_p1(mock_server_url: str) -> None:
 
 @pytest.mark.asyncio
 async def test_mock_scenario_bad_answer_p2(mock_server_url: str) -> None:
-    """Scenario: bad_answer (P2) — malformed answer values fail stream with protocol_error."""
+    """Scenario: bad_answer — malformed answer values fail stream with protocol_error."""
     await _reset(mock_server_url)
     kf = synthetic_vp9_keyframe(640, 480)
 
@@ -318,14 +318,14 @@ async def test_mock_scenario_bad_answer_p2(mock_server_url: str) -> None:
         assert exc_info.value.code == "protocol_error"
         assert stream.state == "failed"
         assert stream.error is exc_info.value
-        # P1: sending fails immediately once failed.
+        # sending fails immediately once failed.
         with pytest.raises(OpenWatchError):
             await stream.send_vp9(synthetic_vp9_delta())
 
 
 @pytest.mark.asyncio
 async def test_mock_scenario_malformed_message_p2(mock_server_url: str) -> None:
-    """Scenario: malformed_message (P2) — null answer value fails stream with protocol_error."""
+    """Scenario: malformed_message — null answer value fails stream with protocol_error."""
     await _reset(mock_server_url)
     kf = synthetic_vp9_keyframe(640, 480)
 
@@ -346,7 +346,7 @@ async def test_mock_scenario_malformed_message_p2(mock_server_url: str) -> None:
 
 @pytest.mark.asyncio
 async def test_mock_scenario_cold_start_429_p9(mock_server_url: str) -> None:
-    """Scenario: cold_start_429 (P9) — retries HTTP 429 on POST /v1/streams and succeeds."""
+    """Scenario: cold_start_429 — retries HTTP 429 on POST /v1/streams and succeeds."""
     await _reset(mock_server_url)
     kf = synthetic_vp9_keyframe(640, 480)
 
@@ -394,7 +394,7 @@ async def test_mock_scenario_permanent_4001_on_reconnect_p16(mock_server_url: st
 
 @pytest.mark.asyncio
 async def test_send_vp9_never_drops_encoded_frames_with_max_fps_p6(mock_server_url: str) -> None:
-    """P6: set_max_fps makes should_send() advisory; send_vp9() never drops encoded VP9 frames."""
+    """set_max_fps makes should_send() advisory; send_vp9() never drops encoded VP9 frames."""
     await _reset(mock_server_url)
     kf = synthetic_vp9_keyframe(640, 480)
     delta = synthetic_vp9_delta()
@@ -425,7 +425,7 @@ async def test_send_vp9_never_drops_encoded_frames_with_max_fps_p6(mock_server_u
 
 @pytest.mark.asyncio
 async def test_reattach_503_and_429_are_retried_py1(mock_server_url: str) -> None:
-    """PY1: HTTP 503 and 429 on reattach upgrade (4503 / 4029) are retried, not fatal."""
+    """HTTP 503 and 429 on reattach upgrade (4503 / 4029) are retried, not fatal."""
     await _reset(mock_server_url)
     kf = synthetic_vp9_keyframe(640, 480)
     delta = synthetic_vp9_delta()
@@ -469,7 +469,7 @@ async def test_reattach_503_and_429_are_retried_py1(mock_server_url: str) -> Non
 
 @pytest.mark.asyncio
 async def test_close_after_client_aclose_still_deletes_stream_py2(mock_server_url: str) -> None:
-    """PY2: Calling stream.close() after client.aclose() still sends DELETE /v1/streams/{id}."""
+    """Calling stream.close() after client.aclose() still sends DELETE /v1/streams/{id}."""
     await _reset(mock_server_url)
     client = OpenWatch(api_key="test-key", base_url=mock_server_url)
     stream = await client.connect(
@@ -488,7 +488,7 @@ async def test_close_after_client_aclose_still_deletes_stream_py2(mock_server_ur
 
 @pytest.mark.asyncio
 async def test_ws_connect_timeout_enforced_p12(mock_server_url: str) -> None:
-    """P12: Stalled WS connect times out promptly and DELETEs the created stream."""
+    """Stalled WS connect times out promptly and DELETEs the created stream."""
     await _reset(mock_server_url)
     seen_ids: list[str] = []
 
@@ -522,7 +522,7 @@ async def test_ws_connect_timeout_enforced_p12(mock_server_url: str) -> None:
 
 @pytest.mark.asyncio
 async def test_bounded_queues_preserve_terminal_state_ended_p8(mock_server_url: str) -> None:
-    """P8: Result and event queues are bounded at 1024 and never drop final StateEnded events."""
+    """Result and event queues are bounded at 1024 and never drop final StateEnded events."""
     await _reset(mock_server_url)
     kf = synthetic_vp9_keyframe(640, 480)
     delta = synthetic_vp9_delta()
@@ -594,3 +594,50 @@ async def test_required_verification_before_delivery(mock_server_url: str) -> No
         assert seen == ["door"]
     assert await stream.receive_event(wait_s=0.1) is None
     assert not stream.timeline.events()
+
+
+@pytest.mark.parametrize("image", [True, False])
+async def test_cancelled_blocked_send_preserves_sequence(
+    mock_server_url: str, image: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with (
+        OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
+        await client.connect(
+            questions=[{"id": "door", "text": "Open?", "type": "yes_no"}]
+        ) as stream,
+    ):
+        # Force backpressure without depending on OS socket buffers.
+        frame = synthetic_vp9_keyframe(640, 480)
+        with monkeypatch.context() as m:
+            m.setattr(stream._cmd_queue, "full", lambda: True)
+            task = asyncio.create_task(
+                stream.send_image(b"jpeg") if image else stream.send_vp9(frame)
+            )
+            await asyncio.sleep(0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert not stream._timestamps
+        assert stream._next_image_seq == 0
+        assert await stream.send_vp9(frame) == 0
+
+
+async def test_stream_ids_are_single_path_segments() -> None:
+    seen: list[bytes] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.raw_path)
+        return httpx.Response(200, json={})
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http,
+        OpenWatch(
+            api_key="test", base_url="https://example.test/prefix", http_client=http
+        ) as client,
+    ):
+        await client.get_stream("a/../b?#")
+        await client.delete_stream("a/../b?#")
+        await client.delete_stream_best_effort("a/../b?#")
+        with pytest.raises(OpenWatchError):
+            await client.delete_stream("..")
+    assert seen == [b"/prefix/v1/streams/a%2F..%2Fb%3F%23"] * 3

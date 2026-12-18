@@ -182,7 +182,7 @@ CreateStreamResponse OpenWatchClient::create_stream(const std::string& config_js
 }
 
 StreamStatus OpenWatchClient::get_stream(const std::string& stream_id) const {
-    std::string url = base_url_ + "/v1/streams/" + stream_id;
+    std::string url = base_url_ + "/v1/streams/" + detail::url_encode_param(stream_id);
     auto response = request(Method::Get, url, api_key_);
     try {
         return detail::parse_status(nlohmann::json::parse(response));
@@ -201,7 +201,7 @@ void OpenWatchClient::delete_stream_with_timeout(
     int timeout_secs,
     bool retry
 ) const {
-    std::string url = base_url_ + "/v1/streams/" + stream_id;
+    std::string url = base_url_ + "/v1/streams/" + detail::url_encode_param(stream_id);
     const int effective_timeout = retry
         ? std::max(timeout_secs, 1)
         : std::clamp(timeout_secs, 1, END_DRAIN_TIMEOUT_S);

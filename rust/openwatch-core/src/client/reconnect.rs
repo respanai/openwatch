@@ -56,7 +56,7 @@ impl ReconnectController {
             &mut shared.lock().unwrap(),
             Duration::from_secs(created.hold_seconds.max(1)),
         );
-        let mut delay = Duration::from_millis(400);
+        let mut delay = Duration::from_millis(200);
         'retry: while Instant::now() < deadline {
             tokio::time::sleep(delay.min(deadline.saturating_duration_since(Instant::now()))).await;
             if Instant::now() >= deadline {
@@ -67,12 +67,12 @@ impl ReconnectController {
             let mut url = build_ws_attach_url(&created.ws_url, &created.token, client_ack)?;
             if image_base > 0 {
                 let elapsed = shared.lock().unwrap().elapsed_ms();
-                url.push_str(&format!(
-                    "&image_base={image_base}&image_elapsed_ms={elapsed}"
-                ));
+                url.query_pairs_mut()
+                    .append_pair("image_base", &image_base.to_string())
+                    .append_pair("image_elapsed_ms", &elapsed.to_string());
             }
 
-            let (mut ws, seq) = match connect_and_await_ack(&url, deadline, true).await {
+            let (mut ws, seq) = match connect_and_await_ack(url.as_str(), deadline, true).await {
                 Ok(Some(pair)) => pair,
                 Ok(None) => return Ok(None),
                 Err(OpenWatchError::Transport(_)) => continue,
@@ -93,10 +93,12 @@ impl ReconnectController {
             };
             let max_seq = frames.last().map(|f| f.seq);
             for frame in frames {
-                let encoded = encode_v2_frame_at(frame.seq, &frame.vp9, frame.t_ms)?;
+                let encoded = pack_vp9(frame.seq, &frame.vp9, frame.t_ms);
                 if !matches!(
                     tokio::time::timeout(
-                        deadline.saturating_duration_since(Instant::now()),
+                        deadline
+                            .saturating_duration_since(Instant::now())
+                            .min(WRITE_TIMEOUT),
                         ws.send(Message::Binary(encoded.into()))
                     )
                     .await,

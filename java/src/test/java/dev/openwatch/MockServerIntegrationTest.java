@@ -37,8 +37,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * End-to-end integration tests spawning the shared Node.js mock server
- * ({@code node ../spec/mock-server/server.mjs --port 0}) covering all canonical scenarios (S2)
- * and cross-SDK invariants (P1-P10, P13-P17, JV1-JV2).
+ * ({@code node ../spec/mock-server/server.mjs --port 0}) covering all canonical scenarios
+ * and cross-SDK invariants.
  */
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
 class MockServerIntegrationTest {
@@ -170,11 +170,11 @@ class MockServerIntegrationTest {
             assertEquals(OpenWatchStream.State.CLOSED, stream.state());
             assertTrue(stream.lastError().isEmpty());
 
-            // P1: Sending after close must fail immediately.
+            // Sending after close must fail immediately.
             OpenWatchException sendErr = assertThrows(OpenWatchException.class, () -> stream.sendVp9(delta));
             assertEquals(OpenWatchException.ErrorCode.CLOSED, sendErr.code());
 
-            // P13: receiveEvent(0) and receiveResult(0) must terminate cleanly without hanging.
+            // receiveEvent(0) and receiveResult(0) must terminate cleanly without hanging.
             while (stream.receiveEvent(0).isPresent()) {
                 // drain buffered events until END sentinel
             }
@@ -248,7 +248,7 @@ class MockServerIntegrationTest {
                 assertTrue(r.isPresent(), "expected result " + i);
                 afterReconnect.add(r.get().seq());
             }
-            // P4: duplicate seq=0 MUST have been dropped before delivery and filter evaluation!
+            // duplicate seq=0 MUST have been dropped before delivery and filter evaluation!
             assertEquals(List.of(1L, 2L), afterReconnect);
             assertEquals(new HashSet<>(afterReconnect).size(), afterReconnect.size());
         }
@@ -331,11 +331,11 @@ class MockServerIntegrationTest {
             assertEquals(OpenWatchStream.State.CLOSED, stream.state());
             assertTrue(stream.lastError().isEmpty());
 
-            // P1: Subsequent sendVp9 must fail immediately!
+            // Subsequent sendVp9 must fail immediately!
             OpenWatchException sendErr = assertThrows(OpenWatchException.class, () -> stream.sendVp9(delta));
             assertEquals(OpenWatchException.ErrorCode.CLOSED, sendErr.code());
 
-            // P13: receiveEvent(0) must not hang after clean end.
+            // receiveEvent(0) must not hang after clean end.
             while (stream.receiveEvent(0).isPresent()) {
                 // drain
             }
@@ -363,9 +363,10 @@ class MockServerIntegrationTest {
             assertTrue(stream.lastError().isPresent());
             assertEquals(OpenWatchException.ErrorCode.PROTOCOL, stream.lastError().get().code());
 
-            // P1: Sending after failure must fail immediately.
+            assertEquals(err, assertThrows(OpenWatchException.class, () -> stream.receiveResult(5_000)));
+            // Sending after failure must fail immediately.
             assertThrows(OpenWatchException.class, () -> stream.sendVp9(delta));
-            // P13: receiveEvent(0) terminates cleanly.
+            // receiveEvent(0) terminates cleanly.
             assertTrue(stream.receiveEvent(0).isEmpty());
         }
     }

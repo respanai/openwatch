@@ -65,6 +65,7 @@ export class StateSignal extends Signal {
   readonly timeout: number;
   private count = 0;
   private current: Value = UNKNOWN;
+  private unverified = false;
   private stateId: string | null = null;
   private startT = 0;
   private peak = 0;
@@ -116,12 +117,12 @@ export class StateSignal extends Signal {
 
   /** Current confirmed value, or `null` if unknown. */
   get value(): unknown {
-    return this.current === UNKNOWN ? null : this.current;
+    return this.unverified || this.current === UNKNOWN ? null : this.current;
   }
 
   /** Whether a tracked state is in progress (for yes/no: currently "yes"). */
   get active(): boolean {
-    return this.tracked(this.current);
+    return !this.unverified && this.tracked(this.current);
   }
 
   /** When the current state began. */
@@ -133,6 +134,7 @@ export class StateSignal extends Signal {
 
   reset(): void {
     this.last = null;
+    this.unverified = false;
     this.current = UNKNOWN;
     this.stateId = null;
     this.startT = 0;
@@ -219,7 +221,8 @@ export class StateSignal extends Signal {
 
     const begin = this.candidateSince;
     events.push(...this.end(begin, "changed", observation.source));
-    const previous = this.current === UNKNOWN ? null : this.current;
+    const previous = this.value;
+    this.unverified = this.requireVerification && this.tracked(value);
     this.current = value;
     this.candidate = UNKNOWN;
     if (this.tracked(value)) {
@@ -241,6 +244,11 @@ export class StateSignal extends Signal {
       );
     }
     return events;
+  }
+
+  override admit(): boolean {
+    this.unverified = false;
+    return true;
   }
 
   override finish(reason = "session_ended"): SignalEvent[] {

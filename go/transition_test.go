@@ -10,12 +10,12 @@ func TestN16TransitionNeverLeavesClosingForReconnecting(t *testing.T) {
 
 	s.transition(StreamStateReconnecting, nil)
 	if s.State() != StreamStateClosing {
-		t.Fatalf("N16 violation: Closing transitioned to %q on Reconnecting", s.State())
+		t.Fatalf("Closing transitioned to %q on Reconnecting", s.State())
 	}
 
 	s.transition(StreamStateOpen, nil)
 	if s.State() != StreamStateClosing {
-		t.Fatalf("N16 violation: Closing transitioned to %q on Open", s.State())
+		t.Fatalf("Closing transitioned to %q on Open", s.State())
 	}
 
 	s.transition(StreamStateClosed, nil)

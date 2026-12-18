@@ -35,7 +35,8 @@ def download(relative):
     dest = Path(relative).name
     sums = dict(reversed(line.split()) for line in (HERE / "SHA256SUMS").read_text().splitlines())
     if not Path(dest).exists():
-        run("curl", "-fLsS", "--retry", "4", "-o", dest,
+        # Plain --retry skips truncated downloads (curl exit 18).
+        run("curl", "-fLsS", "--retry", "4", "--retry-all-errors", "-o", dest,
             "https://gstreamer.freedesktop.org/data/pkg/" + relative)
     with open(dest, "rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()

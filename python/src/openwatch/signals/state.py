@@ -108,12 +108,12 @@ class StateSignal(Signal):
     @property
     def value(self) -> Any:
         """Current confirmed value, or ``None`` if unknown."""
-        return None if self._current is UNKNOWN else self._current
+        return None if self._unverified or self._current is UNKNOWN else self._current
 
     @property
     def active(self) -> bool:
         """Whether a tracked state is in progress (for yes/no: currently "yes")."""
-        return self._tracked(self._current)
+        return not self._unverified and self._tracked(self._current)
 
     @property
     def since(self) -> float | None:
@@ -124,6 +124,7 @@ class StateSignal(Signal):
 
     def reset(self) -> None:
         self.last = None
+        self._unverified = False
         self._current: Any = UNKNOWN
         self._state_id: str | None = None
         self._start_t = 0.0
@@ -209,7 +210,8 @@ class StateSignal(Signal):
 
         begin = self._candidate_since
         events += self._end(begin, "changed", observation.source)
-        previous = None if self._current is UNKNOWN else self._current
+        previous = self.value
+        self._unverified = self.require_verification and self._tracked(value)
         self._current, self._candidate = value, UNKNOWN
         if self._tracked(value):
             self._count += 1
@@ -228,6 +230,10 @@ class StateSignal(Signal):
                 )
             )
         return events
+
+    def admit(self, t: float) -> bool:
+        self._unverified = False
+        return True
 
     def finish(self, reason: str = "session_ended") -> list[SignalEvent]:
         source = self.last.source if self.last else ""

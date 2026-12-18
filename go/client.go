@@ -20,7 +20,7 @@ import (
 
 const httpMaxAttempts = 4
 
-// ClientOption customizes a Client created by NewClient (GO4).
+// ClientOption customizes a Client created by NewClient.
 type ClientOption func(*Client)
 
 // WithHTTPClient configures a custom *http.Client for REST API calls.
@@ -144,7 +144,7 @@ func newIdempotencyKey() string {
 
 // isCreateStreamRetryStatus reports whether POST /v1/streams may safely retry status.
 // Only explicit non-creation responses (429, 503) are retried; 500/502/504 and transport
-// errors/timeouts are never retried so a lost response cannot orphan a billed GPU stream (N3).
+// errors/timeouts are never retried so a lost response cannot orphan a billed GPU stream.
 func isCreateStreamRetryStatus(status int) bool {
 	return status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable
 }
@@ -189,14 +189,14 @@ func (c *Client) doHTTP(
 }
 
 // doHTTPWithRetry executes an HTTP request and retries transient statuses
-// (429, 500, 502, 503, 504) with exponential backoff / Retry-After (P9).
+// (429, 500, 502, 503, 504) with exponential backoff / Retry-After.
 func (c *Client) doHTTPWithRetry(ctx context.Context, buildReq func() (*http.Request, error)) (int, []byte, error) {
 	return c.doHTTP(ctx, httpMaxAttempts, IsHTTPRetryStatus, buildReq)
 }
 
 // CreateStream calls POST /v1/streams to create a Span-03 v2 stream.
 // Generates a per-call Idempotency-Key and retries ONLY explicit non-creation
-// responses (429 and 503), never 500/502/504 or transport errors (N3).
+// responses (429 and 503), never 500/502/504 or transport errors.
 func (c *Client) CreateStream(ctx context.Context, cfg StreamConfig) (*CreateStreamResponse, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -254,27 +254,15 @@ func (c *Client) GetStream(ctx context.Context, streamID string) (*StreamStatus,
 
 // DeleteStream calls DELETE /v1/streams/{id} to end and clean up the stream.
 func (c *Client) DeleteStream(ctx context.Context, streamID string) error {
-	status, body, err := c.doHTTPWithRetry(ctx, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.baseURL+"/v1/streams/"+url.PathEscape(streamID), nil)
-		if err != nil {
-			return nil, err
-		}
-		c.setAuth(req)
-		return req, nil
-	})
-	if err != nil {
-		return err
-	}
-	if status >= 400 && status != http.StatusNotFound {
-		return ParseHTTPError(status, string(body))
-	}
-	return nil
+	return c.deleteStream(ctx, streamID, httpMaxAttempts)
 }
 
-// deleteStreamOnce executes a single best-effort DELETE /v1/streams/{id} without
-// retrying, used by Stream.Close so shutdown never hangs (N12).
 func (c *Client) deleteStreamOnce(ctx context.Context, streamID string) error {
-	status, body, err := c.doHTTP(ctx, 1, nil, func() (*http.Request, error) {
+	return c.deleteStream(ctx, streamID, 1)
+}
+
+func (c *Client) deleteStream(ctx context.Context, streamID string, attempts int) error {
+	status, body, err := c.doHTTP(ctx, attempts, IsHTTPRetryStatus, func() (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.baseURL+"/v1/streams/"+url.PathEscape(streamID), nil)
 		if err != nil {
 			return nil, err
@@ -293,7 +281,7 @@ func (c *Client) deleteStreamOnce(ctx context.Context, streamID string) error {
 
 // Connect creates a stream via POST /v1/streams and attaches to its Span-03 v2 WebSocket.
 // Connect waits for the server's initial ack (ws_initial_ack) before returning; if attach
-// fails before initial ack, it DELETEs the created stream and returns the error (P5).
+// fails before initial ack, it DELETEs the created stream and returns the error.
 func (c *Client) Connect(ctx context.Context, cfg StreamConfig, filters map[string]FilterOptions) (*Stream, error) {
 	engine, err := NewFilterEngine(cfg.Questions, filters)
 	if err != nil {

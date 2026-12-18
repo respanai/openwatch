@@ -16,7 +16,7 @@ import (
 )
 
 // TestSpecProtocolAutoDiscovery discovers every spec/protocol/*.json file and runs
-// its conformance suite, failing if any new spec file is unhandled (S2).
+// its conformance suite, failing if any new spec file is unhandled.
 func TestSpecProtocolAutoDiscovery(t *testing.T) {
 	specDir := filepath.Join("..", "spec", "protocol")
 	entries, err := os.ReadDir(specDir)

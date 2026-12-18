@@ -45,14 +45,14 @@ type Stream struct {
 // ID returns the stream identifier assigned by the server.
 func (s *Stream) ID() string { return s.id }
 
-// State returns the current connection state machine state (P14).
+// State returns the current connection state machine state.
 func (s *Stream) State() StreamState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.state
 }
 
-// Err returns the terminal stream error if the stream failed, or nil if open or cleanly closed (P14).
+// Err returns the terminal stream error if the stream failed, or nil if open or cleanly closed.
 func (s *Stream) Err() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -65,7 +65,7 @@ func (s *Stream) transition(newState StreamState, err error) {
 	if s.state == StreamStateClosed || s.state == StreamStateFailed {
 		return
 	}
-	// N16: Once closing, never transition back to reconnecting or open.
+	// Once closing, never transition back to reconnecting or open.
 	if s.state == StreamStateClosing && newState != StreamStateClosed && newState != StreamStateFailed {
 		return
 	}
@@ -119,9 +119,9 @@ func (s *Stream) ShouldSend() bool {
 
 // SendVP9 validates a raw VP9 frame (seq=0 must be a keyframe), buffers it for
 // keyframe-aligned replay, and queues it for transmission.
-// Already-encoded VP9 frames are never silently dropped by max_fps pacing (P6).
+// Already-encoded VP9 frames are never silently dropped by max_fps pacing.
 // Sequence assignment and outbound enqueue happen under the same lock so concurrent
-// senders never put frames on the wire out of order (P10).
+// senders never put frames on the wire out of order.
 func (s *Stream) SendVP9(vp9 []byte) (uint64, error) {
 	return s.sendVP9(vp9, nil)
 }
@@ -163,10 +163,7 @@ func (s *Stream) sendVP9(vp9 []byte, timestamp *uint64) (uint64, error) {
 		return 0, err
 	}
 	s.recordTime(seq, tMS)
-	encoded, err := EncodeV2FrameAt(seq, vp9, tMS)
-	if err != nil {
-		return 0, err
-	}
+	encoded := packFrame(seq, vp9, tMS)
 	s.lastPaced = time.Now()
 	s.hasLastPaced = true
 
@@ -270,7 +267,7 @@ func (s *Stream) ClientAck() uint64 {
 
 // Close flushes accepted outbound frames, sends {"type":"end"}, drains final state_ended
 // events, stops the background WebSocket goroutine, and always calls DELETE /v1/streams/{id}.
-// Concurrent or subsequent Close calls wait for the first Close (including DELETE) to finish (GO1).
+// Concurrent or subsequent Close calls wait for the first Close (including DELETE) to finish.
 func (s *Stream) Close(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -308,7 +305,7 @@ func (s *Stream) Close(ctx context.Context) error {
 		waitErr = ctx.Err()
 	}
 
-	// GO1 & N12: Always attempt a single fast best-effort DELETE (<= 5s, no retry loop)
+	// Always attempt a single fast best-effort DELETE (<= 5s, no retry loop)
 	// even if the caller's drain ctx expired.
 	var (
 		delCtx    context.Context

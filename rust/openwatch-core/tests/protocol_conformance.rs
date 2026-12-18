@@ -584,7 +584,7 @@ fn n7_unknown_server_message_types_are_accepted_while_malformed_fail() {
     assert!(serde_json::from_str::<ServerMsg>(r#"{"type":123}"#).is_err());
     assert!(serde_json::from_str::<ServerMsg>(r#"{"type":""}"#).is_err());
 
-    // Malformed known messages still fail (P2).
+    // Malformed known messages still fail.
     assert!(serde_json::from_str::<ServerMsg>(r#"{"type":"ack"}"#).is_err());
     assert!(serde_json::from_str::<ServerMsg>(r#"{"type":"ack","seq":"bad"}"#).is_err());
     assert!(serde_json::from_str::<ServerMsg>(r#"{"type":"result"}"#).is_err());

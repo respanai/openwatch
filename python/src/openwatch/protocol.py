@@ -16,11 +16,10 @@ from pydantic import (
     ValidationError,
 )
 
-from .client import DEFAULT_BASE_URL, Where
+from .client import Where
 from .errors import OpenWatchError
 from .questions import question_kind
 
-DEFAULT_GATEWAY_URL = DEFAULT_BASE_URL
 DEFAULT_MODEL = "span-03"
 StreamState = Literal["connecting", "open", "reconnecting", "closing", "closed", "failed"]
 CloseAction = Literal[
@@ -196,10 +195,6 @@ def classify_http_error(
     )
 
 
-def error_from_http(status: int, body: str, *, retry_after: float | None = None) -> OpenWatchError:
-    return classify_http_error(status, body, retry_after=retry_after)
-
-
 def parse_retry_after(headers: Mapping[str, str] | None) -> float | None:
     if not headers:
         return None
@@ -369,7 +364,7 @@ def validate_server_message(
     raw_in: str | bytes,
     question_kinds: Mapping[str, str],
 ) -> tuple[str, dict[str, Any]]:
-    """Strictly validate an incoming server WebSocket JSON message (P2/PY2)."""
+    """Strictly validate an incoming server WebSocket JSON message."""
     if not isinstance(raw_in, str):
         raise OpenWatchError("expected JSON text message from server", code="protocol_error")
     try:
@@ -396,7 +391,7 @@ def validate_server_message(
             raise OpenWatchError("invalid dropped notification", code="protocol_error")
         return "dropped", payload
     if mtype != "result":
-        # N7: forward-compatible — ignore valid JSON objects with unrecognized string type.
+        # forward-compatible — ignore valid JSON objects with unrecognized string type.
         return "ignored", payload
     if "client_seq" in payload and not _is_non_neg_int(payload["client_seq"]):
         raise OpenWatchError("invalid client_seq", code="protocol_error")

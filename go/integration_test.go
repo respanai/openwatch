@@ -613,7 +613,7 @@ func TestIntegrationH4ReconnectReplayZeroDuplicates(t *testing.T) {
 	}
 	// Server must have replayed from keyframe 0 and received seq 2 and seq 3 exactly once each!
 	if count2 != 1 || count3 != 1 {
-		t.Fatalf("H4 violation: seq 2 count=%d, seq 3 count=%d (server saw %v)", count2, count3, seen)
+		t.Fatalf("seq 2 count=%d, seq 3 count=%d (server saw %v)", count2, count3, seen)
 	}
 	if len(seen) < 6 || seen[2] != 0 {
 		t.Fatalf("expected keyframe-aligned replay from seq 0 after drop, server saw %v", seen)
@@ -669,7 +669,7 @@ func TestIntegrationH5PermanentClose4001FailsFast(t *testing.T) {
 	}
 	// HoldSeconds is 60s; failing fast must complete in well under 3s.
 	if elapsed > 3*time.Second {
-		t.Fatalf("H5 violation: 4001 close took %v (should fail fast without spinning)", elapsed)
+		t.Fatalf("4001 close took %v (should fail fast without spinning)", elapsed)
 	}
 
 	if err := stream.Close(ctx); err != nil {

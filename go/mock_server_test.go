@@ -259,7 +259,7 @@ func TestSharedMockServerScenarios(t *testing.T) {
 				t.Fatalf("SendVP9(%d): %v", i, err)
 			}
 		}
-		// P4: Server intentionally re-sends result seq=0 after replay; client MUST deduplicate it!
+		// Server intentionally re-sends result seq=0 after replay; client MUST deduplicate it!
 		var got []uint64
 		for i := 0; i < 3; i++ {
 			r, err := stream.ReceiveResult(ctx)
@@ -269,7 +269,7 @@ func TestSharedMockServerScenarios(t *testing.T) {
 			got = append(got, r.Seq)
 		}
 		if len(got) != 3 || got[0] != 1 || got[1] != 2 || got[2] != 3 {
-			t.Fatalf("P4 violation: expected strictly monotonic [1 2 3], got %v", got)
+			t.Fatalf("expected strictly monotonic [1 2 3], got %v", got)
 		}
 		if err := stream.Close(ctx); err != nil {
 			t.Fatalf("Close: %v", err)
@@ -290,20 +290,20 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		_, err = stream.ReceiveResult(ctx)
 		elapsed := time.Since(start)
 		if err == nil || !errors.Is(err, openwatch.ErrTransport) {
-			t.Fatalf("P3: expected ErrTransport on hold expiry, got %v", err)
+			t.Fatalf("expected ErrTransport on hold expiry, got %v", err)
 		}
 		if elapsed > 4*time.Second {
-			t.Fatalf("P3 violation: ack_then_drop_loop took %v with hold_seconds=1", elapsed)
+			t.Fatalf("ack_then_drop_loop took %v with hold_seconds=1", elapsed)
 		}
 		if stream.State() != openwatch.StreamStateFailed || stream.Err() == nil {
-			t.Fatalf("P14: State=%q Err=%v, want failed with error", stream.State(), stream.Err())
+			t.Fatalf("State=%q Err=%v, want failed with error", stream.State(), stream.Err())
 		}
 		// Subsequent ReceiveResult and SendVP9 must also fail immediately.
 		if _, err2 := stream.ReceiveResult(ctx); err2 == nil {
-			t.Fatalf("P14: second ReceiveResult returned nil error after failure")
+			t.Fatalf("second ReceiveResult returned nil error after failure")
 		}
 		if _, err3 := stream.SendVP9(kf); err3 == nil {
-			t.Fatalf("P1: SendVP9 succeeded on failed stream")
+			t.Fatalf("SendVP9 succeeded on failed stream")
 		}
 		_ = stream.Close(ctx)
 	})
@@ -316,11 +316,11 @@ func TestSharedMockServerScenarios(t *testing.T) {
 
 		_, err := client.Connect(ctx, scenarioCfg("fatal_on_connect_4001", nil), nil)
 		if err == nil {
-			t.Fatalf("P5: expected Connect to fail on immediate 4001 close")
+			t.Fatalf("expected Connect to fail on immediate 4001 close")
 		}
 		var apiErr *openwatch.APIError
 		if !errors.As(err, &apiErr) || apiErr.WSCode != 4001 || apiErr.Type != openwatch.ErrorTypeAuth {
-			t.Fatalf("P5: expected APIError(4001, auth), got %T: %v", err, err)
+			t.Fatalf("expected APIError(4001, auth), got %T: %v", err, err)
 		}
 	})
 
@@ -351,11 +351,11 @@ func TestSharedMockServerScenarios(t *testing.T) {
 			t.Fatalf("expected io.EOF after clean_close_1000, got %v", err)
 		}
 		if stream.State() != openwatch.StreamStateClosed || stream.Err() != nil {
-			t.Fatalf("P14: State=%q Err=%v, want closed/nil", stream.State(), stream.Err())
+			t.Fatalf("State=%q Err=%v, want closed/nil", stream.State(), stream.Err())
 		}
-		// P1: Sending after server-initiated clean close must fail immediately!
+		// Sending after server-initiated clean close must fail immediately!
 		if _, err := stream.SendVP9(delta); !errors.Is(err, openwatch.ErrClosed) {
-			t.Fatalf("P1: expected ErrClosed after clean_close_1000, got %v", err)
+			t.Fatalf("expected ErrClosed after clean_close_1000, got %v", err)
 		}
 		if err := stream.Close(ctx); err != nil {
 			t.Fatalf("Close: %v", err)
@@ -377,13 +377,13 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		}
 		_, err = stream.ReceiveResult(ctx)
 		if err == nil || !errors.Is(err, openwatch.ErrProtocol) {
-			t.Fatalf("P2: expected ErrProtocol on bad_answer, got %v", err)
+			t.Fatalf("expected ErrProtocol on bad_answer, got %v", err)
 		}
 		if stream.State() != openwatch.StreamStateFailed || !errors.Is(stream.Err(), openwatch.ErrProtocol) {
-			t.Fatalf("P2/P14: State=%q Err=%v", stream.State(), stream.Err())
+			t.Fatalf("State=%q Err=%v", stream.State(), stream.Err())
 		}
 		if stream.ClientAck() != 0 {
-			t.Fatalf("P2: client_ack must not advance on bad_answer, got %d", stream.ClientAck())
+			t.Fatalf("client_ack must not advance on bad_answer, got %d", stream.ClientAck())
 		}
 		_ = stream.Close(ctx)
 	})
@@ -403,18 +403,18 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		}
 		_, err = stream.ReceiveResult(ctx)
 		if err == nil || !errors.Is(err, openwatch.ErrProtocol) {
-			t.Fatalf("P2: expected ErrProtocol on malformed_message, got %v", err)
+			t.Fatalf("expected ErrProtocol on malformed_message, got %v", err)
 		}
 		if stream.State() != openwatch.StreamStateFailed || !errors.Is(stream.Err(), openwatch.ErrProtocol) {
-			t.Fatalf("P2/P14: State=%q Err=%v", stream.State(), stream.Err())
+			t.Fatalf("State=%q Err=%v", stream.State(), stream.Err())
 		}
 		if stream.ClientAck() != 0 {
-			t.Fatalf("P2: client_ack must not advance on malformed_message, got %d", stream.ClientAck())
+			t.Fatalf("client_ack must not advance on malformed_message, got %d", stream.ClientAck())
 		}
-		// ReceiveEvent must also report the failure error (P14).
+		// ReceiveEvent must also report the failure error.
 		_, evErr := stream.ReceiveEvent(ctx)
 		if !errors.Is(evErr, openwatch.ErrProtocol) {
-			t.Fatalf("P14: ReceiveEvent expected ErrProtocol, got %v", evErr)
+			t.Fatalf("ReceiveEvent expected ErrProtocol, got %v", evErr)
 		}
 		_ = stream.Close(ctx)
 	})
@@ -425,10 +425,10 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
-		// P9: First POST returns 429 with Retry-After: 1; client must retry and succeed!
+		// First POST returns 429 with Retry-After: 1; client must retry and succeed!
 		stream, err := client.Connect(ctx, scenarioCfg("cold_start_429", map[string]any{"cold_start_key": "go_test"}), nil)
 		if err != nil {
-			t.Fatalf("P9: cold_start_429 should retry and succeed, got %v", err)
+			t.Fatalf("cold_start_429 should retry and succeed, got %v", err)
 		}
 		if _, err := stream.SendVP9(kf); err != nil {
 			t.Fatalf("SendVP9(0): %v", err)
@@ -510,9 +510,9 @@ func TestP6SendVP9DoesNotDropEncodedFrames(t *testing.T) {
 	if stream.ShouldSend() {
 		t.Fatalf("ShouldSend() should be false immediately after frame at 1 FPS")
 	}
-	// P6: SendVP9 must NOT drop delta frame even though ShouldSend() is false.
+	// SendVP9 must NOT drop delta frame even though ShouldSend() is false.
 	if seq, err := stream.SendVP9(delta); err != nil || seq != 1 {
-		t.Fatalf("P6 violation: SendVP9(1) = (%d, %v), want (1, nil)", seq, err)
+		t.Fatalf("SendVP9(1) = (%d, %v), want (1, nil)", seq, err)
 	}
 }
 
@@ -532,7 +532,7 @@ func TestP7ReplayBufferOversizedGOPEviction(t *testing.T) {
 		}
 		frames := buf.FramesFrom(0)
 		if len(frames) > 0 && !frames[0].IsKeyframe {
-			t.Fatalf("P7 violation at seq %d: buffer head is delta frame seq=%d", i, frames[0].Seq)
+			t.Fatalf("at seq %d: buffer head is delta frame seq=%d", i, frames[0].Seq)
 		}
 	}
 	// Pushing a new keyframe restores a decodable buffer starting at seq=6.
@@ -598,11 +598,11 @@ func TestP10ConcurrentSendVP9MonotonicOrder(t *testing.T) {
 	seqs := srv.receivedSeqs(stream.ID())
 	wantTotal := 1 + goroutines*perGoroutine
 	if len(seqs) != wantTotal {
-		t.Fatalf("P11/P10: server received %d frames, want %d", len(seqs), wantTotal)
+		t.Fatalf("server received %d frames, want %d", len(seqs), wantTotal)
 	}
 	for i, s := range seqs {
 		if s != uint64(i) {
-			t.Fatalf("P10 violation: wire seq inversion at index %d: got %d, want %d", i, s, i)
+			t.Fatalf("wire seq inversion at index %d: got %d, want %d", i, s, i)
 		}
 	}
 }
@@ -644,7 +644,7 @@ func TestP11CloseFlushesAcceptedFrames(t *testing.T) {
 	}
 	seqs := srv.receivedSeqs(stream.ID())
 	if len(seqs) != total {
-		t.Fatalf("P11 violation: server received %d/%d accepted frames before Close", len(seqs), total)
+		t.Fatalf("server received %d/%d accepted frames before Close", len(seqs), total)
 	}
 }
 
@@ -741,7 +741,7 @@ func TestGO1CloseAlwaysDeletesAndWaits(t *testing.T) {
 
 	select {
 	case err := <-secondDone:
-		t.Fatalf("GO1 violation: second Close returned early (%v) before DELETE finished", err)
+		t.Fatalf("second Close returned early (%v) before DELETE finished", err)
 	case <-time.After(80 * time.Millisecond):
 	}
 
@@ -754,10 +754,10 @@ func TestGO1CloseAlwaysDeletesAndWaits(t *testing.T) {
 	}
 	var apiErr *openwatch.APIError
 	if !errors.As(err1, &apiErr) || apiErr.Status != http.StatusForbidden {
-		t.Fatalf("GO1: expected Close #1 to return 403 APIError, got %v", err1)
+		t.Fatalf("expected Close #1 to return 403 APIError, got %v", err1)
 	}
 	if !errors.As(err2, &apiErr) || apiErr.Status != http.StatusForbidden {
-		t.Fatalf("GO1: expected Close #2 to return same 403 APIError, got %v", err2)
+		t.Fatalf("expected Close #2 to return same 403 APIError, got %v", err2)
 	}
 }
 
@@ -778,7 +778,7 @@ func TestGO2ErrorsWrapCauseWithDoublePercentW(t *testing.T) {
 		t.Fatalf("expected ErrTransport, got %v", err)
 	}
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("GO2 violation: errors.Is(err, context.Canceled) is false for %v", err)
+		t.Fatalf("errors.Is(err, context.Canceled) is false for %v", err)
 	}
 }
 
@@ -874,10 +874,10 @@ func TestGO3KeepaliveDetectsSilentHalfOpenPeer(t *testing.T) {
 	// First connection is silent -> keepalive read deadline fires -> reconnects -> gets result!
 	res, err := stream.ReceiveResult(ctx)
 	if err != nil || res.Seq != 0 {
-		t.Fatalf("GO3: expected reconnect and result seq=0, got (%+v, %v)", res, err)
+		t.Fatalf("expected reconnect and result seq=0, got (%+v, %v)", res, err)
 	}
 	if attachCount.Load() < 2 {
-		t.Fatalf("GO3: expected reconnect (attachCount >= 2), got %d", attachCount.Load())
+		t.Fatalf("expected reconnect (attachCount >= 2), got %d", attachCount.Load())
 	}
 }
 
@@ -917,7 +917,7 @@ func TestGO4CustomHTTPClientAndDialer(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 	if !httpUsed.Load() {
-		t.Fatalf("GO4: custom HTTP client transport was not used")
+		t.Fatalf("custom HTTP client transport was not used")
 	}
 }
 

@@ -86,7 +86,7 @@ func (b *ReplayBuffer) pushAt(vp9 []byte, tMS uint64) (uint64, error) {
 	if info.IsKeyframe {
 		b.awaitingKeyframe = false
 	} else if b.awaitingKeyframe {
-		// P7: After an oversized GOP eviction, wait for a fresh keyframe before buffering again.
+		// After an oversized GOP eviction, wait for a fresh keyframe before buffering again.
 		return seq, nil
 	}
 	copied := make([]byte, len(vp9))
@@ -199,7 +199,7 @@ func (b *ReplayBuffer) enforceCaps() {
 			b.dropFront(nextKF)
 			continue
 		}
-		// P7: A single GOP exceeded the buffer cap with no later keyframe.
+		// A single GOP exceeded the buffer cap with no later keyframe.
 		// Dropping only the head keyframe would leave an undecodable delta frame
 		// at head, so drop the entire oversized GOP instead.
 		b.dropFront(len(b.frames))

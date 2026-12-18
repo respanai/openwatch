@@ -93,6 +93,7 @@ public:
     std::string timeline_text() const;
 
 private:
+    FilterCore& core() const;
     std::unique_ptr<FilterCore> core_;
 };
 

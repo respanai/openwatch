@@ -216,11 +216,16 @@ func EncodeV2FrameAt(seq uint64, vp9 []byte, tMS uint64) ([]byte, error) {
 	if _, err := ParseVP9Header(vp9); err != nil {
 		return nil, err
 	}
+	return packFrame(seq, vp9, tMS), nil
+}
+
+// packFrame is used after validation by ReplayBuffer or EncodeV2FrameAt.
+func packFrame(seq uint64, vp9 []byte, tMS uint64) []byte {
 	out := make([]byte, FrameHeaderBytes+len(vp9))
 	binary.BigEndian.PutUint64(out[:8], seq)
 	binary.BigEndian.PutUint64(out[8:16], tMS)
 	copy(out[FrameHeaderBytes:], vp9)
-	return out, nil
+	return out
 }
 
 // V2Frame holds a decoded header and a view of the original payload.

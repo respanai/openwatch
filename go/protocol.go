@@ -603,7 +603,7 @@ func NewClientEnd() ClientMsg {
 }
 
 // ServerMsgTypeUnknown is assigned by ParseServerMsg to forward-compatible server
-// JSON messages with a valid, non-empty, unrecognized string "type" field (N7).
+// JSON messages with a valid, non-empty, unrecognized string "type" field.
 const ServerMsgTypeUnknown = "unknown"
 
 // ServerMsg represents a server-to-client JSON WebSocket message.
@@ -724,7 +724,7 @@ func parseStrictAnswer(raw json.RawMessage) (Answer, error) {
 }
 
 // ParseServerMsg strictly decodes and validates a server-to-client Span-03 v2 JSON message.
-// Any structural or type violation returns an error wrapping ErrProtocol (P2).
+// Any structural or type violation returns an error wrapping ErrProtocol.
 func ParseServerMsg(data []byte) (*ServerMsg, error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -829,7 +829,7 @@ func ParseServerMsg(data []byte) (*ServerMsg, error) {
 		return msg, nil
 
 	default:
-		// N7: Treat unrecognized string "type" values as forward-compatible unknown
+		// Treat unrecognized string "type" values as forward-compatible unknown
 		// messages so the reader loop can ignore them cleanly instead of failing.
 		return &ServerMsg{Type: ServerMsgTypeUnknown}, nil
 	}

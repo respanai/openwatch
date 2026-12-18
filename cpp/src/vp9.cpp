@@ -1,4 +1,5 @@
 #include "openwatch/vp9.hpp"
+#include "protocol.hpp"
 #include "openwatch/error.hpp"
 
 #include <cstdio>
@@ -185,6 +186,10 @@ bool is_vp9_keyframe(const std::vector<uint8_t>& bytes) {
 
 std::vector<uint8_t> encode_v2_frame(uint64_t seq, const uint8_t* vp9_data, size_t vp9_len, uint64_t t_ms) {
     (void)parse_vp9_header(vp9_data, vp9_len);
+    return detail::pack_frame(seq, vp9_data, vp9_len, t_ms);
+}
+
+std::vector<uint8_t> detail::pack_frame(uint64_t seq, const uint8_t* vp9_data, size_t vp9_len, uint64_t t_ms) {
     std::vector<uint8_t> out;
     out.reserve(FRAME_HEADER_BYTES + vp9_len);
     for (int shift = 56; shift >= 0; shift -= 8) {

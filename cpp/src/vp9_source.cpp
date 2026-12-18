@@ -39,6 +39,8 @@ struct Vp9Source::Capture {
     std::optional<std::vector<uint8_t>> first;
 
     explicit Capture(Vp9Backend selected) : backend(selected) {}
+    Capture(const Capture&) = delete;
+    Capture& operator=(const Capture&) = delete;
     ~Capture() { stop(); }
 
 #ifdef _WIN32
@@ -219,7 +221,7 @@ struct Vp9Source::Capture {
         if (!size || size > MAX_VP9_FRAME_BYTES) throw std::runtime_error("invalid IVF frame size");
         std::vector<uint8_t> frame(size);
         if (!read_all(frame.data(), size)) throw std::runtime_error("missing VP9 payload");
-        if (!parse_vp9_header(frame).is_keyframe && initial)
+        if (initial && !parse_vp9_header(frame).is_keyframe)
             throw std::runtime_error("expected initial VP9 keyframe");
         return frame;
     }
@@ -257,9 +259,12 @@ Vp9Source::Vp9Source(const std::string& source, Vp9SourceOptions opts) {
 }
 
 Vp9Source::~Vp9Source() = default;
-Vp9Backend Vp9Source::backend() const noexcept { return capture_->backend; }
+Vp9Source::Vp9Source(Vp9Source&&) noexcept = default;
+Vp9Source& Vp9Source::operator=(Vp9Source&&) noexcept = default;
+Vp9Backend Vp9Source::backend() const noexcept { return capture_ ? capture_->backend : Vp9Backend::Auto; }
 
 std::optional<std::vector<uint8_t>> Vp9Source::next_frame() {
+    if (!capture_) return std::nullopt;
     if (capture_->first) return std::exchange(capture_->first, std::nullopt);
     if (!capture_->running()) return std::nullopt;
     try {

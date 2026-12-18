@@ -38,7 +38,7 @@ pub struct MockV2Options {
     pub drop_once_after_seq: Option<u64>,
     /// Optional server ack to send upon reconnect (simulates checkpoint at that keyframe).
     pub reconnect_ack_seq: u64,
-    /// Optional close code sent immediately upon reconnect (e.g. 4001 or 4004) for H5 testing.
+    /// Optional close code sent immediately upon reconnect (e.g. 4001 or 4004) for testing fail-fast closes.
     pub close_on_reconnect_code: Option<u16>,
     pub reject_reconnect: Option<u16>,
     pub stall_on_ping: bool,
@@ -356,7 +356,7 @@ async fn handle_ws(
         }
     };
 
-    // Optional permanent close on reconnect (for testing H5).
+    // Optional permanent close on reconnect.
     if dropped.load(Ordering::SeqCst) {
         if let Some(code) = opts.close_on_reconnect_code {
             let _ = ws
