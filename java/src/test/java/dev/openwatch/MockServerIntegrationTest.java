@@ -379,6 +379,7 @@ class MockServerIntegrationTest {
              var stream = client.connect(config)) {
             stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
             assertTrue(stream.receiveResult(5000).isPresent());
+            assertThrows(OpenWatchException.class, () -> stream.sendImage(new byte[]{1}));
             assertEquals(2, ((List<?>) stream.values().get("objects")).size());
         }
     }

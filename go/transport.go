@@ -170,7 +170,7 @@ func connectAndAwaitAck(ctx context.Context, client *Client, url string, resume 
 			body, _ := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
 			if resp.StatusCode >= 400 {
-				return nil, 0, ParseHTTPError(resp.StatusCode, string(body))
+				return nil, 0, parseHTTPError(resp.StatusCode, string(body))
 			}
 		}
 		return nil, 0, fmt.Errorf("%w: WebSocket connect failed: %w", ErrTransport, err)
@@ -226,11 +226,10 @@ func attachStream(
 	replay.ApplyServerAck(seq)
 
 	s := &Stream{
-		client:  client,
-		id:      created.ID,
-		started: time.Now(), timestamps: make(map[uint64]uint64),
+		client:     client,
+		id:         created.ID,
 		created:    created,
-		replay:     replay,
+		log:        newSendLog(replay),
 		engine:     engine,
 		state:      StreamStateOpen,
 		outbound:   make(chan outboundCmd, maxOutboundQueueSize),

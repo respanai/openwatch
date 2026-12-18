@@ -174,6 +174,9 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		if _, err := stream.ReceiveResult(ctx); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := stream.SendImage([]byte{1}); err == nil {
+			t.Fatal("mixed payloads accepted")
+		}
 		boxes, ok := stream.Values()["objects"].([]openwatch.Rect)
 		if !ok || len(boxes) != 2 || boxes[1].X0 != 0.5 {
 			t.Fatalf("boxes: %v", boxes)

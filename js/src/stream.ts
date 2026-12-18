@@ -14,10 +14,10 @@ import {
   type AnswerValueKey,
   decodeMessage,
 } from "./protocol.js";
-import { DEFAULT_MAX_BUFFER_FRAMES, packFrame, Vp9ReplayBuffer } from "./vp9.js";
+import { packFrame } from "./vp9.js";
+import { SendLog } from "./internal/send-log.js";
 import type { FilterEngine } from "./filters.js";
 import { MAX_WS_BUFFERED_BYTES, attachWsUrl, ReconnectController } from "./transport.js";
-import type { OpenWatch } from "./api.js";
 import { BoundedQueue } from "./queue.js";
 
 export class Stream {
@@ -25,7 +25,7 @@ export class Stream {
   private readonly filterEngine: FilterEngine;
   private readonly questionKinds = new Map<string, AnswerValueKey>();
   private ws: WebSocket;
-  private readonly replay = new Vp9ReplayBuffer();
+  private readonly log = new SendLog();
   private readonly results = new BoundedQueue<FrameResult | Error>(LIMITS.max_result_queue);
   private readonly notifications = new BoundedQueue<SignalEvent | Error>(
     LIMITS.max_event_queue,
@@ -34,7 +34,6 @@ export class Stream {
   private readonly pendingImages: Uint8Array[] = [];
   private ackTimer: ReturnType<typeof setInterval> | null = null;
   private lastSentAck = 0;
-  private nextImageSeq = 0;
   private _state: StreamState = "open";
   private _error: OpenWatchError | null = null;
   private readonly retry: ReconnectController;
@@ -43,7 +42,7 @@ export class Stream {
   private readonly endDrainTimeoutMs: number;
 
   constructor(
-    private readonly client: OpenWatch,
+    private readonly cleanup: () => Promise<void>,
     private readonly meta: {
       id: string;
       wsUrl: string;
@@ -72,14 +71,14 @@ export class Stream {
       this.questionKinds.set(q.id, questionKind(q));
     }
     if (meta.initialServerAck !== undefined && meta.initialServerAck > 0) {
-      this.replay.applyServerAck(meta.initialServerAck);
+      this.log.replay.applyServerAck(meta.initialServerAck);
     }
     this.bindSocket(ws);
     this.ackTimer = setInterval(() => {
       if (this._state !== "open" || this.ws.readyState !== WebSocket.OPEN) {
         return;
       }
-      const cur = this.replay.clientAck;
+      const cur = this.log.replay.clientAck;
       if (cur > this.lastSentAck) {
         try {
           this.ws.send(JSON.stringify({ type: "ack", seq: cur }));
@@ -105,7 +104,7 @@ export class Stream {
   }
 
   get serverAck(): number {
-    return this.replay.serverAck;
+    return this.log.replay.serverAck;
   }
 
   private readonly drops = new Map<string, number>();
@@ -116,7 +115,7 @@ export class Stream {
   }
 
   get clientAck(): number {
-    return this.replay.clientAck;
+    return this.log.replay.clientAck;
   }
 
   /** Snapshot of current filtered values per question (`stream.values`). */
@@ -131,24 +130,6 @@ export class Stream {
     if (this._state === "closed" || this._state === "closing") {
       throw new OpenWatchError("stream is closed", "closed");
     }
-  }
-
-  private readonly startedAt = performance.now();
-  private readonly timestamps = new Map<number, number>();
-  private lastMs = -1;
-
-  private elapsedMs(): number {
-    return Math.floor(performance.now() - this.startedAt);
-  }
-
-  private recordTime(seq: number, tMs: number): void {
-    this.lastMs = tMs;
-    this.timestamps.set(seq, tMs);
-    this.timestamps.delete(seq - DEFAULT_MAX_BUFFER_FRAMES);
-  }
-
-  sendVp9(vp9: Uint8Array, tMs = Math.max(this.lastMs + 1, this.elapsedMs())): number {
-    this.assertSendable();
     if (this.ws.readyState === WebSocket.OPEN && this.ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
       throw new OpenWatchError(
         "WebSocket send buffer full (backpressure)",
@@ -157,17 +138,17 @@ export class Stream {
         true,
       );
     }
-    if (!Number.isSafeInteger(tMs) || tMs <= this.lastMs) {
-      throw new OpenWatchError("t_ms must be a strictly increasing integer", "invalid_config");
-    }
-    const seq = this.replay.push(vp9, tMs);
-    this.recordTime(seq, tMs);
+  }
+
+  sendVp9(vp9: Uint8Array, tMs?: number): number {
+    this.assertSendable();
+    const frame = this.log.vp9(vp9, tMs);
     // While reconnecting or awaiting the server's initial reconnect ack, buffer only;
     // the reconnect replay sends every buffered frame once in strict sequence order.
     if (this._state === "open" && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(packFrame(seq, vp9, tMs));
+      this.ws.send(packFrame(frame.seq, vp9, frame.tMs));
     }
-    return seq;
+    return frame.seq;
   }
 
   /**
@@ -182,14 +163,6 @@ export class Stream {
     if (imageBytes.byteLength === 0) {
       throw new OpenWatchError("image payload must not be empty", "invalid_config");
     }
-    if (this.ws.readyState === WebSocket.OPEN && this.ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
-      throw new OpenWatchError(
-        "WebSocket send buffer full (backpressure)",
-        "backpressure",
-        undefined,
-        true,
-      );
-    }
     if (
       (this._state !== "open" ||
         this.ws.readyState !== WebSocket.OPEN ||
@@ -203,9 +176,7 @@ export class Stream {
         true,
       );
     }
-    const seq = this.nextImageSeq;
-    this.nextImageSeq += 1;
-    this.recordTime(seq, this.elapsedMs());
+    const seq = this.log.image();
     if (
       this._state === "open" &&
       this.ws.readyState === WebSocket.OPEN &&
@@ -281,7 +252,7 @@ export class Stream {
     }
     this.closeSocket();
     this.transitionClosed();
-    await this.client.deleteStreamBestEffort(this.streamId).catch(() => {});
+    await this.cleanup().catch(() => {});
   }
 
   private closeSocket(): void {
@@ -349,16 +320,16 @@ export class Stream {
     try {
       const msg = decodeMessage(raw, this.questionKinds);
       if (msg.type === "ack") {
-        this.replay.applyServerAck(msg.seq);
-        this.retry.progress(this.replay.clientAck, this.replay.serverAck);
+        this.log.replay.applyServerAck(msg.seq);
+        this.retry.progress(this.log.replay.clientAck, this.log.replay.serverAck);
       } else if (msg.type === "dropped") {
         this.drops.set(msg.reason, (this.drops.get(msg.reason) ?? 0) + msg.count);
       } else if (msg.type === "result") {
         const { seq, client_seq: input } = msg;
-        if (seq < this.replay.clientAck) return;
+        if (seq < this.log.replay.clientAck) return;
         const result: FrameResult = {
           ...msg,
-          t: (this.timestamps.get(input ?? seq) ?? this.elapsedMs()) / 1000,
+          t: this.log.resultTime(input ?? seq),
         };
         const emitted = await this.filterEngine.processVerified(
           result,
@@ -373,8 +344,8 @@ export class Stream {
           },
         );
         if (this._state === "failed" || this._state === "closed") return;
-        this.replay.recordResultReceived(seq);
-        this.retry.progress(this.replay.clientAck, this.replay.serverAck);
+        this.log.replay.recordResultReceived(seq);
+        this.retry.progress(this.log.replay.clientAck, this.log.replay.serverAck);
         for (const ev of emitted) {
           this.pushEvent(ev);
         }
@@ -460,15 +431,15 @@ export class Stream {
 
     try {
       const attached = await this.retry.resume(
-        this.replay.clientAck,
-        this.replay.serverAck,
+        this.log.replay.clientAck,
+        this.log.replay.serverAck,
         () =>
           attachWsUrl(
             this.meta.wsUrl,
             this.meta.token,
-            this.replay.clientAck,
-            this.nextImageSeq - this.pendingImages.length,
-            this.elapsedMs(),
+            this.log.replay.clientAck,
+            this.log.attemptedImages(this.pendingImages.length),
+            this.log.elapsedMs(),
           ),
         (ws, ack) => this.replayOn(ws, ack),
       );
@@ -481,12 +452,12 @@ export class Stream {
   }
 
   private replayOn(ws: WebSocket, initialAck: number): void {
-    this.replay.applyServerAck(initialAck);
+    this.log.replay.applyServerAck(initialAck);
     const previous = this.ws;
     this.ws = ws;
     this.bindSocket(ws);
     try {
-      for (const frame of this.replay.framesFrom(initialAck)) {
+      for (const frame of this.log.replay.framesFrom(initialAck)) {
         ws.send(packFrame(frame.seq, frame.vp9, frame.tMs));
       }
       while (this.pendingImages.length) {

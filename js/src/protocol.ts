@@ -195,12 +195,10 @@ export function raiseForHttpStatus(status: number, ok: boolean, text: string): v
     const parsed = JSON.parse(text) as Record<string, unknown>;
     if (typeof parsed.error === "string") {
       bodyCode = parsed.error;
-    } else if (
-      parsed.error &&
-      typeof parsed.error === "object" &&
-      typeof (parsed.error as Record<string, unknown>).code === "string"
-    ) {
-      bodyCode = (parsed.error as Record<string, unknown>).code as string;
+    } else if (parsed.error && typeof parsed.error === "object") {
+      const nested = parsed.error as Record<string, unknown>;
+      if (typeof nested.code === "string") bodyCode = nested.code;
+      if (typeof nested.message === "string") message = nested.message;
     }
     if (typeof parsed.message === "string") {
       message = parsed.message;

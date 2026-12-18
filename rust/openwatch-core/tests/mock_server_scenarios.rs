@@ -681,6 +681,10 @@ async fn full_box_list_reaches_stream_values() {
         .unwrap()
         .unwrap();
     let values = stream.values();
+    assert!(matches!(
+        stream.send_image(vec![1]),
+        Err(OpenWatchError::InvalidConfig(_))
+    ));
     let boxes = values["objects"].as_array().unwrap();
     assert_eq!(boxes.len(), 2);
     assert_eq!(boxes[1]["x0"], 0.5);

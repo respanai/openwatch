@@ -21,7 +21,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub fn from_api_code(code: &str, status: Option<u16>) -> Self {
+    pub(crate) fn from_api_code(code: &str, status: Option<u16>) -> Self {
         match code {
             "unauthorized" | "forbidden" => Self::Unauthorized,
             "not_found" | "no_such_stream" | "unknown_stream" => Self::NotFound,
@@ -51,7 +51,7 @@ impl ErrorCode {
         }
     }
 
-    pub fn from_ws_close(code: u16) -> Self {
+    pub(crate) fn from_ws_close(code: u16) -> Self {
         use crate::protocol::{classify_close_code, CloseAction};
         match classify_close_code(code) {
             CloseAction::FatalAuth => Self::Unauthorized,

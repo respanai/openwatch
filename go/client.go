@@ -220,7 +220,7 @@ func (c *Client) CreateStream(ctx context.Context, cfg StreamConfig) (*CreateStr
 		return nil, err
 	}
 	if status >= 400 {
-		return nil, ParseHTTPError(status, string(body))
+		return nil, parseHTTPError(status, string(body))
 	}
 	var out CreateStreamResponse
 	if err := json.Unmarshal(body, &out); err != nil {
@@ -243,7 +243,7 @@ func (c *Client) GetStream(ctx context.Context, streamID string) (*StreamStatus,
 		return nil, err
 	}
 	if status >= 400 {
-		return nil, ParseHTTPError(status, string(body))
+		return nil, parseHTTPError(status, string(body))
 	}
 	var out StreamStatus
 	if err := json.Unmarshal(body, &out); err != nil {
@@ -274,7 +274,7 @@ func (c *Client) deleteStream(ctx context.Context, streamID string, attempts int
 		return err
 	}
 	if status >= 400 && status != http.StatusNotFound {
-		return ParseHTTPError(status, string(body))
+		return parseHTTPError(status, string(body))
 	}
 	return nil
 }

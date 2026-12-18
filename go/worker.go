@@ -13,17 +13,15 @@ import (
 // One worker owns the active socket, its reader and the replay watermark.
 type streamWorker struct {
 	*Stream
-	conn                     *websocket.Conn
-	readerCancel             chan struct{}
-	readCh                   <-chan wsReadEvent
-	readerDone               <-chan struct{}
-	imageBase                uint64
-	reconnecting             bool
-	holdSecs                 int64
-	deadline, lastAttachedAt time.Time
-	serverAck, clientAck     uint64
-	hasReplayed              bool
-	replayedUpTo             uint64
+	conn         *websocket.Conn
+	readerCancel chan struct{}
+	readCh       <-chan wsReadEvent
+	readerDone   <-chan struct{}
+	imageBase    uint64
+	reconnecting bool
+	retryWindow  reconnectWindow
+	hasReplayed  bool
+	replayedUpTo uint64
 }
 
 func (w *streamWorker) detach() {
@@ -45,32 +43,22 @@ func (w *streamWorker) detach() {
 func (w *streamWorker) retry() {
 	s := w.Stream
 	w.reconnecting = true
-	// If the connection stayed attached and healthy for at least hold_seconds,
-	// grant a fresh reconnect budget even on an idle stream without ack progress.
-	if !w.deadline.IsZero() && !w.lastAttachedAt.IsZero() &&
-		time.Since(w.lastAttachedAt) >= time.Duration(w.holdSecs)*time.Second {
-		w.deadline = time.Time{}
-	}
-	if w.deadline.IsZero() {
-		w.deadline = time.Now().Add(time.Duration(w.holdSecs) * time.Second)
-		s.mu.Lock()
-		w.serverAck = s.replay.ServerAck()
-		w.clientAck = s.replay.ClientAck()
-		s.mu.Unlock()
-	}
+	s.mu.Lock()
+	w.retryWindow.begin(s.log.replay)
+	s.mu.Unlock()
 	s.transition(StreamStateReconnecting, nil)
 }
 
 func (w *streamWorker) reconnect(closeCtx context.Context) bool {
 	s := w.Stream
 	w.detach()
-	next, last, err := s.resume(closeCtx, w.deadline, w.imageBase)
+	next, last, err := s.resume(closeCtx, w.retryWindow.deadline, w.imageBase)
 	if closeCtx.Err() != nil || (next == nil && err == nil) {
 		if next != nil {
 			_ = next.Close()
 		}
 		s.mu.Lock()
-		pending := len(s.outbound) > 0 || s.replay.nextSeq > max(s.replay.ServerAck(), s.replay.ClientAck())
+		pending := len(s.outbound) > 0 || s.log.replay.nextSeq > max(s.log.replay.ServerAck(), s.log.replay.ClientAck())
 		s.mu.Unlock()
 		if pending && closeCtx.Err() != nil {
 			s.transition(StreamStateFailed, fmt.Errorf("%w: closed with undelivered frames", ErrTransport))
@@ -81,7 +69,7 @@ func (w *streamWorker) reconnect(closeCtx context.Context) bool {
 	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			err = fmt.Errorf("%w: failed to reconnect within hold_seconds (%ds)", ErrTransport, w.holdSecs)
+			err = fmt.Errorf("%w: failed to reconnect within hold_seconds (%s)", ErrTransport, w.retryWindow.hold)
 		}
 		s.transition(StreamStateFailed, err)
 		return false
@@ -93,10 +81,7 @@ func (w *streamWorker) reconnect(closeCtx context.Context) bool {
 	w.conn = next
 	w.readerCancel = make(chan struct{})
 	w.readCh, w.readerDone = startWSReader(w.conn, s.client.pongTimeout, w.readerCancel)
-	w.lastAttachedAt = time.Now()
-	if s.ServerAck() > w.serverAck {
-		w.deadline = time.Time{}
-	}
+	w.retryWindow.attached(s.ServerAck())
 	s.transition(StreamStateOpen, nil)
 	w.reconnecting = false
 	return true
@@ -131,7 +116,7 @@ func (w *streamWorker) sendEnd(deadline time.Time) error {
 
 func (s *Stream) runLoop(initialConn *websocket.Conn) {
 	defer close(s.workerDone)
-	w := streamWorker{Stream: s, conn: initialConn, readerCancel: make(chan struct{}), lastAttachedAt: time.Now(), holdSecs: max(1, int64(s.created.HoldSeconds))}
+	w := streamWorker{Stream: s, conn: initialConn, readerCancel: make(chan struct{}), retryWindow: newReconnectWindow(int64(s.created.HoldSeconds))}
 	w.readCh, w.readerDone = startWSReader(initialConn, s.client.pongTimeout, w.readerCancel)
 	defer func() {
 		w.detach()
@@ -205,7 +190,7 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 				continue
 			}
 			s.mu.Lock()
-			curAck := s.replay.ClientAck()
+			curAck := s.log.replay.ClientAck()
 			s.mu.Unlock()
 			if curAck > lastSentAck {
 				payload, err := json.Marshal(newClientAck(curAck))
@@ -289,12 +274,10 @@ func (w *streamWorker) receive(ev wsReadEvent, ok, ending bool) bool {
 	switch msg.Type {
 	case "ack":
 		s.mu.Lock()
-		s.replay.ApplyServerAck(msg.Seq)
-		newServerAck := s.replay.ServerAck()
+		s.log.replay.ApplyServerAck(msg.Seq)
+		newServerAck := s.log.replay.ServerAck()
 		s.mu.Unlock()
-		if !w.deadline.IsZero() && newServerAck > w.serverAck {
-			w.deadline = time.Time{}
-		}
+		w.retryWindow.progress(0, newServerAck)
 	case "dropped":
 		s.mu.Lock()
 		if s.droppedFrames == nil {
@@ -321,12 +304,8 @@ func (w *streamWorker) deliver(msg *serverMsg) error {
 		input = *msg.ClientSeq
 	}
 	s.mu.Lock()
-	tMS, haveTime := s.timestamps[input]
+	t := s.log.resultTime(input)
 	s.mu.Unlock()
-	if !haveTime {
-		tMS = uint64(time.Since(s.started).Milliseconds())
-	}
-	t := float64(tMS) / 1000
 	var errPtr *string
 	if len(msg.Error) > 0 && string(msg.Error) != "null" {
 		var sErr string
@@ -353,27 +332,24 @@ func (w *streamWorker) deliver(msg *serverMsg) error {
 	s.mu.Lock()
 	// Validate every answer value type matches its declared Question Kind.
 	for _, ans := range answers {
-		if kindErr := s.engine.ValidateAnswerKind(ans); kindErr != nil {
+		if kindErr := s.engine.validateAnswerKind(ans); kindErr != nil {
 			s.mu.Unlock()
 			return kindErr
 		}
 	}
 	// Drop duplicate results (seq < client_ack) BEFORE filter evaluation & delivery.
-	if msg.Seq < s.replay.ClientAck() {
+	if msg.Seq < s.log.replay.ClientAck() {
 		s.mu.Unlock()
 		return nil
 	}
-	s.replay.RecordResultReceived(msg.Seq)
-	newClientAck := s.replay.ClientAck()
+	s.log.replay.RecordResultReceived(msg.Seq)
+	newClientAck := s.log.replay.ClientAck()
 	s.mu.Unlock()
 	s.engineMu.Lock()
 	emitted := s.engine.ProcessFrame(fr)
 	s.engineMu.Unlock()
 
-	// Reset persistent hold deadline only on genuine forward progress.
-	if !w.deadline.IsZero() && newClientAck > w.clientAck {
-		w.deadline = time.Time{}
-	}
+	w.retryWindow.progress(newClientAck, 0)
 
 	for _, sev := range emitted {
 		s.events.push(&sev)

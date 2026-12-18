@@ -40,8 +40,8 @@ impl ReconnectController {
         self.hold
             .get_or_insert_with(|| Hold {
                 deadline: Instant::now() + duration,
-                client_ack: state.replay.client_ack(),
-                server_ack: state.replay.server_ack(),
+                client_ack: state.log.replay.client_ack(),
+                server_ack: state.log.replay.server_ack(),
             })
             .deadline
     }
@@ -64,10 +64,10 @@ impl ReconnectController {
                 break;
             }
             delay = (delay * 2).min(Duration::from_secs(3));
-            let client_ack = shared.lock().unwrap().replay.client_ack();
+            let client_ack = shared.lock().unwrap().log.replay.client_ack();
             let mut url = build_ws_attach_url(&created.ws_url, &created.token, client_ack)?;
             if image_base > 0 {
-                let elapsed = shared.lock().unwrap().elapsed_ms();
+                let elapsed = shared.lock().unwrap().log.elapsed_ms();
                 url.query_pairs_mut()
                     .append_pair("image_base", &image_base.to_string())
                     .append_pair("image_elapsed_ms", &elapsed.to_string());
@@ -85,8 +85,9 @@ impl ReconnectController {
             };
             let frames = {
                 let mut st = shared.lock().unwrap();
-                st.replay.apply_server_ack(seq);
-                st.replay
+                st.log.replay.apply_server_ack(seq);
+                st.log
+                    .replay
                     .frames_from(seq)
                     .into_iter()
                     .cloned()

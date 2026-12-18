@@ -5,9 +5,9 @@ import contextlib
 import json
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Generic, TypeVar
+from typing import Any, Generic, TypeVar
 
 from ._websocket import (
     WebSocketClosed,
@@ -25,6 +25,7 @@ from .protocol import (
     is_finite_number,
     validate_server_message,
 )
+from .send_log import SendLog
 from .signals import Signal
 from .signals.verify import VerifierContext
 from .timeline import Timeline
@@ -36,15 +37,13 @@ from .transport import (
     MAX_OUTBOUND_QUEUE,
     MAX_RESULT_QUEUE,
     WS_CONNECT_TIMEOUT_S,
+    ReconnectController,
     build_ws_attach_url,
     connect_and_await_ack,
 )
-from .vp9 import DEFAULT_MAX_BUFFER_FRAMES, ReplayBuffer, pack_frame
+from .vp9 import ReplayBuffer, pack_frame
 
 __all__ = ["Stream"]
-
-if TYPE_CHECKING:
-    from .api import OpenWatch
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,7 +141,7 @@ class Stream:
     def __init__(
         self,
         *,
-        client: OpenWatch,
+        delete_stream: Callable[[str], Awaitable[None]],
         created: dict[str, Any],
         max_fps: float | None = None,
         engine: FilterEngine,
@@ -152,7 +151,7 @@ class Stream:
         ack_interval_s: float = ACK_INTERVAL_S,
         ws_connect_timeout_s: float = WS_CONNECT_TIMEOUT_S,
     ) -> None:
-        self._client = client
+        self._delete_stream = delete_stream
         self._created = created
         self.stream_id: str = str(created["id"])
         self._engine = engine
@@ -161,15 +160,11 @@ class Stream:
             if verifier_context is not None
             else _DefaultVerifierContext(self.model)
         )
-        self._replay = replay
+        self._log = SendLog(replay)
         self._dropped_frames: dict[str, int] = {}
         self._ws_connect = ws_connect
         self._ack_interval_s = max(0.05, float(ack_interval_s))
         self._ws_connect_timeout_s = max(0.05, float(ws_connect_timeout_s))
-        self._next_image_seq = 0
-        self._started_ns = time.monotonic_ns()
-        self._last_ms = -1
-        self._timestamps: dict[int, int] = {}
         self._max_fps = max_fps
         self._last_paced: float | None = None
         self._state: StreamState = "open"
@@ -200,7 +195,7 @@ class Stream:
 
     @property
     def server_ack(self) -> int:
-        return self._replay.server_ack
+        return self._log.replay.server_ack
 
     @property
     def dropped_frames(self) -> dict[str, int]:
@@ -209,7 +204,7 @@ class Stream:
 
     @property
     def client_ack(self) -> int:
-        return self._replay.client_ack
+        return self._log.replay.client_ack
 
     @property
     def values(self) -> dict[str, Any]:
@@ -279,14 +274,6 @@ class Stream:
     def model(self) -> str:
         return str(self._created.get("model") or DEFAULT_MODEL)
 
-    def _elapsed_ms(self) -> int:
-        return (time.monotonic_ns() - self._started_ns) // 1_000_000
-
-    def _record_time(self, seq: int, t_ms: int) -> None:
-        self._last_ms = t_ms
-        self._timestamps[seq] = t_ms
-        self._timestamps.pop(seq - DEFAULT_MAX_BUFFER_FRAMES, None)
-
     async def send_vp9(self, vp9_bytes: bytes, t_ms: int | None = None) -> int:
         """Push one raw VP9 frame (frame 0 must be a keyframe).
 
@@ -295,15 +282,7 @@ class Stream:
         should check :meth:`should_send` before encoding.
         """
         await self._wait_for_capacity()
-        if t_ms is None:
-            t_ms = max(self._last_ms + 1, self._elapsed_ms())
-        if type(t_ms) is not int or not self._last_ms < t_ms < 1 << 64:
-            raise OpenWatchError(
-                "t_ms must strictly increase and fit in uint64", code="invalid_config"
-            )
-        seq = self._replay.push(vp9_bytes, t_ms)
-        self._record_time(seq, t_ms)
-        encoded = pack_frame(seq, vp9_bytes, t_ms)
+        seq, encoded = self._log.vp9(vp9_bytes, t_ms)
         self._last_paced = time.monotonic()
         self._cmd_queue.put_nowait(_OutboundFrame(seq=seq, encoded=encoded))
         return seq
@@ -321,9 +300,7 @@ class Stream:
         await self._wait_for_capacity()
         if not self.should_send():
             return None
-        seq = self._next_image_seq
-        self._next_image_seq += 1
-        self._record_time(seq, self._elapsed_ms())
+        seq = self._log.image()
         self._last_paced = time.monotonic()
         self._cmd_queue.put_nowait(_OutboundFrame(seq=None, encoded=image_bytes))
         return seq
@@ -355,22 +332,20 @@ class Stream:
                 return
             yield ev
 
-    async def _apply_message(
-        self, kind: str, message: dict[str, Any], client_before: int, server_before: int
-    ) -> bool:
-        """Apply a validated message and report forward progress since disconnect."""
+    async def _apply_message(self, kind: str, message: dict[str, Any]) -> None:
+        """Apply a validated message in delivery order."""
         if kind == "ack":
-            self._replay.apply_server_ack(message["seq"])
-            return bool(message["seq"] > server_before)
+            self._log.replay.apply_server_ack(message["seq"])
+            return
         if kind == "dropped":
             reason = message["reason"]
             self._dropped_frames[reason] = self._dropped_frames.get(reason, 0) + message["count"]
-            return False
-        if kind != "result" or message["seq"] < self._replay.client_ack:
-            return False
+            return
+        if kind != "result" or message["seq"] < self._log.replay.client_ack:
+            return
 
         seq = int(message["seq"])
-        t = self._timestamps.get(message.get("client_seq", seq), self._elapsed_ms()) / 1000
+        t = self._log.result_time(message.get("client_seq", seq))
         result = frame_result(message, t)
         try:
             events = await self._engine.process_verified(result, self._verifier_context)
@@ -379,11 +354,10 @@ class Stream:
                 f"malformed server result payload: {exc}", code="protocol_error"
             ) from exc
         # Never acknowledge results before verification succeeds.
-        self._replay.record_result_received(seq)
+        self._log.replay.record_result_received(seq)
         for event in events:
             self._event_queue.push(event)
         self._result_queue.push(result)
-        return seq >= client_before
 
     async def close(self) -> None:
         """Gracefully send ``{"type": "end"}``, finalize states, and delete the remote stream."""
@@ -411,7 +385,7 @@ class Stream:
         if self._state != "failed":
             self._state = "closed"
         with contextlib.suppress(Exception):
-            await self._client.delete_stream_best_effort(self.stream_id)
+            await self._delete_stream(self.stream_id)
 
     async def __aenter__(self) -> Stream:
         return self
@@ -424,10 +398,8 @@ class Stream:
 
         def __init__(self, stream: Stream) -> None:
             self.stream = stream
-            self.hold = max(0.05, float(stream._created.get("hold_seconds", DEFAULT_HOLD_SECONDS)))
-            self.attached = time.monotonic()
-            self.deadline: float | None = None
-            self.client_before = self.server_before = 0
+            hold = float(stream._created.get("hold_seconds", DEFAULT_HOLD_SECONDS))
+            self.retry = ReconnectController(hold)
             self.last_ack = self.image_base = 0
             self.replayed = -1
             self.unsent: _OutboundCmd | None = None
@@ -443,12 +415,7 @@ class Stream:
                 return self.stream._closed
 
         async def reconnect(self) -> WebSocketConnection | None:
-            now = time.monotonic()
-            if self.deadline is None or now - self.attached >= self.hold:
-                self.deadline = now + self.hold
-                self.client_before = self.stream._replay.client_ack
-                self.server_before = self.stream._replay.server_ack
-            deadline = self.deadline
+            deadline = self.retry.begin(self.stream.client_ack, self.stream.server_ack)
             attempt = 0
             ws_url = str(self.stream._created["ws_url"])
             token = str(self.stream._created["token"])
@@ -469,9 +436,9 @@ class Stream:
                 url = build_ws_attach_url(
                     ws_url,
                     token,
-                    self.stream._replay.client_ack,
+                    self.stream._log.replay.client_ack,
                     self.image_base,
-                    self.stream._elapsed_ms(),
+                    self.stream._log.elapsed_ms(),
                 )
                 try:
                     new_ws, ack_seq = await connect_and_await_ack(
@@ -498,8 +465,8 @@ class Stream:
                 except Exception:
                     continue
 
-                self.stream._replay.apply_server_ack(ack_seq)
-                frames = self.stream._replay.frames_from(ack_seq)
+                self.stream._log.replay.apply_server_ack(ack_seq)
+                frames = self.stream._log.replay.frames_from(ack_seq)
                 try:
                     async with asyncio.timeout(deadline - time.monotonic()):
                         for frame in frames:
@@ -512,9 +479,7 @@ class Stream:
                     continue
                 if frames:
                     self.replayed = max(self.replayed, frames[-1].seq)
-                self.attached = time.monotonic()
-                if ack_seq > self.server_before:
-                    self.deadline = None
+                self.retry.attached(ack_seq)
                 return new_ws
             if self.stream._closed:
                 return None
@@ -587,8 +552,8 @@ class Stream:
             kind, payload = validate_server_message(raw, stream._engine.question_kinds)
             if kind == "ended":
                 return False
-            if await stream._apply_message(kind, payload, self.client_before, self.server_before):
-                self.deadline = None
+            await stream._apply_message(kind, payload)
+            self.retry.progress(stream.client_ack, stream.server_ack)
             return None
 
         async def _next(self) -> _OutboundCmd:
@@ -635,7 +600,7 @@ class Stream:
                                     return True
                             command = asyncio.create_task(self._next())
                     if tick in done:
-                        ack = self.stream._replay.client_ack
+                        ack = self.stream._log.replay.client_ack
                         if ack > self.last_ack:
                             try:
                                 await ws.send_text(json.dumps({"type": "ack", "seq": ack}))

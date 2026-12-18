@@ -18,7 +18,7 @@ import java.util.UUID;
  * external runtime dependencies and zero native libraries.
  */
 public final class OpenWatchClient implements AutoCloseable {
-    public static final Duration WS_CONNECT_TIMEOUT = Duration.ofSeconds(15);
+    static final Duration WS_CONNECT_TIMEOUT = Duration.ofSeconds(15);
     public static final Duration HTTP_REQUEST_TIMEOUT = Duration.ofSeconds(30);
     public static final Duration CLOSE_DELETE_TIMEOUT = Duration.ofSeconds(5);
     private static final int MAX_HTTP_ATTEMPTS = 4;

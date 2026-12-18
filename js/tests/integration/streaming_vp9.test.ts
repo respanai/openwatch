@@ -474,11 +474,11 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
         expect(postKeys.length).toBe(1);
       }
 
-      // deleteStreamBestEffort makes only a single attempt on 500.
+      // Disabling retries makes only a single attempt on 500.
       deleteCount = 0;
-      await expect(client.deleteStreamBestEffort("str_n3_2")).rejects.toBeInstanceOf(
-        OpenWatchError,
-      );
+      await expect(
+        client.deleteStream("str_n3_2", { allowRetry: false, timeoutMs: 5000 }),
+      ).rejects.toBeInstanceOf(OpenWatchError);
       expect(deleteCount).toBe(1);
     } finally {
       srv.close();

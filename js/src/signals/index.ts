@@ -14,7 +14,7 @@ export { LocationSignal, type LocationSignalOptions } from "./location.js";
 export { StateSignal, type StateSignalOptions } from "./state.js";
 export { AskVerifier, type VerifierFn, type VerifierLike } from "./verify.js";
 
-export interface SnakeCaseSignalAliases {
+interface SnakeCaseSignalAliases {
   /** Snake-case alias for `minConf` (matches Python SDK filter configs). */
   min_conf?: number | null;
 }

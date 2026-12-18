@@ -671,7 +671,7 @@ impl FilterEngine {
     }
 
     /// Process a single [`Answer`] at video timestamp `t`.
-    pub fn process_answer(&mut self, t: f64, ans: &Answer) -> Vec<StreamEvent> {
+    fn process_answer(&mut self, t: f64, ans: &Answer) -> Vec<StreamEvent> {
         let Some(machine) = self.machines.get_mut(&ans.question) else {
             return Vec::new();
         };

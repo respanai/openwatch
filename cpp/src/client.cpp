@@ -1,6 +1,7 @@
 #include "openwatch/client.hpp"
 #include "close_codes.hpp"
-#include "replay_buffer.hpp"
+#include "send_log.hpp"
+#include "reconnect_window.hpp"
 #include "openwatch/vp9.hpp"
 
 #include "protocol.hpp"
@@ -78,27 +79,12 @@ struct LiveStream::Impl {
     std::mutex close_mu;
     bool delete_sent = false;
 
-    // Protected by shared_mu: replay buffer, filter engine, pacing, stream state & error
+    // shared_mu guards the send log, pacing, stream state and error. engine_mu guards filters.
     mutable std::mutex shared_mu;
     std::map<std::string, uint64_t> dropped_frames;
-    ReplayBuffer replay;
+    SendLog log;
     std::mutex engine_mu;
     FilterCore engine;
-    uint64_t next_image_seq = 0;
-    const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
-    uint64_t last_ms = 0;
-    std::map<uint64_t, uint64_t> timestamps;
-
-    uint64_t elapsed_ms() const {
-        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - started).count());
-    }
-
-    void record_time(uint64_t seq, uint64_t t_ms) {
-        last_ms = t_ms;
-        timestamps[seq] = t_ms;
-        if (timestamps.size() > DEFAULT_MAX_BUFFER_FRAMES) timestamps.erase(timestamps.begin());
-    }
     std::optional<double> max_fps;
     std::optional<std::chrono::steady_clock::time_point> last_paced;
     StreamState stream_state = StreamState::Connecting;
@@ -139,8 +125,7 @@ struct LiveStream::Impl {
         }
     }
 
-    uint64_t enqueue(uint64_t seq, uint64_t t_ms, OutboundFrame frame) {
-        record_time(seq, t_ms);
+    uint64_t enqueue(uint64_t seq, OutboundFrame frame) {
         last_paced = Clock::now();
         outbound.push_back(std::move(frame));
         loop_cv.notify_all();
@@ -151,13 +136,8 @@ struct LiveStream::Impl {
         std::scoped_lock lk(shared_mu, loop_mu);
         require_sendable();
         require_capacity();
-        const bool first = timestamps.empty();
-        const auto t_ms = timestamp.value_or(first ? elapsed_ms() : std::max(elapsed_ms(), last_ms + 1));
-        if (!first && t_ms <= last_ms) {
-            throw OpenWatchError(ErrorCode::InvalidConfig, "t_ms must strictly increase");
-        }
-        const auto seq = replay.push(bytes, t_ms);
-        return enqueue(seq, t_ms, {seq, detail::pack_frame(seq, bytes.data(), bytes.size(), t_ms)});
+        const auto [seq, t_ms] = log.vp9(bytes, timestamp);
+        return enqueue(seq, {seq, detail::pack_frame(seq, bytes.data(), bytes.size(), t_ms)});
     }
 
     std::optional<uint64_t> submit_image(const uint8_t* data, size_t len) {
@@ -166,7 +146,7 @@ struct LiveStream::Impl {
         if (!pace_ready()) return std::nullopt;
         require_capacity();
         auto bytes = std::vector<uint8_t>(data, data + len);
-        return enqueue(next_image_seq++, elapsed_ms(), {std::nullopt, std::move(bytes)});
+        return enqueue(log.image(), {std::nullopt, std::move(bytes)});
     }
 
     // Protected by result_mu: incoming FrameResults or fatal errors + closed flag
@@ -189,7 +169,6 @@ struct LiveStream::Impl {
     Impl(OpenWatchClient c, CreateStreamResponse cr, FilterCore eng)
         : client(std::move(c)),
           created(std::move(cr)),
-          replay(),
           engine(std::move(eng)) {}
 
     ~Impl() {
@@ -409,7 +388,7 @@ struct LiveStream::Impl {
             const auto deadline = Clock::now() + std::chrono::seconds(WS_CONNECT_TIMEOUT_S);
             const auto ack = connect_and_await_ack(url, deadline, false);
             std::lock_guard<std::mutex> lock(shared_mu);
-            replay.apply_server_ack(ack.value());
+            log.replay.apply_server_ack(ack.value());
             stream_state = StreamState::Open;
         } catch (const OpenWatchError& err) {
             if (ws) ws->stop();
@@ -436,12 +415,12 @@ struct LiveStream::Impl {
             uint64_t client_ack;
             {
                 std::lock_guard<std::mutex> lock(shared_mu);
-                client_ack = replay.client_ack();
+                client_ack = log.replay.client_ack();
             }
             auto url = build_ws_attach_url(created.ws_url, created.token, client_ack);
             if (image_base > 0) {
                 url += "&image_base=" + std::to_string(image_base)
-                    + "&image_elapsed_ms=" + std::to_string(elapsed_ms());
+                    + "&image_elapsed_ms=" + std::to_string(log.elapsed_ms());
             }
             try {
                 const auto limit = Clock::now() + std::chrono::seconds(WS_CONNECT_TIMEOUT_S);
@@ -456,8 +435,8 @@ struct LiveStream::Impl {
             std::vector<BufferedFrame> frames;
             {
                 std::lock_guard<std::mutex> lock(shared_mu);
-                replay.apply_server_ack(ack);
-                frames = replay.frames_from(ack);
+                log.replay.apply_server_ack(ack);
+                frames = log.replay.frames_from(ack);
             }
             bool sent = true;
             for (const auto& frame : frames) {
@@ -485,21 +464,15 @@ struct LiveStream::Impl {
         bool ending = false;
         Clock::time_point end_deadline{};
         bool reconnecting = false;
-        std::optional<Clock::time_point> reconnect_deadline;
-        uint64_t pre_drop_client_ack = 0;
-        uint64_t pre_drop_server_ack = 0;
+        ReconnectWindow window{owner.created.hold_seconds};
         std::optional<uint64_t> replayed_up_to;
-        const uint64_t hold_secs = std::max<uint64_t>(owner.created.hold_seconds, 1);
-        Clock::time_point last_attached_at = Clock::now();
         Clock::time_point next_ack_at = Clock::now() + std::chrono::seconds(ACK_INTERVAL_S);
 
         void retry() {
             if (ending) throw OpenWatchError(ErrorCode::Transport, "connection lost during drain");
-            if (!reconnect_deadline || Clock::now() - last_attached_at >= std::chrono::seconds(hold_secs)) {
-                reconnect_deadline = Clock::now() + std::chrono::seconds(hold_secs);
+            {
                 std::lock_guard<std::mutex> lock(owner.shared_mu);
-                pre_drop_client_ack = owner.replay.client_ack();
-                pre_drop_server_ack = owner.replay.server_ack();
+                window.begin(owner.log.replay);
             }
             owner.set_state(StreamState::Reconnecting);
             reconnecting = true;
@@ -507,11 +480,10 @@ struct LiveStream::Impl {
 
         bool reattach() {
             uint64_t ack = 0;
-            if (!owner.resume(*reconnect_deadline, image_base, replayed_up_to, ack)) return false;
-            if (ack > pre_drop_server_ack) reconnect_deadline.reset();
+            if (!owner.resume(window.deadline(), image_base, replayed_up_to, ack)) return false;
+            window.attached(ack);
             reconnecting = false;
-            last_attached_at = Clock::now();
-            next_ack_at = last_attached_at + std::chrono::seconds(ACK_INTERVAL_S);
+            next_ack_at = Clock::now() + std::chrono::seconds(ACK_INTERVAL_S);
             owner.set_state(StreamState::Open);
             return true;
         }
@@ -556,13 +528,11 @@ struct LiveStream::Impl {
             auto& result = frame.result;
             {
                 std::lock_guard<std::mutex> lock(owner.shared_mu);
-                if (result.seq < owner.replay.client_ack()) return;
-                const auto it = owner.timestamps.find(result.client_seq.value_or(result.seq));
-                const auto ms = it == owner.timestamps.end() ? owner.elapsed_ms() : it->second;
-                result.t = static_cast<double>(ms) / 1000.0;
+                if (result.seq < owner.log.replay.client_ack()) return;
+                result.t = owner.log.result_time(result.client_seq.value_or(result.seq));
                 frame.fields["t"] = result.t;
-                owner.replay.record_result_received(result.seq);
-                if (owner.replay.client_ack() > pre_drop_client_ack) reconnect_deadline.reset();
+                owner.log.replay.record_result_received(result.seq);
+                window.progress(owner.log.replay.client_ack(), 0);
             }
             std::vector<StreamEvent> emitted;
             {
@@ -590,8 +560,8 @@ struct LiveStream::Impl {
             if (type == "ack") {
                 const auto seq = msg.at("seq").get<uint64_t>();
                 std::lock_guard<std::mutex> lock(owner.shared_mu);
-                owner.replay.apply_server_ack(seq);
-                if (seq > pre_drop_server_ack) reconnect_deadline.reset();
+                owner.log.replay.apply_server_ack(seq);
+                window.progress(0, seq);
             } else if (type == "dropped") {
                 if (!msg["count"].is_number_unsigned() || msg["count"] == 0 || !msg["reason"].is_string())
                     throw OpenWatchError(ErrorCode::Protocol, "invalid dropped notification");
@@ -634,7 +604,7 @@ struct LiveStream::Impl {
                 uint64_t cur_ack = 0;
                 {
                     std::lock_guard<std::mutex> slk(owner.shared_mu);
-                    cur_ack = owner.replay.client_ack();
+                    cur_ack = owner.log.replay.client_ack();
                 }
                 if (cur_ack > last_sent_ack) {
                     std::string ack_txt = nlohmann::json{
@@ -925,7 +895,7 @@ std::string LiveStream::timeline_text() const {
 uint64_t LiveStream::server_ack() const {
     if (!impl_) return 0;
     std::lock_guard<std::mutex> lk(impl_->shared_mu);
-    return impl_->replay.server_ack();
+    return impl_->log.replay.server_ack();
 }
 
 std::map<std::string, uint64_t> LiveStream::dropped_frames() const {
@@ -937,7 +907,7 @@ std::map<std::string, uint64_t> LiveStream::dropped_frames() const {
 uint64_t LiveStream::client_ack() const {
     if (!impl_) return 0;
     std::lock_guard<std::mutex> lk(impl_->shared_mu);
-    return impl_->replay.client_ack();
+    return impl_->log.replay.client_ack();
 }
 
 StreamState LiveStream::state() const {

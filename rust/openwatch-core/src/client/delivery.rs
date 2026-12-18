@@ -56,7 +56,7 @@ impl Session {
             .map_err(|err| OpenWatchError::Protocol(format!("malformed server message: {err}")))?;
         match message {
             ServerMsg::Ack { seq } => {
-                self.shared.lock().unwrap().replay.apply_server_ack(seq);
+                self.shared.lock().unwrap().log.replay.apply_server_ack(seq);
                 reconnect.server_progress(seq);
             }
             ServerMsg::Dropped { count, reason } => {
@@ -76,17 +76,13 @@ impl Session {
                 // Reject duplicates before any filter or delivery side effects.
                 let t = {
                     let mut st = self.shared.lock().unwrap();
-                    if seq < st.replay.client_ack() {
+                    if seq < st.log.replay.client_ack() {
                         return Ok(Action::Continue);
                     }
-                    let ms = st
-                        .timestamps
-                        .get(&client_seq.unwrap_or(seq))
-                        .copied()
-                        .unwrap_or_else(|| st.elapsed_ms());
-                    st.replay.record_result_received(seq);
-                    reconnect.client_progress(st.replay.client_ack());
-                    ms as f64 / 1000.0
+                    let t = st.log.result_time(client_seq.unwrap_or(seq));
+                    st.log.replay.record_result_received(seq);
+                    reconnect.client_progress(st.log.replay.client_ack());
+                    t
                 };
                 let frame = FrameResult {
                     seq,

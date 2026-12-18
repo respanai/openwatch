@@ -19,13 +19,9 @@ type Stream struct {
 	id            string
 	created       CreateStreamResponse
 	mu            sync.Mutex
-	replay        *replayBuffer
+	log           sendLog
 	engineMu      sync.RWMutex
 	engine        *FilterEngine
-	nextImageSeq  uint64
-	started       time.Time
-	lastMS        uint64
-	timestamps    map[uint64]uint64
 	maxFPS        *float64
 	lastPaced     time.Time
 	hasLastPaced  bool
@@ -133,14 +129,6 @@ func (s *Stream) SendVP9At(vp9 []byte, tMS uint64) (uint64, error) {
 	return s.sendVP9(vp9, &tMS)
 }
 
-func (s *Stream) recordTime(seq, tMS uint64) {
-	s.lastMS = tMS
-	s.timestamps[seq] = tMS
-	if seq >= defaultMaxBufferFrames {
-		delete(s.timestamps, seq-defaultMaxBufferFrames)
-	}
-}
-
 func (s *Stream) sendVP9(vp9 []byte, timestamp *uint64) (uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -151,21 +139,10 @@ func (s *Stream) sendVP9(vp9 []byte, timestamp *uint64) (uint64, error) {
 	if len(s.outbound) == cap(s.outbound) {
 		return 0, fmt.Errorf("%w: outbound queue reached capacity (%d)", ErrQueueFull, maxOutboundQueueSize)
 	}
-	tMS := uint64(time.Since(s.started).Milliseconds())
-	if timestamp != nil {
-		tMS = *timestamp
-	} else if len(s.timestamps) != 0 {
-		tMS = max(tMS, s.lastMS+1)
-	}
-	if len(s.timestamps) != 0 && tMS <= s.lastMS {
-		return 0, fmt.Errorf("%w: t_ms must strictly increase", ErrInvalidConfig)
-	}
-	seq, err := s.replay.pushAt(vp9, tMS)
+	seq, encoded, err := s.log.vp9(vp9, timestamp)
 	if err != nil {
 		return 0, err
 	}
-	s.recordTime(seq, tMS)
-	encoded := packFrame(seq, vp9, tMS)
 	s.lastPaced = time.Now()
 	s.hasLastPaced = true
 
@@ -197,9 +174,10 @@ func (s *Stream) SendImage(img []byte) (uint64, error) {
 	if len(s.outbound) == cap(s.outbound) {
 		return 0, fmt.Errorf("%w: outbound queue reached capacity (%d)", ErrQueueFull, maxOutboundQueueSize)
 	}
-	seq := s.nextImageSeq
-	s.nextImageSeq++
-	s.recordTime(seq, uint64(time.Since(s.started).Milliseconds()))
+	seq, err := s.log.image()
+	if err != nil {
+		return 0, err
+	}
 	s.lastPaced = time.Now()
 	s.hasLastPaced = true
 
@@ -246,7 +224,7 @@ func (s *Stream) TimelineText() string {
 func (s *Stream) ServerAck() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.replay.ServerAck()
+	return s.log.replay.ServerAck()
 }
 
 // DroppedFrames returns cumulative ingress image drops grouped by reason.
@@ -264,7 +242,7 @@ func (s *Stream) DroppedFrames() map[string]uint64 {
 func (s *Stream) ClientAck() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.replay.ClientAck()
+	return s.log.replay.ClientAck()
 }
 
 // Close flushes accepted outbound frames, sends {"type":"end"}, drains final state_ended

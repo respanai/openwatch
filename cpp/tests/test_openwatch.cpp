@@ -939,6 +939,12 @@ void test_shared_mock_server_scenarios() {
         auto stream = client.connect(cfg.dump());
         stream.send_vp9(kf);
         OW_CHECK(stream.receive_result(3000).has_value());
+        try {
+            stream.send_image(std::vector<uint8_t>{1});
+            OW_CHECK(false);
+        } catch (const openwatch::OpenWatchError& e) {
+            OW_CHECK(e.code() == openwatch::ErrorCode::InvalidConfig);
+        }
         const auto values = stream.values();
         OW_CHECK(std::get<std::vector<openwatch::Location>>(values.at("objects")).size() == 2);
         stream.close();

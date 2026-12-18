@@ -278,3 +278,10 @@ func DecodeV2Frame(payload []byte) (v2Frame, error) {
 	}
 	return v2Frame{Seq: binary.BigEndian.Uint64(payload[:8]), TMS: binary.BigEndian.Uint64(payload[8:16]), VP9: vp9}, nil
 }
+
+// Let external conformance tests call the same parsers and validation as the worker.
+var ParseHTTPError = parseHTTPError
+
+func (fe *FilterEngine) ValidateAnswerKind(ans Answer) error {
+	return fe.validateAnswerKind(ans)
+}

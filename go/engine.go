@@ -708,14 +708,14 @@ func (fe *FilterEngine) recordEvents(emitted []StreamEvent) {
 func (fe *FilterEngine) ProcessFrame(frame *FrameResult) []StreamEvent {
 	var emitted []StreamEvent
 	for _, ans := range frame.Answers {
-		emitted = append(emitted, fe.ProcessAnswer(frame.T, ans)...)
+		emitted = append(emitted, fe.processAnswer(frame.T, ans)...)
 	}
 	fe.recordEvents(emitted)
 	return emitted
 }
 
-// ProcessAnswer feeds a single Answer at video timestamp t through its question's machine.
-func (fe *FilterEngine) ProcessAnswer(t float64, ans Answer) []StreamEvent {
+// processAnswer feeds a single Answer at video timestamp t through its question's machine.
+func (fe *FilterEngine) processAnswer(t float64, ans Answer) []StreamEvent {
 	slot, ok := fe.machines[ans.Question]
 	if !ok || slot.kind != ans.Value.Type {
 		return nil
@@ -723,9 +723,9 @@ func (fe *FilterEngine) ProcessAnswer(t float64, ans Answer) []StreamEvent {
 	return slot.answer(t, ans.Value, float64(ans.Confidence))
 }
 
-// ValidateAnswerKind checks that an Answer's Value.Type matches the declared Question Kind
+// validateAnswerKind checks that an Answer's Value.Type matches the declared Question Kind
 // if the question is registered in this FilterEngine.
-func (fe *FilterEngine) ValidateAnswerKind(ans Answer) error {
+func (fe *FilterEngine) validateAnswerKind(ans Answer) error {
 	slot, ok := fe.machines[ans.Question]
 	if !ok {
 		return nil

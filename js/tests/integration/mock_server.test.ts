@@ -348,6 +348,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     try {
       stream.sendVp9(kf);
       expect(await stream.receive(3000)).toBeTruthy();
+      expect(() => stream.sendImage(new Uint8Array([1]))).toThrow(/cannot mix/);
       expect(stream.values.objects).toMatchObject([{ x0: 0 }, { x0: 0.5 }]);
       const signal = stream.signal("objects");
       expect(signal instanceof LocationSignal && signal.point).toEqual([0.25, 0.25]);

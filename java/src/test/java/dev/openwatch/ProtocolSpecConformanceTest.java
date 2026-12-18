@@ -242,7 +242,7 @@ class ProtocolSpecConformanceTest {
 
         Map<String, Object> timeouts = Json.asMap(root.get("timeouts_s"));
         assertEquals(Json.asLong(timeouts.get("http_request")), OpenWatchClient.HTTP_REQUEST_TIMEOUT.toSeconds(), "http_request timeout");
-        assertEquals(Json.asLong(timeouts.get("ws_connect")), OpenWatchStream.WS_CONNECT_TIMEOUT.toSeconds(), "ws_connect timeout");
+        assertEquals(Json.asLong(timeouts.get("ws_connect")), OpenWatchClient.WS_CONNECT_TIMEOUT.toSeconds(), "ws_connect timeout");
         assertEquals(Json.asLong(timeouts.get("end_drain")), OpenWatchStream.END_DRAIN_TIMEOUT_SECONDS, "end_drain timeout");
         assertEquals(Json.asLong(timeouts.get("ack_interval")), OpenWatchStream.ACK_INTERVAL_SECONDS, "ack_interval timeout");
         assertEquals(Json.asLong(timeouts.get("default_hold_seconds")), Protocol.DEFAULT_HOLD_SECONDS, "default_hold_seconds");

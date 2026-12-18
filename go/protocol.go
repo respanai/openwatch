@@ -679,8 +679,8 @@ func parseServerMsg(data []byte) (*serverMsg, error) {
 		}
 		var code string
 		if json.Unmarshal(obj["code"], &code) == nil && code != "" && code != "protocol_error" {
-			kind, _ := ClassifyHTTPError(0, code)
-			return nil, &APIError{Code: ErrorCodeFromAPICode(code, 0), Type: kind, Message: message}
+			kind, _ := classifyHTTPError(0, code)
+			return nil, &APIError{Code: errorCodeFromAPICode(code, 0), Type: kind, Message: message}
 		}
 		return nil, fmt.Errorf("%w: %s", ErrProtocol, message)
 	case "dropped":

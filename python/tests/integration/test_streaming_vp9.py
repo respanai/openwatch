@@ -862,10 +862,10 @@ async def test_v2_post_create_idempotency_and_safe_retries_n3_n12() -> None:
                 assert exc_info.value.status == status
                 assert len(post_calls) == 1
 
-            # delete_stream_best_effort makes a single attempt (no retry loop on 500).
+            # _delete_stream_best_effort makes a single attempt (no retry loop on 500).
             delete_calls = 0
             with pytest.raises(OpenWatchError):
-                await client.delete_stream_best_effort("str_n3_2")
+                await client._delete_stream_best_effort("str_n3_2")
             assert delete_calls == 1
     finally:
         await runner.cleanup()

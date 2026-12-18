@@ -58,6 +58,10 @@ impl ReplayBuffer {
     }
 
     /// Latest `server -> client` ack (frames strictly below this seq are durable on the server).
+    pub(crate) fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
     pub(crate) fn has_pending(&self) -> bool {
         self.next_seq > self.server_ack.max(self.client_ack)
     }

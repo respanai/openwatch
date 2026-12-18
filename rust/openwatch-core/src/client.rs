@@ -41,6 +41,8 @@ where
 
 mod delivery;
 mod queue;
+mod send_log;
+use send_log::SendLog;
 mod reconnect;
 mod transport;
 use queue::BoundedQueue;
@@ -259,11 +261,7 @@ enum OutboundCmd {
 
 struct SharedState {
     dropped_frames: BTreeMap<String, u64>,
-    replay: ReplayBuffer,
-    next_image_seq: u64,
-    started: Instant,
-    last_ms: u64,
-    timestamps: BTreeMap<u64, u64>,
+    log: SendLog,
     max_fps: Option<f64>,
     last_paced: Option<Instant>,
     state: StreamState,
@@ -279,18 +277,6 @@ impl SharedState {
         }
     }
 
-    fn enqueue(
-        &mut self,
-        permit: mpsc::Permit<'_, OutboundCmd>,
-        seq: u64,
-        t_ms: u64,
-        frame: OutboundCmd,
-    ) {
-        self.record_time(seq, t_ms);
-        self.last_paced = Some(Instant::now());
-        permit.send(frame);
-    }
-
     fn require_sendable(&self) -> Result<()> {
         match self.state {
             StreamState::Failed => {
@@ -302,18 +288,6 @@ impl SharedState {
             StreamState::Connecting | StreamState::Open | StreamState::Reconnecting => {}
         }
         Ok(())
-    }
-
-    fn elapsed_ms(&self) -> u64 {
-        self.started.elapsed().as_millis() as u64
-    }
-
-    fn record_time(&mut self, seq: u64, t_ms: u64) {
-        self.last_ms = t_ms;
-        self.timestamps.insert(seq, t_ms);
-        if self.timestamps.len() > crate::replay_buffer::DEFAULT_MAX_BUFFER_FRAMES {
-            self.timestamps.pop_first();
-        }
     }
 }
 
@@ -364,11 +338,7 @@ impl LiveStream {
 
         let shared = Mutex::new(SharedState {
             dropped_frames: BTreeMap::new(),
-            replay,
-            next_image_seq: 0,
-            started: Instant::now(),
-            last_ms: 0,
-            timestamps: BTreeMap::new(),
+            log: SendLog::new(replay),
             max_fps: None,
             last_paced: None,
             state: StreamState::Open,
@@ -458,30 +428,12 @@ impl LiveStream {
 
         let permit = self.reserve()?;
 
-        let t_ms = timestamp.unwrap_or_else(|| {
-            let elapsed = st.elapsed_ms();
-            if st.timestamps.is_empty() {
-                elapsed
-            } else {
-                st.last_ms.saturating_add(1).max(elapsed)
-            }
+        let (seq, encoded) = st.log.vp9(vp9_bytes, timestamp)?;
+        st.last_paced = Some(Instant::now());
+        permit.send(OutboundCmd::Frame {
+            seq: Some(seq),
+            encoded,
         });
-        if !st.timestamps.is_empty() && t_ms <= st.last_ms {
-            return Err(OpenWatchError::InvalidConfig(
-                "t_ms must strictly increase".into(),
-            ));
-        }
-        let seq = st.replay.push_at(vp9_bytes.clone(), t_ms)?;
-        let encoded = pack_vp9(seq, &vp9_bytes, t_ms);
-        st.enqueue(
-            permit,
-            seq,
-            t_ms,
-            OutboundCmd::Frame {
-                seq: Some(seq),
-                encoded,
-            },
-        );
         Ok(seq)
     }
 
@@ -501,18 +453,12 @@ impl LiveStream {
             return Ok(None);
         }
         let permit = self.reserve()?;
-        let seq = st.next_image_seq;
-        st.next_image_seq += 1;
-        let t_ms = st.elapsed_ms();
-        st.enqueue(
-            permit,
-            seq,
-            t_ms,
-            OutboundCmd::Frame {
-                seq: None,
-                encoded: image_bytes,
-            },
-        );
+        let seq = st.log.image()?;
+        st.last_paced = Some(Instant::now());
+        permit.send(OutboundCmd::Frame {
+            seq: None,
+            encoded: image_bytes,
+        });
         Ok(Some(seq))
     }
 
@@ -555,7 +501,7 @@ impl LiveStream {
 
     /// Current server ack (frames below this seq have been durably committed and trimmed).
     pub fn server_ack(&self) -> u64 {
-        self.session.shared.lock().unwrap().replay.server_ack()
+        self.session.shared.lock().unwrap().log.replay.server_ack()
     }
 
     /// Cumulative ingress image drops by reason.
@@ -565,7 +511,7 @@ impl LiveStream {
 
     /// Current client ack (results below this seq have been received).
     pub fn client_ack(&self) -> u64 {
-        self.session.shared.lock().unwrap().replay.client_ack()
+        self.session.shared.lock().unwrap().log.replay.client_ack()
     }
 
     /// Gracefully flush accepted frames, send `{"type":"end"}`, drain `ended`, cancel any active
@@ -729,7 +675,7 @@ async fn run_ws_loop(
                 }
             }
             _ = ack_interval.tick(), if !ending => {
-                let cur_ack = shared.lock().unwrap().replay.client_ack();
+                let cur_ack = shared.lock().unwrap().log.replay.client_ack();
                 if cur_ack > last_sent_ack {
                     if let Ok(txt) = serde_json::to_string(&ClientMsg::Ack { seq: cur_ack }) {
                         if send_message(&mut ws, Message::Text(txt.into())).await {
@@ -784,7 +730,7 @@ async fn run_ws_loop(
         && (cmd_rx
             .try_recv()
             .is_ok_and(|cmd| matches!(cmd, OutboundCmd::Frame { .. }))
-            || (reconnecting && shared.lock().unwrap().replay.has_pending()))
+            || (reconnecting && shared.lock().unwrap().log.replay.has_pending()))
     {
         mark_failed(
             shared,

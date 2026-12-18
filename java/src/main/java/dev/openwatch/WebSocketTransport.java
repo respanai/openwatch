@@ -112,7 +112,7 @@ final class WebSocketTransport {
     // the first result may both arrive before connectWebSocket returns.
     static Attachment connectAndAwaitAck(HttpClient http, String url, long deadline, boolean resume) {
         StreamListener listener = new StreamListener();
-        long budget = Math.min(OpenWatchStream.WS_CONNECT_TIMEOUT.toNanos(), deadline - System.nanoTime());
+        long budget = Math.min(OpenWatchClient.WS_CONNECT_TIMEOUT.toNanos(), deadline - System.nanoTime());
         if (budget <= 0) throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "attach timeout");
         WebSocket ws = connectWebSocket(http, url, listener, Duration.ofNanos(budget));
         boolean accepted = false;

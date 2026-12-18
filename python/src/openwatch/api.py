@@ -232,7 +232,7 @@ class OpenWatch:
             ignore_404=True,
         )
 
-    async def delete_stream_best_effort(self, stream_id: str) -> None:
+    async def _delete_stream_best_effort(self, stream_id: str) -> None:
         """Single best-effort DELETE with short timeout (<= 5s, no retries), even after aclose()."""
         short_timeout = min(self._timeout, END_DRAIN_TIMEOUT_S)
         if not self._closed:
@@ -300,7 +300,7 @@ class OpenWatch:
             replay.apply_server_ack(initial_ack_seq)
             created.setdefault("model", payload["model"])
             stream = Stream(
-                client=self,
+                delete_stream=self._delete_stream_best_effort,
                 created=created,
                 max_fps=max_fps,
                 engine=engine,
@@ -336,7 +336,7 @@ class OpenWatch:
                     with contextlib.suppress(Exception):
                         await ws.close()
                 with contextlib.suppress(Exception):
-                    await self.delete_stream_best_effort(stream_id)
+                    await self._delete_stream_best_effort(stream_id)
 
     async def aclose(self) -> None:
         if self._closed:

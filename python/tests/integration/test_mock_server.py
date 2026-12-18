@@ -612,8 +612,8 @@ async def test_cancelled_blocked_send_preserves_sequence(
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-        assert not stream._timestamps
-        assert stream._next_image_seq == 0
+        assert not stream._log._timestamps
+        assert stream._log._next_image_seq == 0
         assert await stream.send_vp9(frame) == 0
 
 
@@ -632,7 +632,7 @@ async def test_stream_ids_are_single_path_segments() -> None:
     ):
         await client.get_stream("a/../b?#")
         await client.delete_stream("a/../b?#")
-        await client.delete_stream_best_effort("a/../b?#")
+        await client._delete_stream_best_effort("a/../b?#")
         with pytest.raises(OpenWatchError):
             await client.delete_stream("..")
     assert seen == [b"/prefix/v1/streams/a%2F..%2Fb%3F%23"] * 3
@@ -648,6 +648,8 @@ async def test_two_boxes(mock_server_url: str) -> None:
     ):
         await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
         assert await stream.receive(wait_s=3) is not None
+        with pytest.raises(OpenWatchError, match="cannot mix"):
+            await stream.send_image(b"x")
         boxes = stream.values["objects"]
         assert len(boxes) == 2
         assert boxes[1]["x0"] == 0.5
