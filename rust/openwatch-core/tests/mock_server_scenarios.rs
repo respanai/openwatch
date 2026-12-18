@@ -705,3 +705,23 @@ fn rejects_invalid_filter_bounds() {
         .is_err());
     }
 }
+
+#[tokio::test]
+async fn fatal_close_code_survives_drain() {
+    let srv = SharedMockServer::start();
+    let stream = OpenWatchClient::new("test-key", Some(srv.url()))
+        .unwrap()
+        .connect(
+            scenario_config("credits_during_drain", door_question(), vec![]),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        stream.close().await,
+        Err(OpenWatchError::Api {
+            code: ErrorCode::OutOfCredits,
+            ..
+        })
+    ));
+}

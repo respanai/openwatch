@@ -4,6 +4,8 @@ All six SDKs use [protocol v2](spec.md). The HTTP API path remains `/v1/streams`
 
 ## Sending
 
+Each stream has one send log. The first accepted frame selects raw VP9 or encoded images. Keep using that input type until close. Create another stream to switch inputs. This keeps a single sequence space for timestamp lookup across reconnects.
+
 The application owns capture. A [local source](../guides/vp9-source.md) can encode video to VP9, or an image-capable gateway can transcode individual images. The SDK assigns sequence numbers and timestamps to VP9 packets and buffers keyframes and their dependent packets for replay.
 
 ## Receiving
@@ -22,16 +24,27 @@ The public clients compose the following modules. Paths are relative to each SDK
 
 | SDK | Wire format and validation | VP9 and replay | Connection and delivery | Filters and timeline |
 | --- | --- | --- | --- | --- |
-| Python | `protocol.py`, `errors.py` | `vp9.py`, `ffmpeg.py`, `media.py` | `api.py`, `_websocket.py`, `transport.py`, `stream.py` | `answer.py`, `filters.py`, `signals/`, `timeline.py` |
-| TypeScript | `protocol.ts`, `error.ts` | `vp9.ts`, `webcodecs.ts`, `node.ts` | `api.ts`, `transport.ts`, `stream.ts`, `queue.ts` | `filters.ts`, `signals/`, `timeline.ts` |
-| Go | `protocol.go`, `errors.go`, `close_codes.go` | `vp9.go`, `replay_buffer.go` | `client.go`, `transport.go`, `stream.go`, `worker.go`, `reconnect.go`, `queue.go` | `engine.go`, `state.go` |
-| Java | `Protocol.java`, `ServerMessage.java`, `OpenWatchException.java` | `Vp9.java`, `ReplayBuffer.java` | `OpenWatchClient.java`, `WebSocketTransport.java`, `OpenWatchStream.java` | `FilterEngine.java` |
-| Rust | `protocol.rs`, `error.rs` | `vp9.rs`, `replay_buffer.rs` | `client.rs`, `client/{transport,reconnect,queue,delivery}.rs` | `engine.rs` |
-| C++ | `protocol.cpp`, `error.hpp` | `vp9.cpp`, `replay_buffer.cpp` | `http.cpp`, `client.cpp`, `transport.hpp` | `engine.cpp`, `filter_core.hpp` |
+| Python | `protocol.py`, `errors.py` | `send_log.py`, `vp9.py`, `ffmpeg.py`, `media.py` | `api.py`, `_websocket.py`, `transport.py`, `stream.py` | `answer.py`, `filters.py`, `signals/`, `timeline.py` |
+| TypeScript | `protocol.ts`, `error.ts` | `internal/send-log.ts`, `vp9.ts`, `webcodecs.ts`, `node.ts` | `api.ts`, `transport.ts`, `stream.ts`, `queue.ts` | `filters.ts`, `signals/`, `timeline.ts` |
+| Go | `protocol.go`, `errors.go`, `close_codes.go` | `send_log.go`, `vp9.go`, `replay_buffer.go` | `client.go`, `transport.go`, `stream.go`, `worker.go`, `reconnect.go`, `queue.go` | `engine.go`, `state.go` |
+| Java | `Protocol.java`, `ServerMessage.java`, `OpenWatchException.java` | `SendLog.java`, `Vp9.java`, `ReplayBuffer.java` | `OpenWatchClient.java`, `WebSocketTransport.java`, `ReconnectWindow.java`, `OpenWatchStream.java` | `FilterEngine.java` |
+| Rust | `protocol.rs`, `error.rs` | `client/send_log.rs`, `vp9.rs`, `replay_buffer.rs` | `client.rs`, `client/{transport,reconnect,queue,delivery}.rs` | `engine.rs` |
+| C++ | `protocol.cpp`, `error.hpp` | `send_log.hpp`, `vp9.cpp`, `replay_buffer.cpp` | `http.cpp`, `client.cpp`, `reconnect_window.hpp`, `transport.hpp` | `engine.cpp`, `filter_core.hpp` |
 
 When changing a wire field, add a vector to [the shared protocol fixtures](../../spec/protocol/) and exercise both encoding and decoding. A new socket must acknowledge before replay begins. A repeated acknowledgement alone cannot renew the reconnect window. Keep expensive filter snapshots and timeline formatting outside the lock that protects outbound sequence numbers and replay state.
 
 ## Migrating low-level v2 code
+
+### Changes in alpha.8
+
+- Send images and raw VP9 on separate streams. A mixed send fails locally before assigning a sequence.
+- Use finite, non-negative durations and a minimum confidence between 0 and 1. Question IDs must be unique.
+- Read the last state from the `StateEnded` event after finish. Live yes/no and choice signals become inactive and their current value is cleared.
+- Check the result of Go `Close` and Rust `close` for drain failures. Other SDKs expose terminal errors through the stream. An error already delivered before closing is distinct from a failure during shutdown.
+- TypeScript `values` now returns the full points or boxes array. Use the location signal’s `point` or `box` for the first detection. For boxes, `point` is the first box’s center.
+- Python and TypeScript streams own remote cleanup. Use the public delete operation only when managing streams explicitly.
+- Go and Rust applications should use frame-level filter processing and inspect typed errors. Low-level answer dispatch and wire error mapping are internal. Go requires the pong timeout to exceed the ping interval.
+- Java keeps queue and timeout constants internal. C++ keeps HTTP error construction internal. VP9 width and height are now 32-bit in Go, Rust and C++ to represent 65,536 pixels.
 
 The client sends binary frames and receives JSON. Binary frame decoders now live with the mock servers in the test suites. Send raw VP9 through the stream and let it add the sequence and timestamp.
 

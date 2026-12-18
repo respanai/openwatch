@@ -102,23 +102,37 @@ impl CountMachine {
         self.update_count(obs.t, &obs.source, val, conf)
     }
 }
-impl LocationMachine {
-    pub fn update_obs(&mut self, obs: &SpecObservation) {
-        let conf = obs.conf.unwrap_or(0.0);
-        if let Some(min_c) = self.min_conf {
-            if conf < min_c {
-                return;
-            }
-        }
-        if let Some(ref w) = obs.where_loc {
-            self.last_box = w.box_coords;
-            self.last_point = w.point;
+impl SpecObservation {
+    fn location_value(&self, points: bool) -> Value {
+        if points {
+            let point = self.where_loc.as_ref().and_then(|w| w.point);
+            Value::Points(
+                point
+                    .into_iter()
+                    .map(|[x, y]| Point {
+                        x: x as f32,
+                        y: y as f32,
+                        score: 1.0,
+                    })
+                    .collect(),
+            )
         } else {
-            self.last_box = None;
-            self.last_point = None;
+            let rect = self.where_loc.as_ref().and_then(|w| w.box_coords);
+            Value::Boxes(
+                rect.into_iter()
+                    .map(|[x0, y0, x1, y1]| Rect {
+                        x0: x0 as f32,
+                        y0: y0 as f32,
+                        x1: x1 as f32,
+                        y1: y1 as f32,
+                        score: 1.0,
+                    })
+                    .collect(),
+            )
         }
     }
 }
+
 impl FilterEngine {
     /// Build a [`Question`] from a watch descriptor (`type`, `name`, `text`, optional `options`)
     /// and construct a single-watch [`FilterEngine`] while validating that `signal` (`"state"`,
@@ -188,7 +202,7 @@ impl FilterEngine {
             Machine::Event(em) => em.update_obs(obs, apply_throttle),
             Machine::Count(cm) => cm.update_obs(obs),
             Machine::Location(lm) => {
-                lm.update_obs(obs);
+                lm.update_v2(&obs.location_value(lm.is_points), obs.conf.unwrap_or(0.0));
                 Vec::new()
             }
         };

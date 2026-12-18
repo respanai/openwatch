@@ -393,7 +393,9 @@ public final class OpenWatchStream implements AutoCloseable {
         }
         try {
             try {
-                done.await(END_DRAIN_TIMEOUT_SECONDS + 1L, TimeUnit.SECONDS);
+                if (!done.await(END_DRAIN_TIMEOUT_SECONDS + 1L, TimeUnit.SECONDS)) {
+                    failStream(new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "stream drain timed out"));
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -715,7 +717,7 @@ public final class OpenWatchStream implements AutoCloseable {
                     return true;
                 }
                 CloseCodes.CloseAction action = CloseCodes.classify(wc.code());
-                if ((endingLatch != null || isStopping()) && action != CloseCodes.CloseAction.CLEAN_END) {
+                if ((endingLatch != null || isStopping()) && action.isRetryable()) {
                     throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
                             "WebSocket closed during drain (" + wc.code() + ")");
                 }
@@ -769,8 +771,7 @@ public final class OpenWatchStream implements AutoCloseable {
                     }
 
                     if (endingLatch != null && System.nanoTime() >= endDeadlineNanos) {
-                        transitionClosed();
-                        break;
+                        throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "stream drain timed out");
                     }
 
                     LoopEvent ev;

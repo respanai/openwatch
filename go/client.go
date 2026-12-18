@@ -100,6 +100,9 @@ func NewClient(apiKey, baseURL string, opts ...ClientOption) (*Client, error) {
 			opt(c)
 		}
 	}
+	if c.pongTimeout <= c.pingInterval {
+		return nil, fmt.Errorf("%w: pong timeout must exceed ping interval", ErrInvalidConfig)
+	}
 	return c, nil
 }
 

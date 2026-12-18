@@ -563,6 +563,9 @@ impl LocationMachine {
                         f64::from(b.y1),
                     ]
                 });
+                self.last_point = self
+                    .last_box
+                    .map(|[x0, y0, x1, y1]| [(x0 + x1) / 2.0, (y0 + y1) / 2.0]);
             }
             _ => {}
         }

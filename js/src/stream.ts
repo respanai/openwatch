@@ -238,7 +238,15 @@ export class Stream {
             }
             resolve();
           };
-          const timer = setTimeout(done, Math.max(0, drainTimeoutMs));
+          const timer = setTimeout(
+            () => {
+              this.transitionFailed(
+                new OpenWatchError("stream drain timed out", "transport_error"),
+              );
+              done();
+            },
+            Math.max(0, drainTimeoutMs),
+          );
           this.drainResolve = done;
         });
 
@@ -277,31 +285,26 @@ export class Stream {
       return;
     }
     this._state = "closed";
+    this.finishDelivery(null);
+  }
+
+  private transitionFailed(err: OpenWatchError): void {
+    if (this._state === "closed" || this._state === "failed") return;
+    this._state = "failed";
+    this._error = err;
+    this.retry.cancel();
+    this.closeSocket();
+    this.finishDelivery(err);
+  }
+
+  private finishDelivery(error: OpenWatchError | null): void {
     this.clearAckTimer();
     for (const event of this.filterEngine.finish("stream_ended")) {
       this.notifications.push(event, true);
     }
-    this.results.close();
-    this.notifications.close();
-    if (this.drainResolve !== null) {
-      this.drainResolve();
-    }
-  }
-
-  private transitionFailed(err: OpenWatchError): void {
-    if (this._state === "closed" || this._state === "failed") {
-      return;
-    }
-    this._state = "failed";
-    this._error = err;
-    this.retry.cancel();
-    this.clearAckTimer();
-    this.closeSocket();
-    this.results.close(err);
-    this.notifications.close(err);
-    if (this.drainResolve !== null) {
-      this.drainResolve();
-    }
+    this.results.close(error);
+    this.notifications.close(error);
+    this.drainResolve?.();
   }
 
   signal(id: string): Signal {
@@ -393,19 +396,6 @@ export class Stream {
         if (ws !== this.ws) {
           return;
         }
-        if (this._state === "closing") {
-          if (classifyCloseCode(event.code) === "clean_end") {
-            this.transitionClosed();
-          } else {
-            this.transitionFailed(
-              new OpenWatchError(
-                `WebSocket closed during drain (${event.code})`,
-                "transport_error",
-              ),
-            );
-          }
-          return;
-        }
         if (this._state === "closed" || this._state === "failed") {
           return;
         }
@@ -415,6 +405,12 @@ export class Stream {
           return;
         }
         if (action === "reconnect") {
+          if (this._state === "closing") {
+            this.transitionFailed(
+              new OpenWatchError("WebSocket closed during drain", "transport_error"),
+            );
+            return;
+          }
           void this.reconnect();
           return;
         }

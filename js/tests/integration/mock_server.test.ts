@@ -339,6 +339,15 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     await stream.close();
   });
 
+  it("preserves the fatal close code while draining", async () => {
+    const stream = await new OpenWatch({ apiKey: "test-key", baseUrl }).connect({
+      questions: [{ id: "door", text: "open?", type: "yes_no" }],
+      metadata: { scenario: "credits_during_drain" },
+    });
+    await stream.close();
+    expect(stream.error?.code).toBe("fatal_credits");
+  });
+
   it("keeps all boxes in values and exposes the first center", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({

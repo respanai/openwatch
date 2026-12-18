@@ -183,6 +183,19 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		}
 	})
 
+	t.Run("credits_during_drain", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		stream, err := newClient(t).Connect(ctx, scenarioCfg("credits_during_drain", nil), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var failure *openwatch.APIError
+		if err := stream.Close(ctx); !errors.As(err, &failure) || failure.Code != openwatch.ErrorCodeOutOfCredits {
+			t.Fatalf("expected credit failure, got %v", err)
+		}
+	})
+
 	t.Run("drop_during_drain", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

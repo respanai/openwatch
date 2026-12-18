@@ -507,7 +507,7 @@ struct LiveStream::Impl {
                 });
 
                 if (owner.force_stop) {
-                    return false;
+                    throw OpenWatchError(ErrorCode::Transport, "stream drain timed out");
                 } else {
                     local_inbox.swap(owner.inbox);
                     if (!ending && owner.end_requested) {
@@ -636,7 +636,8 @@ struct LiveStream::Impl {
                 if (reconnecting) continue;
                 if (trigger_end && !owner.ws->sendText(R"({"type":"end"})").success)
                     throw OpenWatchError(ErrorCode::Transport, "failed to send end");
-                if (ending && Clock::now() >= end_deadline) return;
+                if (ending && Clock::now() >= end_deadline)
+                    throw OpenWatchError(ErrorCode::Transport, "stream drain timed out");
                 acknowledge();
             }
         }

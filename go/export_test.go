@@ -73,29 +73,20 @@ func NewFilterEngineForSignal(q Question, signal string, opts FilterOptions) (*F
 	return NewFilterEngine([]Question{q}, map[string]FilterOptions{q.ID: opts})
 }
 
-// UpdateObs updates location state from a normalized spec observation.
-func (lm *locationMachine) UpdateObs(obs observation) {
-	conf := derefFloat(obs.Conf)
-	if lm.minConf != nil && conf < *lm.minConf {
-		return
-	}
-	if obs.Where != nil {
-		if obs.Where.Box != nil {
-			b := *obs.Where.Box
-			lm.LastBox = &b
-		} else {
-			lm.LastBox = nil
+// Translate normalized fixture geometry to a wire value. The live filter owns confidence and selection.
+func (lm *locationMachine) fixtureValue(obs observation) Value {
+	if lm.isPoints {
+		if obs.Where == nil || obs.Where.Point == nil {
+			return ValuePoints(nil)
 		}
-		if obs.Where.Point != nil {
-			p := *obs.Where.Point
-			lm.LastPoint = &p
-		} else {
-			lm.LastPoint = nil
-		}
-	} else {
-		lm.LastBox = nil
-		lm.LastPoint = nil
+		p := obs.Where.Point
+		return ValuePoints([]Point{{X: float32(p[0]), Y: float32(p[1])}})
 	}
+	if obs.Where == nil || obs.Where.Box == nil {
+		return ValueBoxes(nil)
+	}
+	b := obs.Where.Box
+	return ValueBoxes([]Rect{{X0: float32(b[0]), Y0: float32(b[1]), X1: float32(b[2]), Y1: float32(b[3])}})
 }
 
 // ProcessObservation feeds a normalized observation for questionID through its
@@ -141,7 +132,7 @@ func (em *eventMachine) snapshot() map[string]any {
 func (cm *countMachine) observe(obs observation, _ bool) []StreamEvent { return cm.UpdateObs(obs) }
 func (cm *countMachine) snapshot() map[string]any                      { return map[string]any{"value": cm.Level} }
 func (lm *locationMachine) observe(obs observation, _ bool) []StreamEvent {
-	lm.UpdateObs(obs)
+	lm.updateV2(lm.fixtureValue(obs), derefFloat(obs.Conf))
 	return nil
 }
 func (lm *locationMachine) snapshot() map[string]any {

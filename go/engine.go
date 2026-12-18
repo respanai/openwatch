@@ -553,8 +553,10 @@ func (lm *locationMachine) updateV2(value Value, conf float64) {
 		if len(bxs) > 0 {
 			b := [4]float64{float64(bxs[0].X0), float64(bxs[0].Y0), float64(bxs[0].X1), float64(bxs[0].Y1)}
 			lm.LastBox = &b
+			lm.LastPoint = &[2]float64{(b[0] + b[2]) / 2, (b[1] + b[3]) / 2}
 		} else {
 			lm.LastBox = nil
+			lm.LastPoint = nil
 		}
 	}
 }

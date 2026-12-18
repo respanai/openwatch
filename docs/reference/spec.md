@@ -50,6 +50,8 @@ describe notifications received by this SDK. A disconnect may prevent delivery.
 
 SDK reconnect attempts start after 200 ms. The delay doubles up to 3 seconds and stays within the server hold window.
 
+The first accepted input fixes the stream mode. Sending encoded images and raw VP9 on the same stream is invalid. A rejected input consumes no sequence number.
+
 On transparent reconnects, `image_elapsed_ms` carries the elapsed time and `image_base` counts previous image send attempts,
 including skipped images and excluding queued images still awaiting their first
 send. The receiver adds this offset to the new socket's input indices. A retained

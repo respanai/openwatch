@@ -372,6 +372,17 @@ class MockServerIntegrationTest {
     }
 
     @Test
+    void fatalCloseCodeSurvivesDrain() {
+        var config = Protocol.StreamConfig.of(Protocol.Question.yesNo("door", "open?"))
+                .withMetadata(Map.of("scenario", "credits_during_drain"));
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            var stream = client.connect(config);
+            stream.close();
+            assertEquals(OpenWatchException.ErrorCode.OUT_OF_CREDITS, stream.lastError().orElseThrow().code());
+        }
+    }
+
+    @Test
     void keepsBothBoxesInStreamValues() {
         var config = Protocol.StreamConfig.of(Protocol.Question.boxes("objects", "where?"))
                 .withMetadata(Map.of("scenario", "two_boxes"));

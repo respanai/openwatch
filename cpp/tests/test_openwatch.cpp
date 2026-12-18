@@ -961,6 +961,13 @@ void test_shared_mock_server_scenarios() {
         OW_CHECK(engine.process_frame(R"({"seq":0,"t":0,"answers":[{"question":"door","value":{"choice":"no"},"confidence":1}]})").empty());
     }
 
+    {
+        auto stream = client.connect(make_scenario_config("credits_during_drain").dump());
+        stream.close();
+        auto error = stream.last_error();
+        OW_CHECK(error && error->code() == openwatch::ErrorCode::OutOfCredits);
+    }
+
     // 1. normal (+ max_fps never drops VP9, concurrent senders, flush on close)
     {
         auto stream = client.connect(make_scenario_config("normal").dump());

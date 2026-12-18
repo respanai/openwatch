@@ -653,3 +653,13 @@ async def test_two_boxes(mock_server_url: str) -> None:
         boxes = stream.values["objects"]
         assert len(boxes) == 2
         assert boxes[1]["x0"] == 0.5
+
+
+async def test_fatal_close_during_drain(mock_server_url: str) -> None:
+    async with OpenWatch(api_key="test-key", base_url=mock_server_url) as client:
+        stream = await client.connect(
+            questions=_default_questions(), metadata={"scenario": "credits_during_drain"}
+        )
+        await stream.close()
+        assert stream.error is not None
+        assert stream.error.code == "out_of_credits"

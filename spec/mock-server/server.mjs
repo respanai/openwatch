@@ -572,6 +572,10 @@ server.on("upgrade", (req, socket) => {
           if (msg.type === "ack" && typeof msg.seq === "number") {
             rec.clientAck = Math.max(rec.clientAck, msg.seq);
           } else if (msg.type === "end") {
+            if (rec.scenario === "credits_during_drain") {
+              sendWsClose(socket, conn, 4402, "out of credits");
+              return;
+            }
             if (rec.scenario === "drop_during_drain") {
               socket.destroy();
               return;
