@@ -37,14 +37,14 @@ func TestBaseURLPrecedence(t *testing.T) {
 }
 
 // TestN1ReplayBufferMidGOPCaughtUpAckRetainsDeltas verifies:
-// 1. After a caught-up server ack empties the buffer mid-GOP, subsequent delta frames
-//    are still buffered and returned by FramesFrom.
-// 2. Oversized single GOP eviction (by maxFrames or oversized single keyframe > maxBytes)
-//    sets awaitingKeyframe so orphan deltas are skipped until a fresh keyframe arrives,
-//    and totalBytes never violates maxBytes.
+//  1. After a caught-up server ack empties the buffer mid-GOP, subsequent delta frames
+//     are still buffered and returned by FramesFrom.
+//  2. Oversized single GOP eviction (by maxFrames or oversized single keyframe > maxBytes)
+//     sets awaitingKeyframe so orphan deltas are skipped until a fresh keyframe arrives,
+//     and totalBytes never violates maxBytes.
 func TestN1ReplayBufferMidGOPCaughtUpAckRetainsDeltas(t *testing.T) {
-	kf := openwatch.SyntheticVP9Keyframe(640, 360, []byte{1, 2, 3})
-	delta := openwatch.SyntheticVP9Delta([]byte{4, 5, 6})
+	kf := SyntheticVP9Keyframe(640, 360, []byte{1, 2, 3})
+	delta := SyntheticVP9Delta([]byte{4, 5, 6})
 
 	t.Run("caught_up_server_ack_mid_gop_buffers_subsequent_deltas", func(t *testing.T) {
 		buf := openwatch.NewReplayBuffer(1024*1024, 100)
@@ -120,7 +120,7 @@ func TestN1ReplayBufferMidGOPCaughtUpAckRetainsDeltas(t *testing.T) {
 		const capBytes = 64 * 1024
 		buf := openwatch.NewReplayBuffer(capBytes, 100)
 		hugePayload := make([]byte, capBytes+1024)
-		hugeKF := openwatch.SyntheticVP9Keyframe(640, 360, hugePayload)
+		hugeKF := SyntheticVP9Keyframe(640, 360, hugePayload)
 
 		if seq, err := buf.Push(hugeKF); err != nil || seq != 0 {
 			t.Fatalf("Push(hugeKF 0) = (%d, %v)", seq, err)
@@ -205,7 +205,8 @@ func TestN1IntegrationDeltasReplayedAfterCaughtUpAck(t *testing.T) {
 			if mt != websocket.BinaryMessage {
 				continue
 			}
-			seq, _, err := openwatch.DecodeV2Frame(data)
+			decoded, err := openwatch.DecodeV2Frame(data)
+			seq := decoded.Seq
 			if err != nil {
 				return
 			}
@@ -259,8 +260,8 @@ func TestN1IntegrationDeltasReplayedAfterCaughtUpAck(t *testing.T) {
 	}
 	defer stream.Close(ctx)
 
-	kf := openwatch.SyntheticVP9Keyframe(640, 360, []byte{1})
-	delta := openwatch.SyntheticVP9Delta([]byte{2})
+	kf := SyntheticVP9Keyframe(640, 360, []byte{1})
+	delta := SyntheticVP9Delta([]byte{2})
 
 	if _, err := stream.SendVP9(kf); err != nil {
 		t.Fatalf("SendVP9(0): %v", err)
@@ -514,7 +515,8 @@ func TestN12CloseDeleteIsSingleFastBestEffort(t *testing.T) {
 // TestN4IdleStreamSecondDropGetsFreshBudgetAndP3StillFails verifies BOTH:
 // (a) ack_then_drop_loop still fails at hold_seconds (P3).
 // (b) an idle stream that stays open > hold_seconds after reattach still retries
-//     cleanly on a second drop (N4).
+//
+//	cleanly on a second drop (N4).
 func TestN4IdleStreamSecondDropGetsFreshBudgetAndP3StillFails(t *testing.T) {
 	t.Run("p3_ack_then_drop_loop_still_fails_at_hold_seconds", func(t *testing.T) {
 		upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
@@ -640,7 +642,8 @@ func TestN4IdleStreamSecondDropGetsFreshBudgetAndP3StillFails(t *testing.T) {
 						return
 					}
 					if mt == websocket.BinaryMessage {
-						seq, _, err := openwatch.DecodeV2Frame(data)
+						decoded, err := openwatch.DecodeV2Frame(data)
+						seq := decoded.Seq
 						if err != nil {
 							return
 						}
@@ -690,7 +693,7 @@ func TestN4IdleStreamSecondDropGetsFreshBudgetAndP3StillFails(t *testing.T) {
 		}
 
 		// Verify the stream is healthy and processes frames on the third connection.
-		kf := openwatch.SyntheticVP9Keyframe(640, 360, []byte{1})
+		kf := SyntheticVP9Keyframe(640, 360, []byte{1})
 		if _, err := stream.SendVP9(kf); err != nil {
 			t.Fatalf("SendVP9(0) after second reconnect: %v", err)
 		}
@@ -776,7 +779,8 @@ func TestN7ForwardCompatibleUnknownServerMsg(t *testing.T) {
 					return
 				}
 				if mt == websocket.BinaryMessage {
-					seq, _, err := openwatch.DecodeV2Frame(data)
+					decoded, err := openwatch.DecodeV2Frame(data)
+					seq := decoded.Seq
 					if err != nil {
 						return
 					}
@@ -818,7 +822,7 @@ func TestN7ForwardCompatibleUnknownServerMsg(t *testing.T) {
 			t.Fatalf("Connect: %v", err)
 		}
 
-		kf := openwatch.SyntheticVP9Keyframe(640, 360, []byte{1})
+		kf := SyntheticVP9Keyframe(640, 360, []byte{1})
 		if _, err := stream.SendVP9(kf); err != nil {
 			t.Fatalf("SendVP9(0): %v", err)
 		}

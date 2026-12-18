@@ -3,7 +3,7 @@
 import { EventFired, type SignalEvent } from "../events.js";
 import { truthy } from "../internal/py.js";
 import type { Observation } from "../observations.js";
-import type { Watch } from "../watches.js";
+import type { Question } from "../questions.js";
 import { EventSelector, Signal, checkOptions } from "./base.js";
 
 export interface EventSignalOptions {
@@ -33,14 +33,14 @@ export class EventSignal extends Signal {
   count = 0;
   private lastDelivered: number | null = null;
 
-  constructor(watch: Watch, opts: EventSignalOptions = {}) {
+  constructor(question: Question, opts: EventSignalOptions = {}) {
+    super(question);
     checkOptions("EventSignal", opts, ["throttle", "minConf"]);
-    if (watch.type !== "moment") {
-      throw new TypeError(`EventSignal needs an Event watch, got ${watch.constructor.name}`);
+    if (this.kind !== "moment") {
+      throw new TypeError(`EventSignal cannot handle ${this.kind} questions`);
     }
     const throttle = opts.throttle ?? 0;
     if (throttle < 0) throw new RangeError("throttle must be >= 0");
-    super(watch);
     this.throttle = throttle;
     this.minConf = opts.minConf ?? null;
   }
@@ -49,6 +49,9 @@ export class EventSignal extends Signal {
     return new EventSelector(EventFired, this.name);
   }
 
+  override get currentValue() {
+    return this.lastFired;
+  }
   update(observation: Observation): SignalEvent[] {
     this.last = observation;
     if (!truthy(observation.fired)) return [];
@@ -68,10 +71,15 @@ export class EventSignal extends Signal {
     ];
   }
 
-  /** Delivery gate for `throttle`: whether a fire at `t` may reach handlers now. */
-  admit(t: number): boolean {
-    if (this.throttle <= 0) return true;
-    if (this.lastDelivered !== null && t - this.lastDelivered < this.throttle) return false;
+  override canDeliver(t: number): boolean {
+    return (
+      this.throttle <= 0 || this.lastDelivered === null || t - this.lastDelivered >= this.throttle
+    );
+  }
+
+  /** Commit the throttle only for a delivered fire. */
+  override admit(t: number): boolean {
+    if (!this.canDeliver(t)) return false;
     this.lastDelivered = t;
     return true;
   }

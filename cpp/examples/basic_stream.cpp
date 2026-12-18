@@ -4,7 +4,11 @@
 #include <iostream>
 #include <string>
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc != 2) {
+        std::cerr << "Usage: basic_stream <video-file-or-rtsp-url>\n";
+        return 1;
+    }
     const char* key = std::getenv("RESPAN_API_KEY");
     if (!key || !*key) {
         std::cerr << "Set RESPAN_API_KEY before running basic_stream.\n";
@@ -26,14 +30,15 @@ int main() {
         "people": {"window": 1.0, "deadband": 0.5, "integer": true}
     })";
 
+    openwatch::Vp9Source source(argv[1]);
     auto stream = client.connect(config, filters);
     std::cout << "Connected stream: " << stream.stream_id() << "\n";
 
-    // Push raw VP9 frames (seq=0 must be a keyframe; in production feed frames from GStreamer/FFmpeg/libvpx).
-    auto kf = openwatch::synthetic_vp9_keyframe(640, 360);
-    auto delta = openwatch::synthetic_vp9_delta();
-    stream.send_vp9(kf);
-    stream.send_vp9(delta);
+    for (int i = 0; i < 2; ++i) {
+        auto frame = source.next_frame();
+        if (!frame) break;
+        stream.send_vp9(*frame);
+    }
 
     if (auto res = stream.receive_result_json(5000)) {
         std::cout << "Result: " << *res << "\n";

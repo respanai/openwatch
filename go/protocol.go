@@ -14,8 +14,6 @@ const (
 	DefaultBaseURL = "https://gateway.respan.ai"
 	// DefaultModel is the default model name for Span-03 v2 streams.
 	DefaultModel = "span-03"
-	// DefaultFPS is the default stream frame rate.
-	DefaultFPS uint8 = 5
 	// DefaultRes is the default stream resolution.
 	DefaultRes uint16 = 640
 	// DefaultHoldSeconds is the default reconnect hold window in seconds.
@@ -298,7 +296,6 @@ func (q Question) Validate() error {
 // StreamConfig is the POST /v1/streams request payload.
 type StreamConfig struct {
 	Model       string           `json:"model"`
-	FPS         uint8            `json:"-"`
 	Res         uint16           `json:"res"`
 	Questions   []Question       `json:"questions"`
 	AnswersPerS map[string]uint8 `json:"answers_per_s,omitempty"`
@@ -306,22 +303,20 @@ type StreamConfig struct {
 }
 
 // NewStreamConfig returns a StreamConfig populated with Span-03 v2 defaults
-// (model="span-03", fps=5, res=640).
+// (model="span-03", res=640).
 func NewStreamConfig(questions ...Question) StreamConfig {
 	return StreamConfig{
 		Model:     DefaultModel,
-		FPS:       DefaultFPS,
 		Res:       DefaultRes,
 		Questions: questions,
 	}
 }
 
-// UnmarshalJSON decodes StreamConfig applying Span-03 defaults for omitted model/fps/res.
+// UnmarshalJSON decodes StreamConfig applying Span-03 defaults for omitted model/res.
 func (c *StreamConfig) UnmarshalJSON(data []byte) error {
 	type alias StreamConfig
 	aux := alias{
 		Model: DefaultModel,
-		FPS:   DefaultFPS,
 		Res:   DefaultRes,
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {

@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections import deque
 from typing import Any, TypeVar
 
-from .events import CountChanged, EventFired, SignalEvent, StateEnded, StateStarted
+from .events import SignalEvent, StateEnded, StateStarted
 from .observations import Observation
 
 __all__ = ["Timeline"]
@@ -104,16 +104,8 @@ class Timeline:
         lines: list[tuple[float, str]] = []
         for event in self.events(since=since):
             t = event.t or 0.0
-            if isinstance(event, EventFired):
-                lines.append((t, f"t={t:.1f}s  {event.name} happened (conf {event.conf:.2f})"))
-            elif isinstance(event, StateStarted):
-                label = "began" if event.value is True else f"became {event.value!r}"
-                lines.append((t, f"t={t:.1f}s  {event.name} {label}"))
-            elif isinstance(event, StateEnded):
-                ended = f"ended after {event.duration:.1f}s ({event.reason})"
-                lines.append((t, f"t={t:.1f}s  {event.name} {ended}"))
-            elif isinstance(event, CountChanged):
-                lines.append((t, f"t={t:.1f}s  {event.name} = {event.value:g}"))
+            if (label := event.format()) is not None:
+                lines.append((t, f"t={t:.1f}s  {label}"))
         if not lines:
             return "(nothing has happened yet)"
         lines.sort(key=lambda line: line[0])

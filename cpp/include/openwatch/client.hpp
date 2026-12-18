@@ -3,8 +3,6 @@
 #include "openwatch/engine.hpp"
 #include "openwatch/error.hpp"
 
-#include <nlohmann/json.hpp>
-
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -58,8 +56,7 @@ struct CreateStreamResponse {
     std::string token;
     uint64_t hold_seconds = 60;
 
-    static CreateStreamResponse from_json(const nlohmann::json& j);
-    nlohmann::json to_json() const;
+    std::string to_json() const;
 };
 
 struct StreamStatus {
@@ -70,8 +67,23 @@ struct StreamStatus {
     std::optional<double> delay_ms;
     std::optional<double> elapsed_s;
 
-    static StreamStatus from_json(const nlohmann::json& j);
-    nlohmann::json to_json() const;
+    std::string to_json() const;
+};
+
+struct Answer {
+    std::string question;
+    std::string kind;
+    Value value;
+    std::optional<double> confidence;
+};
+
+struct FrameResult {
+    uint64_t seq;
+    std::optional<uint64_t> client_seq;
+    double t;
+    double latency_ms;
+    std::optional<std::string> error;
+    std::vector<Answer> answers;
 };
 
 class OpenWatchClient;
@@ -92,7 +104,6 @@ public:
     LiveStream& operator=(const LiveStream&) = delete;
 
     std::string stream_id() const;
-    uint8_t fps() const;
 
     void set_max_fps(std::optional<double> max_fps);
     bool should_send() const;
@@ -107,9 +118,9 @@ public:
     std::optional<uint64_t> send_image(const uint8_t* data, size_t len);
     std::optional<uint64_t> send_image(const std::vector<uint8_t>& image_bytes);
 
-    /// Wait for the next raw FrameResult JSON object, or std::nullopt on timeout or clean stream end.
+    /// Wait for the next typed FrameResult, or std::nullopt on timeout or clean stream end.
     /// Throws OpenWatchError if the stream failed fatally (e.g. 4001/4004 or reconnect timeout).
-    std::optional<nlohmann::json> receive_result(int64_t timeout_ms = 5000);
+    std::optional<FrameResult> receive_result(int64_t timeout_ms = 5000);
     std::optional<std::string> receive_result_json(int64_t timeout_ms = 5000);
 
     /// Wait for the next filtered StreamEvent, or std::nullopt on timeout or stream end.
@@ -117,7 +128,7 @@ public:
     std::optional<std::string> receive_event_json(int64_t timeout_ms = 5000);
 
     /// Snapshot of current filtered watch values.
-    nlohmann::json values() const;
+    Values values() const;
     std::string values_json() const;
 
     /// Snapshot of all emitted timeline events as a JSON array string.
@@ -163,10 +174,9 @@ public:
     const std::string& base_url() const noexcept { return base_url_; }
 
     /// Validate a StreamConfig JSON object before creating a stream.
-    static void validate_config(const nlohmann::json& config);
+    static void validate_config(const std::string& config_json);
 
     /// `POST /v1/streams` — create a v2 stream and obtain its WebSocket URL and token.
-    CreateStreamResponse create_stream(const nlohmann::json& config) const;
     CreateStreamResponse create_stream(const std::string& config_json) const;
     CreateStreamResponse create_stream(const char* config_json) const {
         return create_stream(std::string(config_json ? config_json : ""));
@@ -179,10 +189,6 @@ public:
     void delete_stream(const std::string& stream_id) const;
 
     /// Create a stream via `POST /v1/streams` and attach to its v2 WebSocket.
-    LiveStream connect(
-        const nlohmann::json& config,
-        const nlohmann::json& filters = nlohmann::json::object()
-    ) const;
     LiveStream connect(
         const std::string& config_json,
         const std::string& filters_json = ""
@@ -199,6 +205,7 @@ public:
 
 private:
     friend class LiveStream;
+    CreateStreamResponse post_stream(const std::string& validated_payload) const;
     void delete_stream_with_timeout(const std::string& stream_id, int timeout_secs, bool retry = false) const;
 
     std::string api_key_;

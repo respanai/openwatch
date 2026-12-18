@@ -1,9 +1,7 @@
 # Filters
 
 **Filters** are client-side parameters that control when `stream.events()` emits an event and how
-`stream.values` is smoothed. They are never sent to the model API — every duration is measured in
-**seconds of video time**, so the same configuration behaves identically across live streams and
-offline replays.
+`stream.values` is smoothed. The SDK measures durations in **seconds of video time** and keeps filter settings local.
 
 ## Filter Reference
 
@@ -36,4 +34,4 @@ const stream = await client.connect({
 });
 ```
 
-With these settings the door must stay open for 0.6 seconds before the state starts and closed for 1 second before it ends. Run the [recording example](features.md) to compare thresholds offline.
+With these settings the door must stay open for 0.6 seconds before the state starts and closed for 1 second before it ends.

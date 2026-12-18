@@ -3,7 +3,7 @@
 import type { Box, Point } from "../client/types.js";
 import type { SignalEvent } from "../events.js";
 import type { Observation } from "../observations.js";
-import type { Watch } from "../watches.js";
+import type { Question } from "../questions.js";
 import { Signal, checkOptions } from "./base.js";
 
 export interface LocationSignalOptions {
@@ -12,7 +12,7 @@ export interface LocationSignalOptions {
 }
 
 /**
- * Keeps the latest location from a {@link Location} watch.
+ * Keeps the latest location from a points or boxes question.
  *
  * Locations are state, not events: read {@link box} / {@link point} when you
  * need them, for example to prompt a segmentation model when another watch fires.
@@ -20,12 +20,12 @@ export interface LocationSignalOptions {
 export class LocationSignal extends Signal {
   readonly minConf: number | null;
 
-  constructor(watch: Watch, opts: LocationSignalOptions = {}) {
+  constructor(question: Question, opts: LocationSignalOptions = {}) {
+    super(question);
     checkOptions("LocationSignal", opts, ["minConf"]);
-    if (watch.type !== "point" && watch.type !== "box") {
-      throw new TypeError(`LocationSignal needs a Location watch, got ${watch.constructor.name}`);
+    if (this.kind !== "points" && this.kind !== "boxes") {
+      throw new TypeError(`LocationSignal cannot handle ${this.kind} questions`);
     }
-    super(watch);
     this.minConf = opts.minConf ?? null;
   }
 
@@ -37,6 +37,9 @@ export class LocationSignal extends Signal {
     return this.last?.where?.point ?? null;
   }
 
+  override get currentValue() {
+    return this.kind === "points" ? this.point : this.box;
+  }
   update(observation: Observation): SignalEvent[] {
     if (this.minConf === null || (observation.conf ?? 0) >= this.minConf) this.last = observation;
     return [];

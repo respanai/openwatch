@@ -168,8 +168,8 @@ class OpenWatchTest {
 
     @Test
     void replayBufferOversizedGopNeverLeavesDeltaAtHeadP7() {
-        byte[] kf = Vp9.syntheticKeyframe(640, 360, new byte[]{0x11});
-        byte[] delta = Vp9.syntheticDelta(new byte[]{0x22});
+        byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{0x11});
+        byte[] delta = Vp9Fixtures.syntheticDelta(new byte[]{0x22});
 
         ReplayBuffer buf = new ReplayBuffer(1024 * 1024, 3);
         assertEquals(0L, buf.push(kf));
@@ -201,8 +201,8 @@ class OpenWatchTest {
 
     @Test
     void replayBufferCaughtUpAckAndOversizedLoneKeyframe() {
-        byte[] kf = Vp9.syntheticKeyframe(640, 360, new byte[]{0x11});
-        byte[] delta = Vp9.syntheticDelta(new byte[]{0x22});
+        byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{0x11});
+        byte[] delta = Vp9Fixtures.syntheticDelta(new byte[]{0x22});
 
         // Caught-up server ack empties buffer without setting awaitingKeyframeAfterEviction:
         // subsequent delta is still buffered normally.
@@ -216,7 +216,7 @@ class OpenWatchTest {
 
         // Oversized lone keyframe exceeding maxBytes (min clamp is 64 KiB) is evicted immediately.
         ReplayBuffer smallBuf = new ReplayBuffer(64 * 1024, 10);
-        byte[] oversizedKf = Vp9.syntheticKeyframe(640, 360, new byte[70 * 1024]);
+        byte[] oversizedKf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[70 * 1024]);
         assertEquals(0L, smallBuf.push(oversizedKf));
         assertTrue(smallBuf.isEmpty(), "oversized lone keyframe exceeding maxBytes must be evicted");
         assertEquals(0, smallBuf.totalBytes());
@@ -235,7 +235,7 @@ class OpenWatchTest {
     void createStreamAttachesIdempotencyKeyAndOnlyRetries429And503N3() throws Exception {
         Protocol.StreamConfig cfg = Protocol.StreamConfig.of(
                 Protocol.Question.yesNo("door", "is the door open?")
-        ).withFps(5).withRes(640);
+        ).withRes(640);
 
         List<String> seenKeys = Collections.synchronizedList(new ArrayList<>());
         AtomicInteger attempts = new AtomicInteger();
@@ -354,7 +354,7 @@ class OpenWatchTest {
     void awaitWebSocketFutureClosesLateCompletingSocketOnTimeoutJv2() {
         CompletableFuture<WebSocket> future = new CompletableFuture<>();
         OpenWatchException err = assertThrows(OpenWatchException.class,
-                () -> OpenWatchStream.awaitWebSocketFuture(future, 25L));
+                () -> WebSocketTransport.awaitWebSocketFuture(future, 25L));
         assertEquals(OpenWatchException.ErrorCode.TRANSPORT, err.code());
 
         StubWebSocket lateSocket = new StubWebSocket();
@@ -385,13 +385,13 @@ class OpenWatchTest {
         })) {
             Protocol.StreamConfig cfg = Protocol.StreamConfig.of(
                     Protocol.Question.yesNo("door", "is the door open?")
-            ).withFps(5).withRes(640);
+            ).withRes(640);
             try (OpenWatchClient client = new OpenWatchClient("test-key", srv.baseUrl());
                  OpenWatchStream stream = client.connect(cfg)) {
                 assertTrue(thirdAttach.await(8, TimeUnit.SECONDS),
                         "idle stream should survive second drop after hold_seconds and reach 3rd attach");
 
-                stream.sendVp9(Vp9.syntheticKeyframe(640, 360, new byte[]{1}));
+                stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
                 Optional<Protocol.FrameResult> r0 = stream.receiveResult(5_000);
                 assertTrue(r0.isPresent() && r0.get().seq() == 0L);
                 assertEquals(OpenWatchStream.State.OPEN, stream.state());
@@ -412,10 +412,10 @@ class OpenWatchTest {
         })) {
             Protocol.StreamConfig cfg = Protocol.StreamConfig.of(
                     Protocol.Question.yesNo("door", "is the door open?")
-            ).withFps(5).withRes(640);
+            ).withRes(640);
             try (OpenWatchClient client = new OpenWatchClient("test-key", srv.baseUrl());
                  OpenWatchStream stream = client.connect(cfg)) {
-                stream.sendVp9(Vp9.syntheticKeyframe(640, 360, new byte[]{1}));
+                stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
                 Optional<Protocol.FrameResult> r0 = stream.receiveResult(5_000);
                 assertTrue(r0.isPresent() && r0.get().seq() == 0L,
                         "stream must remain healthy after unknown server message types");
@@ -432,7 +432,7 @@ class OpenWatchTest {
         })) {
             Protocol.StreamConfig cfg = Protocol.StreamConfig.of(
                     Protocol.Question.yesNo("door", "is the door open?")
-            ).withFps(5).withRes(640);
+            ).withRes(640);
             try (OpenWatchClient client = new OpenWatchClient("test-key", srv.baseUrl());
                  OpenWatchStream stream = client.connect(cfg)) {
                 OpenWatchException err = assertThrows(OpenWatchException.class, () -> stream.receiveResult(5_000));

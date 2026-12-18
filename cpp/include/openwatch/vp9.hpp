@@ -39,18 +39,13 @@ bool is_vp9_keyframe(const std::vector<uint8_t>& bytes);
 std::vector<uint8_t> encode_v2_frame(uint64_t seq, const uint8_t* vp9_data, size_t vp9_len, uint64_t t_ms = 0);
 std::vector<uint8_t> encode_v2_frame(uint64_t seq, const std::vector<uint8_t>& vp9_bytes, uint64_t t_ms = 0);
 
-/// Decode a Span-03 protocol v2 binary WebSocket frame into (seq, vp9_bytes).
-std::pair<uint64_t, std::vector<uint8_t>> decode_v2_frame(const uint8_t* payload, size_t len);
-std::pair<uint64_t, std::vector<uint8_t>> decode_v2_frame(const std::vector<uint8_t>& payload);
+struct V2Frame {
+    uint64_t seq;
+    uint64_t t_ms;
+    std::vector<uint8_t> vp9;
+};
 
-/// Generate a minimal valid VP9 profile 0 keyframe (useful for testing and probing).
-std::vector<uint8_t> synthetic_vp9_keyframe(
-    uint16_t width,
-    uint16_t height,
-    const std::vector<uint8_t>& extra = {}
-);
-
-/// Generate a minimal valid VP9 profile 0 inter (delta) frame.
-std::vector<uint8_t> synthetic_vp9_delta(const std::vector<uint8_t>& extra = {});
+V2Frame decode_v2_frame(const uint8_t* payload, size_t len);
+V2Frame decode_v2_frame(const std::vector<uint8_t>& payload);
 
 } // namespace openwatch

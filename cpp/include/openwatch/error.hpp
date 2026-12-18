@@ -2,8 +2,6 @@
 
 #include "openwatch/close_codes.hpp"
 
-#include <nlohmann/json.hpp>
-
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -171,64 +169,6 @@ private:
 
 using Error = OpenWatchError;
 
-inline OpenWatchError error_from_http(int status, const std::string& body) {
-    try {
-        auto parsed = nlohmann::json::parse(body);
-        if (parsed.is_object() && parsed.contains("error")) {
-            const auto& err_val = parsed["error"];
-            if (err_val.is_string()) {
-                std::string code_str = err_val.get<std::string>();
-                std::string msg = parsed.contains("message") && parsed["message"].is_string()
-                    ? parsed["message"].get<std::string>()
-                    : code_str;
-                return OpenWatchError(
-                    error_code_from_api(code_str, status),
-                    "HTTP " + std::to_string(status) + " (" + code_str + "): " + msg,
-                    status,
-                    std::nullopt,
-                    code_str,
-                    is_retryable_http_status(status)
-                );
-            }
-            if (err_val.is_object()) {
-                std::string code_str = err_val.contains("code") && err_val["code"].is_string()
-                    ? err_val["code"].get<std::string>()
-                    : "";
-                std::string msg = err_val.contains("message") && err_val["message"].is_string()
-                    ? err_val["message"].get<std::string>()
-                    : body;
-                return OpenWatchError(
-                    error_code_from_api(code_str, status),
-                    "HTTP " + std::to_string(status) + ": " + msg,
-                    status,
-                    std::nullopt,
-                    code_str,
-                    is_retryable_http_status(status)
-                );
-            }
-        }
-    } catch (...) {
-        // Fall through to plain text formatting.
-    }
-
-    std::string trimmed = body;
-    while (!trimmed.empty() && (trimmed.back() == '\n' || trimmed.back() == '\r' || trimmed.back() == ' ')) {
-        trimmed.pop_back();
-    }
-    if (trimmed.size() > 300) {
-        trimmed.resize(300);
-    }
-    std::string msg = trimmed.empty()
-        ? ("HTTP " + std::to_string(status))
-        : ("HTTP " + std::to_string(status) + ": " + trimmed);
-    return OpenWatchError(
-        error_code_from_api("", status),
-        msg,
-        status,
-        std::nullopt,
-        {},
-        is_retryable_http_status(status)
-    );
-}
+OpenWatchError error_from_http(int status, const std::string& body);
 
 } // namespace openwatch

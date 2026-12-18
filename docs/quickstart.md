@@ -42,6 +42,19 @@ try {
 
 The timeout is in seconds in Python and milliseconds in TypeScript. For continuous video, run a consumer alongside your capture loop. See [local VP9](guides/local-vp9.md) and [browser authentication](guides/browser-proxy.md).
 
+## Migrating from alpha.7 to the development branch
+
+| Removed API | Migration |
+|---|---|
+| Python and TypeScript `Watch` classes and string parsers | Pass the same [question objects](concepts/watches.md) to the stream, signals and verifiers. Use `id` for the question ID. |
+| Stream configuration `fps` and stream FPS getters | Set the capture rate on the source or encoder. Use frame timestamps for playback time. |
+| Python `GStreamerVp9Source` and `ExistingVideo` | Use [Vp9Source](guides/vp9-source.md) for local video capture. |
+| Legacy `AskResult` wrapper | Return one v2 answer directly from your [verification provider](concepts/features.md). |
+| Python and TypeScript frame sources, frame buses and ring buffers | Use your own [image capture loop](guides/sources-and-formats.md) or stream files and RTSP with [Vp9Source](guides/vp9-source.md). |
+| Python JSONL recording and offline replay | Read existing v1 files with alpha.7. Save new results in your application using `stream.results()`. Automatic VP9 retransmission on reconnect is unchanged. |
+
+The REST path remains `/v1/streams`. The stream protocol version is 2.
+
 ## Upgrading from alpha.6
 
 Upgrade the gateway before upgrading your SDK. Keep alpha.6 installed while using a gateway that only supports the previous frame header.

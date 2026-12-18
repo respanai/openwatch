@@ -173,7 +173,7 @@ public final class OpenWatchClient implements AutoCloseable {
         FilterEngine engine = new FilterEngine(config.questions(), filters);
         Protocol.CreateStreamResponse created = createStream(config);
         try {
-            return OpenWatchStream.attach(this, http, config, created, engine);
+            return OpenWatchStream.attach(this, http, created, engine);
         } catch (RuntimeException err) {
             try {
                 deleteStreamBestEffort(created.id());

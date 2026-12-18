@@ -59,7 +59,48 @@ async def test_verdict_reaches_timeline(require: bool, passed: bool) -> None:
 
 async def test_verification_error_is_visible() -> None:
     filters = engine("yes_no")
-    filters.signal("door").verify("yes_no:Still open?", require=True)
+    filters.signal("door").verify(
+        {"id": "check", "text": "Still open?", "type": "yes_no"}, require=True
+    )
     with pytest.raises(OpenWatchError, match="no provider"):
         await filters.process_verified(result("yes_no"), Context())
     assert not filters.timeline.events()
+
+
+@pytest.mark.parametrize("require", [True, False])
+async def test_throttle_counts_only_published_moments(require: bool) -> None:
+    filters = FilterEngine(
+        [{"id": "door", "type": "moment", "text": "Open?"}], {"door": {"throttle": 5}}
+    )
+    calls: list[float] = []
+
+    async def check(event: SignalEvent, context: VerifierContext) -> Verification:
+        calls.append(event.t)
+        return Verification(passed=event.t > 1, source="test")
+
+    filters.signal("door").verify(check, require=require)
+    for t in [1, 2, 3, 4, 7]:
+        await filters.process_verified(result("moment", bool(t % 2), t), Context())
+    assert calls == ([1, 3] if require else [1, 7])
+    assert [event.t for event in filters.timeline.events()] == ([3] if require else [1, 7])
+
+
+async def test_verify_with_v2_question_and_answer() -> None:
+    filters = engine("yes_no")
+    check = {"id": "again", "type": "yes_no", "text": "Still open?"}
+
+    class Provider(Context):
+        async def ask(self, question: Any) -> Any:
+            assert question == check
+            return {"question": "again", "value": {"yes_no": True}, "confidence": 0.8}
+
+    filters.signal("door").verify(check, min_conf=0.7, require=True)
+    events = await filters.process_verified(result("yes_no"), Provider())
+    assert events[0].verification == Verification(
+        passed=True, answer=True, conf=0.8, detail="Still open?", source="test ask"
+    )
+
+
+def test_count_does_not_support_onset_verification() -> None:
+    with pytest.raises(TypeError, match="state or moment"):
+        engine("count").signal("door").verify({"id": "check", "type": "yes_no", "text": "Open?"})

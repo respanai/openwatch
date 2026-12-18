@@ -1,4 +1,4 @@
-# Verification, timelines and replay
+# Verification and timelines
 
 ## Verify an event
 
@@ -27,17 +27,8 @@ With required verification, a rejection suppresses the onset and its matching st
 
 For question-based checks, supply an application context with `ask` through `verifier_context` or `verifierContext` when connecting. Protocol v2 has no built-in follow-up endpoint.
 
+On the development branch, pass a [question](watches.md) to `verify`. The provider receives that question and returns a single v2 answer such as `{"question":"door","value":{"yes_no":true},"confidence":0.92}`. The question ID and value kind must match. A required verification that rejects a moment leaves the throttle available for the next occurrence.
+
 ## Inspect the timeline
 
 Use `stream.timeline.to_text()` in Python or `stream.timeline.toText()` in TypeScript to summarize changes. Use `stream.timeline.events()` to inspect admitted events.
-
-## Replay a recording in Python
-
-The [robot example](../../python/examples/robot_success.py) can record answers as JSONL. Run the following from the Python directory to compare debounce settings without sending the video again.
-
-```sh
-python examples/robot_success.py clip.mp4 --record runs/robot.jsonl
-python examples/replay_tuning.py runs/robot.jsonl --watch inside --debounce 0.2 0.6 1.5
-```
-
-This local analysis is separate from [VP9 replay during reconnect](../reference/spec.md).

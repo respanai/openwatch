@@ -7,12 +7,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar
 
-from ..events import SessionEvent, SignalEvent
+from ..events import SignalEvent
 from ..observations import Observation
-from ..watches import Watch, WatchLike
+from ..questions import question_kind
 
 if TYPE_CHECKING:
-    from ..client import Answer
     from .verify import Verifier
 
 __all__ = ["EventSelector", "Signal"]
@@ -31,7 +30,7 @@ class EventSelector(Generic[S]):
     name: str
     predicate: Callable[[S], bool] | None = None
 
-    def matches(self, event: SessionEvent) -> bool:
+    def matches(self, event: SignalEvent) -> bool:
         if not isinstance(event, self.kind) or event.name != self.name:
             return False
         return self.predicate is None or self.predicate(event)
@@ -49,25 +48,26 @@ class EventSelector(Generic[S]):
 
 
 class Signal(ABC):
-    """Turns one watch's observations into lifecycle events.
+    """Turns one question's observations into lifecycle events.
 
     Signals are pure and synchronous: feed observations in time order through
-    :meth:`update`, call :meth:`finish` at the end. The same signal code runs
-    live in a session and offline in :func:`openwatch.recording.replay`.
+    :meth:`update`, call :meth:`finish` at the end.
     """
 
-    def __init__(self, watch: Watch) -> None:
-        self.watch = watch
+    def __init__(self, question: Mapping[str, Any]) -> None:
+        self.question = dict(question)
+        self.kind = question_kind(question)
+        self._name = str(question["id"]).strip()
         self.last: Observation | None = None
         self.verifier: Verifier | None = None
         self.require_verification = False
 
     def verify(
         self,
-        check: WatchLike | Verifier,
+        check: Mapping[str, Any] | Verifier,
         *,
         require: bool = False,
-        accept: Callable[[Answer], bool] | None = None,
+        accept: Callable[[Mapping[str, Any]], bool] | None = None,
         min_conf: float | None = None,
     ) -> Self:
         """Get a second opinion before handlers see this signal's onset events.
@@ -79,25 +79,43 @@ class Signal(ABC):
         """
         from .verify import AskVerifier
 
-        if isinstance(check, (str, Watch, Mapping)):
+        if self.kind not in ("yes_no", "choice", "moment"):
+            raise TypeError("verification requires a state or moment signal")
+
+        if isinstance(check, Mapping):
             self.verifier = AskVerifier(check, accept=accept, min_conf=min_conf)
-        else:
+        elif callable(check):
             if accept is not None or min_conf is not None:
                 raise TypeError("accept/min_conf apply to question checks only")
-            self.verifier = check  # pyright: ignore[reportAttributeAccessIssue]
+            self.verifier = check
+        else:
+            raise TypeError("expected a v2 question or verifier")
         self.require_verification = require
         return self
 
     @property
     def name(self) -> str:
-        return self.watch.name
+        return self._name
+
+    @property
+    @abstractmethod
+    def current_value(self) -> Any:
+        """Snapshot of the current filtered value."""
+
+    def can_deliver(self, t: float) -> bool:
+        """Check delivery eligibility without consuming a rate-limit slot."""
+        return True
+
+    def admit(self, t: float) -> bool:
+        """Commit delivery after verification."""
+        return True
 
     @abstractmethod
     def update(self, observation: Observation) -> list[SignalEvent]:
         """Consume one observation and return the events it caused."""
 
     def finish(self, reason: str = "session_ended") -> list[SignalEvent]:
-        """Close any open state (end of session or recording)."""
+        """Close any open state when the stream ends."""
         return []
 
     @abstractmethod
@@ -105,9 +123,9 @@ class Signal(ABC):
         """Forget all state (e.g. after the model's memory restarted)."""
 
     def options(self) -> dict[str, Any]:
-        """Configuration, for recordings and reprs."""
+        """Configuration used by the signal representation."""
         return {}
 
     def __repr__(self) -> str:
         opts = ", ".join(f"{k}={v!r}" for k, v in self.options().items())
-        return f"{type(self).__name__}({self.watch!r}{', ' + opts if opts else ''})"
+        return f"{type(self).__name__}({self.question!r}{', ' + opts if opts else ''})"

@@ -2,8 +2,7 @@
 
 Pure Rust async SDK for the **Span-03 protocol v2** real-time video intelligence API (`/v1/streams`).
 
-For RTSP cameras or files, see the [VP9 source guide](../guides/vp9-source.md)
-for the optional native GStreamer worker and FFmpeg fallback.
+For RTSP cameras or files, use [`Vp9Source`](../guides/vp9-source.md#rust). It tries the native GStreamer worker first and falls back to FFmpeg if needed before the first frame.
 
 Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.7) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
 
@@ -18,8 +17,6 @@ Extract the matching [media archive](https://github.com/respanai/openwatch/relea
 
 `OpenWatchClient::new(key, None)` reads `OPENWATCH_BASE_URL`
 and defaults to `https://gateway.respan.ai`. A nonblank URL passed as the second argument takes precedence.
-
-To stream a file or camera, run the [FFmpeg example](../../rust/openwatch-core/examples/stream_vp9.rs) with the [local VP9 guide](../guides/local-vp9.md).
 
 ### 1. Streaming raw VP9 frames (`send_vp9`)
 

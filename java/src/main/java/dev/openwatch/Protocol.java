@@ -16,7 +16,6 @@ import java.util.Set;
 public final class Protocol {
     public static final String DEFAULT_BASE_URL = "https://gateway.respan.ai";
     public static final String DEFAULT_MODEL = "span-03";
-    public static final int DEFAULT_FPS = 5;
     public static final int DEFAULT_RES = 640;
     public static final long DEFAULT_HOLD_SECONDS = 60L;
     public static final int MIN_CHOICE_OPTIONS = 2;
@@ -321,7 +320,6 @@ public final class Protocol {
      */
     public static final class StreamConfig {
         private final String model;
-        private final int fps;
         private final int res;
         private final List<Question> questions;
         private final Map<String, Integer> answersPerS;
@@ -329,14 +327,12 @@ public final class Protocol {
 
         public StreamConfig(
                 String model,
-                int fps,
                 int res,
                 List<Question> questions,
                 Map<String, Integer> answersPerS,
                 Map<String, Object> metadata
         ) {
             this.model = model != null ? model : DEFAULT_MODEL;
-            this.fps = fps;
             this.res = res;
             this.questions = questions == null ? List.of() : List.copyOf(questions);
             this.answersPerS = answersPerS == null ? Map.of() : Map.copyOf(answersPerS);
@@ -344,7 +340,7 @@ public final class Protocol {
         }
 
         public static StreamConfig of(List<Question> questions) {
-            return new StreamConfig(DEFAULT_MODEL, DEFAULT_FPS, DEFAULT_RES, questions, Map.of(), Map.of());
+            return new StreamConfig(DEFAULT_MODEL, DEFAULT_RES, questions, Map.of(), Map.of());
         }
 
         public static StreamConfig of(Question... questions) {
@@ -352,32 +348,24 @@ public final class Protocol {
         }
 
         public StreamConfig withModel(String model) {
-            return new StreamConfig(model, fps, res, questions, answersPerS, metadata);
-        }
-
-        public StreamConfig withFps(int fps) {
-            return new StreamConfig(model, fps, res, questions, answersPerS, metadata);
+            return new StreamConfig(model, res, questions, answersPerS, metadata);
         }
 
         public StreamConfig withRes(int res) {
-            return new StreamConfig(model, fps, res, questions, answersPerS, metadata);
+            return new StreamConfig(model, res, questions, answersPerS, metadata);
         }
 
         /** @hidden */
         public StreamConfig withAnswersPerS(Map<String, Integer> answersPerS) {
-            return new StreamConfig(model, fps, res, questions, answersPerS, metadata);
+            return new StreamConfig(model, res, questions, answersPerS, metadata);
         }
 
         public StreamConfig withMetadata(Map<String, Object> metadata) {
-            return new StreamConfig(model, fps, res, questions, answersPerS, metadata);
+            return new StreamConfig(model, res, questions, answersPerS, metadata);
         }
 
         public String model() {
             return model;
-        }
-
-        public int fps() {
-            return fps;
         }
 
         public int res() {
@@ -407,10 +395,6 @@ public final class Protocol {
                         || entry.getValue() < 0 || entry.getValue() > 255) {
                     throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "invalid per-kind rates");
                 }
-            }
-            if (fps <= 0 || fps > 255) {
-                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
-                        "fps must be in 1..255");
             }
             if (res <= 0 || res > 65535) {
                 throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
@@ -461,7 +445,6 @@ public final class Protocol {
         public static StreamConfig fromMap(Map<String, Object> map) {
             String model = Json.asString(map.get("model"));
             if (model == null) model = DEFAULT_MODEL;
-            Integer fps = Json.asInt(map.get("fps"));
             Integer res = Json.asInt(map.get("res"));
             Map<String, Integer> aps = new LinkedHashMap<>();
             if (map.containsKey("answers_per_s")) {
@@ -490,7 +473,6 @@ public final class Protocol {
             Map<String, Object> meta = Json.asMap(map.get("metadata"));
             return new StreamConfig(
                     model,
-                    fps != null ? fps : DEFAULT_FPS,
                     res != null ? res : DEFAULT_RES,
                     qs,
                     aps,
@@ -555,124 +537,119 @@ public final class Protocol {
     /**
      * One question's answer on a single frame.
      */
-    public static final class Answer {
-        private final String question;
-        private final Kind kind;
-        private final Object value;
-        private final double confidence;
-        private final Heatmap heatmap;
+    public sealed interface Answer {
+        String question();
+        Kind kind();
+        Object value();
+        double confidence();
+        Heatmap heatmap();
 
-        public Answer(String question, Kind kind, Object value, double confidence, Heatmap heatmap) {
-            this.question = Objects.requireNonNull(question, "question");
-            this.kind = Objects.requireNonNull(kind, "kind");
-            this.value = value;
-            this.confidence = confidence;
-            this.heatmap = heatmap;
+        private OpenWatchException mismatch(String expected) {
+            return new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                    "answer '" + question() + "' is not " + expected);
+        }
+
+        default boolean asBoolean() { throw mismatch("a boolean"); }
+        default double asCount() { throw mismatch("a count"); }
+        default String asChoice() { throw mismatch("a choice"); }
+        default List<Point> asPoints() { throw mismatch("points"); }
+        default List<Rect> asBoxes() { throw mismatch("boxes"); }
+
+        record YesNo(String question, Boolean value, double confidence, Heatmap heatmap) implements Answer {
+            public YesNo {
+                Objects.requireNonNull(question, "question");
+                Objects.requireNonNull(value, "value");
+            }
+
+            @Override public Kind kind() { return Kind.YES_NO; }
+            @Override public boolean asBoolean() { return value; }
+        }
+
+        record Choice(String question, String value, double confidence, Heatmap heatmap) implements Answer {
+            public Choice {
+                Objects.requireNonNull(question, "question");
+                Objects.requireNonNull(value, "value");
+            }
+
+            @Override public Kind kind() { return Kind.CHOICE; }
+            @Override public String asChoice() { return value; }
+        }
+
+        record Count(String question, Double value, double confidence, Heatmap heatmap) implements Answer {
+            public Count {
+                Objects.requireNonNull(question, "question");
+                Objects.requireNonNull(value, "value");
+            }
+
+            @Override public Kind kind() { return Kind.COUNT; }
+            @Override public double asCount() { return value; }
+        }
+
+        record Moment(String question, Boolean value, double confidence, Heatmap heatmap) implements Answer {
+            public Moment {
+                Objects.requireNonNull(question, "question");
+                Objects.requireNonNull(value, "value");
+            }
+
+            @Override public Kind kind() { return Kind.MOMENT; }
+            @Override public boolean asBoolean() { return value; }
+        }
+
+        record Points(String question, List<Point> value, double confidence, Heatmap heatmap) implements Answer {
+            public Points {
+                Objects.requireNonNull(question, "question");
+                value = List.copyOf(value);
+            }
+
+            @Override public Kind kind() { return Kind.POINTS; }
+            @Override public List<Point> asPoints() { return value; }
+        }
+
+        record Boxes(String question, List<Rect> value, double confidence, Heatmap heatmap) implements Answer {
+            public Boxes {
+                Objects.requireNonNull(question, "question");
+                value = List.copyOf(value);
+            }
+
+            @Override public Kind kind() { return Kind.BOXES; }
+            @Override public List<Rect> asBoxes() { return value; }
         }
 
         public static Answer yesNo(String question, boolean value, double confidence) {
-            return new Answer(question, Kind.YES_NO, value, confidence, null);
+            return new YesNo(question, value, confidence, null);
         }
 
         public static Answer count(String question, double value, double confidence) {
-            return new Answer(question, Kind.COUNT, value, confidence, null);
+            return new Count(question, value, confidence, null);
         }
 
         public static Answer choice(String question, String value, double confidence) {
-            return new Answer(question, Kind.CHOICE, value, confidence, null);
+            return new Choice(question, value, confidence, null);
         }
 
         public static Answer points(String question, List<Point> points, double confidence, Heatmap heatmap) {
-            return new Answer(question, Kind.POINTS, points == null ? List.of() : List.copyOf(points), confidence, heatmap);
+            return new Points(question, points == null ? List.of() : points, confidence, heatmap);
         }
 
         public static Answer boxes(String question, List<Rect> boxes, double confidence, Heatmap heatmap) {
-            return new Answer(question, Kind.BOXES, boxes == null ? List.of() : List.copyOf(boxes), confidence, heatmap);
+            return new Boxes(question, boxes == null ? List.of() : boxes, confidence, heatmap);
         }
 
         public static Answer moment(String question, boolean fired, double confidence) {
-            return new Answer(question, Kind.MOMENT, fired, confidence, null);
+            return new Moment(question, fired, confidence, null);
         }
 
-        public String question() {
-            return question;
-        }
-
-        public Kind kind() {
-            return kind;
-        }
-
-        public Object value() {
-            return value;
-        }
-
-        public double confidence() {
-            return confidence;
-        }
-
-        public Heatmap heatmap() {
-            return heatmap;
-        }
-
-        public boolean asBoolean() {
-            if (value instanceof Boolean b) return b;
-            throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
-                    "answer '" + question + "' is not a boolean");
-        }
-
-        public double asCount() {
-            if (value instanceof Number n) return n.doubleValue();
-            throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
-                    "answer '" + question + "' is not a count");
-        }
-
-        public String asChoice() {
-            if (value instanceof String s) return s;
-            throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
-                    "answer '" + question + "' is not a choice");
-        }
-
-        @SuppressWarnings("unchecked")
-        public List<Point> asPoints() {
-            if (kind == Kind.POINTS && value instanceof List<?> l) {
-                return (List<Point>) l;
-            }
-            throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
-                    "answer '" + question + "' is not points");
-        }
-
-        @SuppressWarnings("unchecked")
-        public List<Rect> asBoxes() {
-            if (kind == Kind.BOXES && value instanceof List<?> l) {
-                return (List<Rect>) l;
-            }
-            throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
-                    "answer '" + question + "' is not boxes");
-        }
-
-        public Map<String, Object> toMap() {
+        default Map<String, Object> toMap() {
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("question", question);
-            Map<String, Object> valMap = new LinkedHashMap<>();
-            switch (kind) {
-                case YES_NO -> valMap.put("yes_no", value);
-                case COUNT -> valMap.put("count", value);
-                case CHOICE -> valMap.put("choice", value);
-                case MOMENT -> valMap.put("moment", value);
-                case POINTS -> {
-                    List<Map<String, Object>> pts = new ArrayList<>();
-                    for (Point p : asPoints()) pts.add(p.toMap());
-                    valMap.put("points", pts);
-                }
-                case BOXES -> {
-                    List<Map<String, Object>> bxs = new ArrayList<>();
-                    for (Rect r : asBoxes()) bxs.add(r.toMap());
-                    valMap.put("boxes", bxs);
-                }
-            }
-            m.put("value", valMap);
-            m.put("confidence", confidence);
-            m.put("heatmap", heatmap != null ? heatmap.toMap() : null);
+            m.put("question", question());
+            Object wireValue = switch (kind()) {
+                case POINTS -> asPoints().stream().map(Point::toMap).toList();
+                case BOXES -> asBoxes().stream().map(Rect::toMap).toList();
+                default -> value();
+            };
+            m.put("value", Map.of(kind().name().toLowerCase(java.util.Locale.ROOT), wireValue));
+            m.put("confidence", confidence());
+            m.put("heatmap", heatmap() != null ? heatmap().toMap() : null);
             return m;
         }
 
@@ -703,7 +680,7 @@ public final class Protocol {
                     throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
                             "answer '" + q + "' yes_no value must be a boolean");
                 }
-                return new Answer(q, Kind.YES_NO, b, conf, hm);
+                return new YesNo(q, b, conf, hm);
             }
             if (valMap.containsKey("count")) {
                 Double v = Json.asDouble(valMap.get("count"));
@@ -711,7 +688,7 @@ public final class Protocol {
                     throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
                             "answer '" + q + "' count value must be a number");
                 }
-                return new Answer(q, Kind.COUNT, v, conf, hm);
+                return new Count(q, v, conf, hm);
             }
             if (valMap.containsKey("choice")) {
                 String s = Json.asString(valMap.get("choice"));
@@ -719,7 +696,7 @@ public final class Protocol {
                     throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
                             "answer '" + q + "' choice value must be a string");
                 }
-                return new Answer(q, Kind.CHOICE, s, conf, hm);
+                return new Choice(q, s, conf, hm);
             }
             if (valMap.containsKey("moment")) {
                 Boolean b = Json.asBoolean(valMap.get("moment"));
@@ -727,7 +704,7 @@ public final class Protocol {
                     throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
                             "answer '" + q + "' moment value must be a boolean");
                 }
-                return new Answer(q, Kind.MOMENT, b, conf, hm);
+                return new Moment(q, b, conf, hm);
             }
             if (valMap.containsKey("points")) {
                 List<Object> arr = Json.asList(valMap.get("points"));
@@ -744,7 +721,7 @@ public final class Protocol {
                     }
                     pts.add(Point.fromMap(pm));
                 }
-                return new Answer(q, Kind.POINTS, List.copyOf(pts), conf, hm);
+                return new Points(q, pts, conf, hm);
             }
             if (valMap.containsKey("boxes")) {
                 List<Object> arr = Json.asList(valMap.get("boxes"));
@@ -761,7 +738,7 @@ public final class Protocol {
                     }
                     rects.add(Rect.fromMap(rm));
                 }
-                return new Answer(q, Kind.BOXES, List.copyOf(rects), conf, hm);
+                return new Boxes(q, rects, conf, hm);
             }
             throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
                     "unknown answer value variant for '" + q + "': " + valMap.keySet());

@@ -1,14 +1,8 @@
 package dev.openwatch;
 
-import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
-import java.net.http.WebSocketHandshakeException;
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -16,14 +10,11 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
+
+import static dev.openwatch.WebSocketTransport.*;
 
 /**
  * Thread-safe Span-03 v2 live WebSocket stream with explicit connection state machine,
@@ -62,13 +53,6 @@ public final class OpenWatchStream implements AutoCloseable {
             return wireName;
         }
     }
-
-    private sealed interface LoopEvent permits SendFrame, SendEnd, WsText, WsClosed, WsError {}
-    private record SendFrame(Long seq, byte[] encoded) implements LoopEvent {}
-    private record SendEnd(CountDownLatch done) implements LoopEvent {}
-    private record WsText(WebSocket ws, String text) implements LoopEvent {}
-    private record WsClosed(WebSocket ws, int code, String reason) implements LoopEvent {}
-    private record WsError(WebSocket ws, Throwable error) implements LoopEvent {}
 
     private static final class ResultItem {
         static final ResultItem END = new ResultItem(null, null, true);
@@ -111,7 +95,6 @@ public final class OpenWatchStream implements AutoCloseable {
     private final OpenWatchClient client;
     private final HttpClient http;
     private final Protocol.CreateStreamResponse created;
-    private final int fps;
 
     private final Object stateLock = new Object();
     private final Map<String, Long> droppedFrames = new java.util.HashMap<>();
@@ -149,7 +132,6 @@ public final class OpenWatchStream implements AutoCloseable {
     private OpenWatchStream(
             OpenWatchClient client,
             HttpClient http,
-            Protocol.StreamConfig config,
             Protocol.CreateStreamResponse created,
             FilterEngine engine,
             WebSocket initialWs,
@@ -158,7 +140,6 @@ public final class OpenWatchStream implements AutoCloseable {
         this.client = client;
         this.http = http;
         this.created = created;
-        this.fps = Math.max(1, config.fps());
         this.engine = engine;
         this.replay.applyServerAck(initialServerAck);
         this.workerThread = new Thread(() -> runLoop(initialWs), "openwatch-ws-" + created.id());
@@ -169,101 +150,18 @@ public final class OpenWatchStream implements AutoCloseable {
     static OpenWatchStream attach(
             OpenWatchClient client,
             HttpClient http,
-            Protocol.StreamConfig config,
             Protocol.CreateStreamResponse created,
             FilterEngine engine
     ) {
         String url = buildWsAttachUrl(created.wsUrl(), created.token(), 0L);
-        LinkedBlockingQueue<LoopEvent> stagingQueue = new LinkedBlockingQueue<>();
-        CompletableFuture<LoopEvent> initialMsg = new CompletableFuture<>();
-        StreamListener listener = new StreamListener(stagingQueue, initialMsg);
-
-        WebSocket ws = connectWebSocket(http, url, listener, WS_CONNECT_TIMEOUT);
-
-        // P5: Wait for initial server ack (ws_initial_ack) before transitioning connecting -> open.
-        LoopEvent first;
-        try {
-            first = initialMsg.get(WS_CONNECT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
-        } catch (TimeoutException e) {
-            initialMsg.cancel(true);
-            closeQuietly(ws);
-            throw new OpenWatchException(
-                    OpenWatchException.ErrorCode.TRANSPORT,
-                    "timed out waiting for initial server ack",
-                    e
-            );
-        } catch (InterruptedException e) {
-            initialMsg.cancel(true);
-            closeQuietly(ws);
-            Thread.currentThread().interrupt();
-            throw new OpenWatchException(
-                    OpenWatchException.ErrorCode.TRANSPORT,
-                    "interrupted waiting for initial server ack",
-                    e
-            );
-        } catch (ExecutionException e) {
-            closeQuietly(ws);
-            Throwable cause = e.getCause();
-            throw new OpenWatchException(
-                    OpenWatchException.ErrorCode.TRANSPORT,
-                    "failed waiting for initial server ack: " + (cause != null ? cause.getMessage() : e.getMessage()),
-                    cause != null ? cause : e
-            );
-        }
-
-        long initialServerAck;
-        if (first instanceof WsText wt) {
-            try {
-                Map<String, Object> msg = Json.parseObject(wt.text());
-                String type = Json.asString(msg.get("type"));
-                if (!"ack".equals(type)) {
-                    throw new OpenWatchException(
-                            OpenWatchException.ErrorCode.PROTOCOL,
-                            "expected initial server ack, got message type '" + type + "'"
-                    );
-                }
-                Long seqObj = Json.asLong(msg.get("seq"));
-                if (seqObj == null || seqObj < 0L) {
-                    throw new OpenWatchException(
-                            OpenWatchException.ErrorCode.PROTOCOL,
-                            "initial server ack missing valid seq"
-                    );
-                }
-                initialServerAck = seqObj;
-            } catch (OpenWatchException e) {
-                closeQuietly(ws);
-                throw e;
-            }
-        } else if (first instanceof WsClosed wc) {
-            closeQuietly(ws);
-            throw OpenWatchException.fromWsClose(wc.code(), wc.reason());
-        } else if (first instanceof WsError we) {
-            closeQuietly(ws);
-            Throwable err = we.error();
-            throw new OpenWatchException(
-                    OpenWatchException.ErrorCode.TRANSPORT,
-                    "WebSocket error before initial ack: " + (err != null ? err.getMessage() : "unknown"),
-                    err
-            );
-        } else {
-            closeQuietly(ws);
-            throw new OpenWatchException(
-                    OpenWatchException.ErrorCode.PROTOCOL,
-                    "unexpected event before initial server ack"
-            );
-        }
-
-        OpenWatchStream stream = new OpenWatchStream(client, http, config, created, engine, ws, initialServerAck);
-        listener.bindTarget(stream.loopQueue);
+        Attachment attachment = connectAndAwaitAck(http, url, System.nanoTime() + WS_CONNECT_TIMEOUT.toNanos(), false);
+        OpenWatchStream stream = new OpenWatchStream(client, http, created, engine, attachment.socket(), attachment.ack());
+        attachment.listener().bindTarget(stream.loopQueue);
         return stream;
     }
 
     public String streamId() {
         return created.id();
-    }
-
-    public int fps() {
-        return fps;
     }
 
     /**
@@ -440,31 +338,31 @@ public final class OpenWatchStream implements AutoCloseable {
     }
 
     public Map<String, Object> values() {
-        synchronized (stateLock) {
+        synchronized (engine) {
             return engine.values();
         }
     }
 
     public String valuesJson() {
-        synchronized (stateLock) {
+        synchronized (engine) {
             return engine.valuesJson();
         }
     }
 
     public List<FilterEngine.StreamEvent> events() {
-        synchronized (stateLock) {
+        synchronized (engine) {
             return engine.events();
         }
     }
 
     public String eventsJson() {
-        synchronized (stateLock) {
+        synchronized (engine) {
             return engine.eventsJson();
         }
     }
 
     public String timelineText() {
-        synchronized (stateLock) {
+        synchronized (engine) {
             return engine.timelineText();
         }
     }
@@ -708,126 +606,51 @@ public final class OpenWatchStream implements AutoCloseable {
                         if (imageBase > 0) {
                             reconnectUrl += "&image_base=" + imageBase + "&image_elapsed_ms=" + elapsedMs();
                         }
-                        CompletableFuture<LoopEvent> firstMsg = new CompletableFuture<>();
-                        StreamListener listener = new StreamListener(loopQueue, firstMsg);
-
-                        WebSocket newWs;
+                        Attachment attachment;
                         try {
-                            long connectRemainMs = Math.max(500L, Math.min(
-                                    WS_CONNECT_TIMEOUT.toMillis(),
-                                    TimeUnit.NANOSECONDS.toMillis(reconnectDeadlineNanos - System.nanoTime())
-                            ));
-                            newWs = connectWebSocket(http, reconnectUrl, listener, Duration.ofMillis(connectRemainMs));
+                            long deadline = Math.min(reconnectDeadlineNanos, System.nanoTime() + WS_CONNECT_TIMEOUT.toNanos());
+                            attachment = connectAndAwaitAck(http, reconnectUrl, deadline, true);
                         } catch (OpenWatchException e) {
                             if (!e.isRetryable()) {
                                 fatalErr = e;
                                 break;
                             }
+                            if (Thread.currentThread().isInterrupted()) break;
                             continue;
                         }
-
-                        // Wait for server's initial ack (or permanent close code) on the new socket.
-                        LoopEvent first;
-                        try {
-                            long waitMs = Math.max(100L, Math.min(
-                                    5_000L,
-                                    TimeUnit.NANOSECONDS.toMillis(reconnectDeadlineNanos - System.nanoTime())
-                            ));
-                            first = firstMsg.get(waitMs, TimeUnit.MILLISECONDS);
-                        } catch (TimeoutException | ExecutionException e) {
-                            firstMsg.cancel(true);
-                            closeQuietly(newWs);
-                            continue;
-                        } catch (InterruptedException e) {
-                            firstMsg.cancel(true);
-                            Thread.currentThread().interrupt();
-                            closeQuietly(newWs);
+                        if (attachment == null) {
+                            cleanEnded = true;
                             break;
                         }
-
-                        if (first instanceof WsText wt) {
-                            Map<String, Object> msg;
-                            try {
-                                msg = Json.parseObject(wt.text());
-                            } catch (OpenWatchException e) {
-                                closeQuietly(newWs);
-                                fatalErr = e;
-                                break;
+                        WebSocket newWs = attachment.socket();
+                        try {
+                            List<ReplayBuffer.BufferedFrame> frames;
+                            synchronized (stateLock) {
+                                replay.applyServerAck(attachment.ack());
+                                frames = replay.framesFrom(attachment.ack());
                             }
-                            String type = Json.asString(msg.get("type"));
-                            if ("ack".equals(type)) {
-                                Long ackSeqObj = Json.asLong(msg.get("seq"));
-                                if (ackSeqObj == null || ackSeqObj < 0L) {
-                                    closeQuietly(newWs);
-                                    fatalErr = new OpenWatchException(
-                                            OpenWatchException.ErrorCode.PROTOCOL,
-                                            "reattach server ack missing valid seq"
-                                    );
+                            boolean sent = true;
+                            for (ReplayBuffer.BufferedFrame frame : frames) {
+                                if (isStopping() || !sendBinarySync(newWs,
+                                        Vp9.encodeV2Frame(frame.seq(), frame.vp9(), frame.tMs()))) {
+                                    sent = false;
                                     break;
                                 }
-                                long ackSeq = ackSeqObj;
-                                List<byte[]> toReplay = new ArrayList<>();
-                                Long maxSeq = null;
-                                synchronized (stateLock) {
-                                    replay.applyServerAck(ackSeq);
-                                    List<ReplayBuffer.BufferedFrame> frames = replay.framesFrom(ackSeq);
-                                    for (ReplayBuffer.BufferedFrame f : frames) {
-                                        toReplay.add(Vp9.encodeV2Frame(f.seq(), f.vp9(), f.tMs()));
-                                        maxSeq = f.seq();
-                                    }
-                                }
-                                boolean sendOk = true;
-                                for (byte[] encoded : toReplay) {
-                                    if (!sendBinarySync(newWs, encoded)) {
-                                        sendOk = false;
-                                        break;
-                                    }
-                                }
-                                if (sendOk) {
-                                    currentWs = newWs;
-                                    lastAttachedNanos = System.nanoTime();
-                                    if (maxSeq != null) {
-                                        replayedUpTo = (replayedUpTo == null) ? maxSeq : Math.max(replayedUpTo, maxSeq);
-                                    }
-                                    // P3: Only reset persistent deadline if forward progress was made.
-                                    if (ackSeq > preDropServerAck) {
-                                        reconnectDeadlineNanos = null;
-                                    }
-                                    transitionState(State.OPEN);
-                                    reconnected = true;
-                                    break;
-                                } else {
-                                    closeQuietly(newWs);
-                                }
-                            } else if ("ended".equals(type)) {
-                                closeQuietly(newWs);
-                                transitionClosed();
-                                cleanEnded = true;
-                                break;
-                            } else {
-                                closeQuietly(newWs);
-                                fatalErr = new OpenWatchException(
-                                        OpenWatchException.ErrorCode.PROTOCOL,
-                                        "unexpected server message during reattach: " + type
-                                );
-                                break;
                             }
-                        } else if (first instanceof WsClosed wc) {
-                            closeQuietly(newWs);
-                            CloseCodes.CloseAction action = CloseCodes.classify(wc.code());
-                            if (action == CloseCodes.CloseAction.CLEAN_END) {
-                                transitionClosed();
-                                cleanEnded = true;
-                                break;
+                            if (!sent) continue;
+                            if (!frames.isEmpty()) {
+                                long maxSeq = frames.get(frames.size() - 1).seq();
+                                replayedUpTo = replayedUpTo == null ? maxSeq : Math.max(replayedUpTo, maxSeq);
                             }
-                            if (!action.isRetryable()) {
-                                fatalErr = OpenWatchException.fromWsClose(wc.code(), wc.reason());
-                                break;
-                            }
-                            // Retryable close code: continue against persistent deadline.
-                        } else {
-                            // WsError: retry against persistent deadline.
-                            closeQuietly(newWs);
+                            currentWs = newWs;
+                            attachment.listener().bindTarget(loopQueue);
+                            lastAttachedNanos = System.nanoTime();
+                            if (attachment.ack() > preDropServerAck) reconnectDeadlineNanos = null;
+                            transitionState(State.OPEN);
+                            reconnected = true;
+                            break;
+                        } finally {
+                            if (!reconnected) closeQuietly(newWs);
                         }
                     }
 
@@ -908,22 +731,11 @@ public final class OpenWatchStream implements AutoCloseable {
                     if (wt.ws() != currentWs) {
                         continue;
                     }
-                    Map<String, Object> msg = Json.parseObject(wt.text());
-                    String type = Json.asString(msg.get("type"));
-                    if (type == null || type.isEmpty()) {
-                        throw new OpenWatchException(
-                                OpenWatchException.ErrorCode.PROTOCOL,
-                                "server message missing string 'type'"
-                        );
-                    }
+                    ServerMessage message = ServerMessage.parse(wt.text());
+                    Map<String, Object> msg = message.fields();
+                    String type = message.type();
                     if ("ack".equals(type)) {
-                        Long seq = Json.asLong(msg.get("seq"));
-                        if (seq == null || seq < 0L) {
-                            throw new OpenWatchException(
-                                    OpenWatchException.ErrorCode.PROTOCOL,
-                                    "server ack message missing valid seq"
-                            );
-                        }
+                        long seq = message.requireAck();
                         synchronized (stateLock) {
                             replay.applyServerAck(seq);
                         }
@@ -957,10 +769,12 @@ public final class OpenWatchStream implements AutoCloseable {
                                 continue;
                             }
                             replay.recordResultReceived(seq);
-                            emitted = engine.processFrame(fr);
                             if (reconnectDeadlineNanos != null && replay.clientAck() > preDropClientAck) {
                                 reconnectDeadlineNanos = null;
                             }
+                        }
+                        synchronized (engine) {
+                            emitted = engine.processFrame(fr);
                         }
                         for (FilterEngine.StreamEvent se : emitted) {
                             enqueueEvent(se);
@@ -1023,6 +837,8 @@ public final class OpenWatchStream implements AutoCloseable {
             List<FilterEngine.StreamEvent> finalEvents;
             synchronized (stateLock) {
                 outboundQueued = 0;
+            }
+            synchronized (engine) {
                 finalEvents = engine.finish("stream_ended");
             }
             for (FilterEngine.StreamEvent ev : finalEvents) {
@@ -1054,186 +870,6 @@ public final class OpenWatchStream implements AutoCloseable {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-        }
-    }
-
-    private static boolean sendBinarySync(WebSocket ws, byte[] data) {
-        try {
-            ws.sendBinary(ByteBuffer.wrap(data), true).get(10, TimeUnit.SECONDS);
-            return true;
-        } catch (Exception e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            return false;
-        }
-    }
-
-    private static boolean sendTextSync(WebSocket ws, String text) {
-        try {
-            ws.sendText(text, true).get(10, TimeUnit.SECONDS);
-            return true;
-        } catch (Exception e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            return false;
-        }
-    }
-
-    private static void closeQuietly(WebSocket ws) {
-        if (ws == null) return;
-        try {
-            if (!ws.isOutputClosed()) {
-                ws.sendClose(WebSocket.NORMAL_CLOSURE, "").get(1, TimeUnit.SECONDS);
-            }
-        } catch (Exception ignored) {
-            try {
-                ws.abort();
-            } catch (Exception ignored2) {
-                // ignore
-            }
-        }
-    }
-
-    private static WebSocket connectWebSocket(
-            HttpClient http,
-            String url,
-            WebSocket.Listener listener,
-            Duration timeout
-    ) {
-        CompletableFuture<WebSocket> future = http.newWebSocketBuilder()
-                .connectTimeout(timeout)
-                .buildAsync(URI.create(url), listener);
-        return awaitWebSocketFuture(future, timeout.toMillis() + 2000L);
-    }
-
-    static WebSocket awaitWebSocketFuture(CompletableFuture<WebSocket> future, long timeoutMs) {
-        AtomicBoolean timedOut = new AtomicBoolean(false);
-        AtomicBoolean closedOnAbort = new AtomicBoolean(false);
-        future.whenComplete((ws, err) -> {
-            if (ws != null && timedOut.get() && closedOnAbort.compareAndSet(false, true)) {
-                closeQuietly(ws);
-            }
-        });
-        try {
-            return future.get(timeoutMs, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            timedOut.set(true);
-            WebSocket late = (!future.isCompletedExceptionally() && !future.isCancelled())
-                    ? future.getNow(null)
-                    : null;
-            if (late != null && closedOnAbort.compareAndSet(false, true)) {
-                closeQuietly(late);
-            }
-            Thread.currentThread().interrupt();
-            throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "WebSocket connect interrupted", e);
-        } catch (TimeoutException e) {
-            timedOut.set(true);
-            WebSocket late = (!future.isCompletedExceptionally() && !future.isCancelled())
-                    ? future.getNow(null)
-                    : null;
-            if (late != null && closedOnAbort.compareAndSet(false, true)) {
-                closeQuietly(late);
-            }
-            throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "WebSocket connect timed out", e);
-        } catch (ExecutionException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof WebSocketHandshakeException whe && whe.getResponse() != null) {
-                int status = whe.getResponse().statusCode();
-                throw OpenWatchException.fromHttp(status, "WebSocket handshake failed with HTTP " + status);
-            }
-            throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
-                    "WebSocket connect failed: " + (cause != null ? cause.getMessage() : e.getMessage()),
-                    cause != null ? cause : e);
-        }
-    }
-
-    static String buildWsAttachUrl(String wsUrl, String token, long ack) {
-        if (wsUrl == null || (!wsUrl.startsWith("ws://") && !wsUrl.startsWith("wss://"))) {
-            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
-                    "invalid ws_url '" + wsUrl + "'");
-        }
-        String encToken = URLEncoder.encode(token != null ? token : "", StandardCharsets.UTF_8).replace("+", "%20");
-        String sep = wsUrl.contains("?") ? "&" : "?";
-        return wsUrl + sep + "token=" + encToken + "&ack=" + ack;
-    }
-
-    private static final class StreamListener implements WebSocket.Listener {
-        private final StringBuilder textBuf = new StringBuilder();
-        private final CompletableFuture<LoopEvent> firstMsg;
-        private final LinkedBlockingQueue<LoopEvent> staging;
-        private volatile LinkedBlockingQueue<LoopEvent> target;
-
-        StreamListener(LinkedBlockingQueue<LoopEvent> queue, CompletableFuture<LoopEvent> firstMsg) {
-            this.staging = queue;
-            this.target = queue;
-            this.firstMsg = firstMsg;
-        }
-
-        void bindTarget(LinkedBlockingQueue<LoopEvent> realTarget) {
-            synchronized (this) {
-                this.target = realTarget;
-                LoopEvent drained;
-                while ((drained = staging.poll()) != null) {
-                    realTarget.offer(drained);
-                }
-            }
-        }
-
-        private void emit(LoopEvent ev) {
-            if (firstMsg != null && firstMsg.complete(ev)) {
-                return;
-            }
-            synchronized (this) {
-                target.offer(ev);
-            }
-        }
-
-        @Override
-        public void onOpen(WebSocket webSocket) {
-            webSocket.request(1);
-        }
-
-        @Override
-        public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
-            textBuf.append(data);
-            if (last) {
-                String complete = textBuf.toString();
-                textBuf.setLength(0);
-                emit(new WsText(webSocket, complete));
-            }
-            webSocket.request(1);
-            return null;
-        }
-
-        @Override
-        public CompletionStage<?> onBinary(WebSocket webSocket, ByteBuffer data, boolean last) {
-            webSocket.request(1);
-            return null;
-        }
-
-        @Override
-        public CompletionStage<?> onPing(WebSocket webSocket, ByteBuffer message) {
-            webSocket.request(1);
-            return null;
-        }
-
-        @Override
-        public CompletionStage<?> onPong(WebSocket webSocket, ByteBuffer message) {
-            webSocket.request(1);
-            return null;
-        }
-
-        @Override
-        public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-            emit(new WsClosed(webSocket, statusCode, reason));
-            return null;
-        }
-
-        @Override
-        public void onError(WebSocket webSocket, Throwable error) {
-            emit(new WsError(webSocket, error));
         }
     }
 }

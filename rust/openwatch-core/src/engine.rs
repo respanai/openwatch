@@ -38,92 +38,26 @@ impl FilterOptions {
     /// Parse filter options from a JSON object (used by config loaders and `spec/signals/*.json`),
     /// validating shapes and types strictly.
     pub fn from_json(opts: Option<&serde_json::Value>) -> Result<Self> {
-        let Some(val) = opts else {
+        let Some(val) = opts.filter(|v| !v.is_null()) else {
             return Ok(Self::default());
         };
-        if val.is_null() {
-            return Ok(Self::default());
-        }
-        let Some(map) = val.as_object() else {
+        if !val.is_object() {
             return Err(OpenWatchError::InvalidConfig(
-                "filter options must be a JSON object".to_string(),
+                "filter options must be a JSON object".into(),
             ));
-        };
-        let mut out = Self::default();
-        if let Some(v) = map.get("debounce") {
-            if let Some(n) = v.as_f64() {
-                out.debounce = Some(DebounceSpec::Scalar(n));
-            } else if let Some(arr) = v.as_array() {
-                if arr.len() != 2 {
-                    return Err(OpenWatchError::InvalidConfig(
-                        "debounce takes one or two values".to_string(),
-                    ));
-                }
-                let a = arr[0].as_f64().ok_or_else(|| {
-                    OpenWatchError::InvalidConfig("invalid debounce[0]".to_string())
-                })?;
-                let b = arr[1].as_f64().ok_or_else(|| {
-                    OpenWatchError::InvalidConfig("invalid debounce[1]".to_string())
-                })?;
-                out.debounce = Some(DebounceSpec::Pair(a, b));
-            } else {
-                return Err(OpenWatchError::InvalidConfig(
-                    "debounce takes one or two values".to_string(),
-                ));
+        }
+        // Explicit null is only meaningful for hysteresis. Missing keys inherit defaults.
+        for field in [
+            "debounce", "throttle", "timeout", "window", "deadband", "integer", "min_conf",
+            "minConf",
+        ] {
+            if val.get(field).is_some_and(serde_json::Value::is_null) {
+                return Err(OpenWatchError::InvalidConfig(format!(
+                    "{field} cannot be null"
+                )));
             }
         }
-        if let Some(v) = map.get("hysteresis") {
-            if !v.is_null() {
-                let Some(arr) = v.as_array() else {
-                    return Err(OpenWatchError::InvalidConfig(
-                        "hysteresis needs two values".to_string(),
-                    ));
-                };
-                if arr.len() != 2 {
-                    return Err(OpenWatchError::InvalidConfig(
-                        "hysteresis needs two values".to_string(),
-                    ));
-                }
-                let u = arr[0].as_f64().ok_or_else(|| {
-                    OpenWatchError::InvalidConfig("invalid hysteresis[0]".to_string())
-                })?;
-                let l = arr[1].as_f64().ok_or_else(|| {
-                    OpenWatchError::InvalidConfig("invalid hysteresis[1]".to_string())
-                })?;
-                out.hysteresis = Some((u, l));
-            }
-        }
-        if let Some(v) = map.get("throttle") {
-            out.throttle = Some(v.as_f64().ok_or_else(|| {
-                OpenWatchError::InvalidConfig("throttle must be a number".to_string())
-            })?);
-        }
-        if let Some(v) = map.get("timeout") {
-            out.timeout = Some(v.as_f64().ok_or_else(|| {
-                OpenWatchError::InvalidConfig("timeout must be a number".to_string())
-            })?);
-        }
-        if let Some(v) = map.get("window") {
-            out.window = Some(v.as_f64().ok_or_else(|| {
-                OpenWatchError::InvalidConfig("window must be a number".to_string())
-            })?);
-        }
-        if let Some(v) = map.get("deadband") {
-            out.deadband = Some(v.as_f64().ok_or_else(|| {
-                OpenWatchError::InvalidConfig("deadband must be a number".to_string())
-            })?);
-        }
-        if let Some(v) = map.get("integer") {
-            out.integer = Some(v.as_bool().ok_or_else(|| {
-                OpenWatchError::InvalidConfig("integer must be a boolean".to_string())
-            })?);
-        }
-        if let Some(v) = map.get("min_conf").or_else(|| map.get("minConf")) {
-            out.min_conf = Some(v.as_f64().ok_or_else(|| {
-                OpenWatchError::InvalidConfig("min_conf must be a number".to_string())
-            })?);
-        }
-        Ok(out)
+        Self::deserialize(val).map_err(|err| OpenWatchError::InvalidConfig(err.to_string()))
     }
 }
 
@@ -214,16 +148,21 @@ pub enum StreamEvent {
 
 /// Round half to even (Python `round()` semantics pinned by `spec/signals/`).
 pub fn round_half_to_even(x: f64) -> f64 {
-    let floor = x.floor();
-    let diff = x - floor;
-    if (diff - 0.5).abs() < 1e-12 {
-        if (floor as i64) % 2 == 0 {
-            floor
-        } else {
-            floor + 1.0
+    x.round_ties_even()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum StateValue {
+    YesNo(bool),
+    Choice(String),
+}
+
+impl From<StateValue> for serde_json::Value {
+    fn from(value: StateValue) -> Self {
+        match value {
+            StateValue::YesNo(b) => Self::Bool(b),
+            StateValue::Choice(s) => Self::String(s),
         }
-    } else {
-        x.round()
     }
 }
 
@@ -236,11 +175,11 @@ pub struct StateMachine {
     hysteresis: Option<(f64, f64)>,
     timeout: f64,
     min_conf: Option<f64>,
-    current: Option<serde_json::Value>,
+    current: Option<StateValue>,
     state_id: Option<String>,
     start_t: f64,
     peak_conf: f64,
-    candidate: Option<serde_json::Value>,
+    candidate: Option<StateValue>,
     candidate_since: f64,
     candidate_conf: f64,
     last_t: Option<f64>,
@@ -292,12 +231,12 @@ impl StateMachine {
         })
     }
 
-    fn tracked(&self, val: &Option<serde_json::Value>) -> bool {
+    fn tracked(&self, val: &Option<StateValue>) -> bool {
         match val {
             None => false,
             Some(v) => {
                 if self.is_yes_no {
-                    *v == serde_json::Value::Bool(true)
+                    *v == StateValue::YesNo(true)
                 } else {
                     true
                 }
@@ -318,10 +257,10 @@ impl StateMachine {
     }
 
     pub fn current_value(&self) -> serde_json::Value {
-        self.current.clone().unwrap_or(serde_json::Value::Null)
+        self.current.clone().map(Into::into).unwrap_or_default()
     }
 
-    fn delay_for(&self, val: &Option<serde_json::Value>) -> f64 {
+    fn delay_for(&self, val: &Option<StateValue>) -> f64 {
         if self.tracked(val) {
             self.debounce_on
         } else if self.active() {
@@ -331,36 +270,26 @@ impl StateMachine {
         }
     }
 
-    fn classify(&self, obs: &SpecObservation) -> Option<serde_json::Value> {
-        let conf = obs.conf.unwrap_or(0.0);
-        if let Some(min_c) = self.min_conf {
-            if conf < min_c {
-                return None;
-            }
+    fn classify(
+        &self,
+        input: StateValue,
+        conf: f64,
+        probability: Option<f64>,
+    ) -> Option<StateValue> {
+        if self.min_conf.is_some_and(|min| conf < min) {
+            return None;
         }
-        if !self.is_yes_no {
-            return obs.value.clone();
-        }
-        let raw_truthy = match obs.value {
-            Some(serde_json::Value::Bool(b)) => b,
-            Some(serde_json::Value::Number(ref n)) => n.as_f64().unwrap_or(0.0) != 0.0,
-            Some(serde_json::Value::String(ref s)) => !s.is_empty(),
-            Some(serde_json::Value::Null) | None => false,
-            Some(_) => true,
+        let (StateValue::YesNo(raw), Some((upper, lower))) = (&input, self.hysteresis) else {
+            return Some(input);
         };
-        let Some((upper, lower)) = self.hysteresis else {
-            return Some(serde_json::Value::Bool(raw_truthy));
-        };
-        let p_yes =
-            obs.probs
-                .get("yes")
-                .copied()
-                .unwrap_or(if raw_truthy { conf } else { 1.0 - conf });
-        if self.current == Some(serde_json::Value::Bool(true)) {
-            Some(serde_json::Value::Bool(p_yes > lower))
-        } else {
-            Some(serde_json::Value::Bool(p_yes >= upper))
-        }
+        let p = probability.unwrap_or(if *raw { conf } else { 1.0 - conf });
+        Some(StateValue::YesNo(
+            if self.current == Some(StateValue::YesNo(true)) {
+                p > lower
+            } else {
+                p >= upper
+            },
+        ))
     }
 
     fn end_state(&mut self, t: f64, reason: &str, source: &str) -> Vec<StreamEvent> {
@@ -370,7 +299,7 @@ impl StateMachine {
         let Some(id) = self.state_id.take() else {
             return Vec::new();
         };
-        let value = self.current.clone().unwrap_or(serde_json::Value::Null);
+        let value = self.current.clone().map(Into::into).unwrap_or_default();
         vec![StreamEvent::StateEnded {
             id,
             name: self.name.clone(),
@@ -385,23 +314,55 @@ impl StateMachine {
     }
 
     pub fn update_obs(&mut self, obs: &SpecObservation) -> Vec<StreamEvent> {
+        let value = if self.is_yes_no {
+            let raw = match &obs.value {
+                Some(serde_json::Value::Bool(b)) => *b,
+                Some(serde_json::Value::Number(n)) => n.as_f64().unwrap_or_default() != 0.0,
+                Some(serde_json::Value::String(s)) => !s.is_empty(),
+                Some(serde_json::Value::Null) | None => false,
+                _ => true,
+            };
+            Some(StateValue::YesNo(raw))
+        } else {
+            obs.value
+                .as_ref()
+                .and_then(|v| v.as_str())
+                .map(|s| StateValue::Choice(s.to_owned()))
+        };
+        self.update(
+            obs.t,
+            &obs.source,
+            value,
+            obs.conf.unwrap_or_default(),
+            obs.probs.get("yes").copied(),
+        )
+    }
+
+    fn update(
+        &mut self,
+        t: f64,
+        source: &str,
+        input: Option<StateValue>,
+        conf: f64,
+        probability: Option<f64>,
+    ) -> Vec<StreamEvent> {
         let mut events = Vec::new();
-        let t = obs.t;
         if let Some(last_t) = self.last_t {
             if t - last_t > self.timeout {
-                events.extend(self.end_state(last_t, "stale", &obs.source));
+                events.extend(self.end_state(last_t, "stale", source));
                 self.current = None;
                 self.candidate = None;
             }
         }
         self.last_t = Some(t);
-        self.last_source = obs.source.clone();
+        self.last_source.clear();
+        self.last_source.push_str(source);
 
-        let value = self.classify(obs);
+        let value = input.and_then(|v| self.classify(v, conf, probability));
         if value.is_none() {
             return events;
         }
-        let conf = obs.conf.unwrap_or(0.0);
+
         if value == self.current {
             self.candidate = None;
             if self.active() && conf > self.peak_conf {
@@ -421,8 +382,8 @@ impl StateMachine {
         }
 
         let begin = self.candidate_since;
-        events.extend(self.end_state(begin, "changed", &obs.source));
-        let previous = self.current.clone().unwrap_or(serde_json::Value::Null);
+        events.extend(self.end_state(begin, "changed", source));
+        let previous = self.current.clone().map(Into::into).unwrap_or_default();
         self.current = value.clone();
         self.candidate = None;
 
@@ -435,10 +396,10 @@ impl StateMachine {
             events.push(StreamEvent::StateStarted {
                 id,
                 name: self.name.clone(),
-                source: obs.source.clone(),
+                source: source.to_owned(),
                 t: begin,
                 confirmed_t: t,
-                value: value.unwrap_or(serde_json::Value::Null),
+                value: value.map(Into::into).unwrap_or_default(),
                 previous,
                 conf: self.candidate_conf,
             });
@@ -482,16 +443,34 @@ impl EventMachine {
     }
 
     pub fn update_obs(&mut self, obs: &SpecObservation, apply_throttle: bool) -> Vec<StreamEvent> {
-        if obs.fired != Some(true) {
+        self.update_moment(
+            obs.onset.unwrap_or(obs.t),
+            &obs.source,
+            obs.fired.unwrap_or(false),
+            obs.conf.unwrap_or_default(),
+            obs.where_loc.as_ref(),
+            apply_throttle,
+        )
+    }
+    fn update_moment(
+        &mut self,
+        onset: f64,
+        source: &str,
+        fired: bool,
+        conf: f64,
+        location: Option<&WhereLoc>,
+        apply_throttle: bool,
+    ) -> Vec<StreamEvent> {
+        if !fired {
             return Vec::new();
         }
-        let conf = obs.conf.unwrap_or(0.0);
+
         if let Some(min_c) = self.min_conf {
             if conf < min_c {
                 return Vec::new();
             }
         }
-        let onset = obs.onset.unwrap_or(obs.t);
+
         self.last_fired = Some(onset);
         self.count += 1;
         if apply_throttle && !self.admit(onset) {
@@ -499,10 +478,10 @@ impl EventMachine {
         }
         vec![StreamEvent::EventFired {
             name: self.name.clone(),
-            source: obs.source.clone(),
+            source: source.to_owned(),
             t: onset,
             conf,
-            where_loc: obs.where_loc.clone(),
+            where_loc: location.cloned(),
         }]
     }
 
@@ -553,11 +532,6 @@ impl CountMachine {
 
     pub fn update_obs(&mut self, obs: &SpecObservation) -> Vec<StreamEvent> {
         let conf = obs.conf.unwrap_or(0.0);
-        if let Some(min_c) = self.min_conf {
-            if conf < min_c {
-                return Vec::new();
-            }
-        }
         let val = match obs.value {
             Some(serde_json::Value::Number(ref n)) => match n.as_f64() {
                 Some(v) => v,
@@ -577,9 +551,20 @@ impl CountMachine {
             _ => return Vec::new(),
         };
 
-        self.samples.push_back((obs.t, val));
+        self.update_count(obs.t, &obs.source, val, conf)
+    }
+    fn update_count(&mut self, t: f64, source: &str, val: f64, conf: f64) -> Vec<StreamEvent> {
+        if !val.is_finite() {
+            return Vec::new();
+        }
+        if let Some(min_c) = self.min_conf {
+            if conf < min_c {
+                return Vec::new();
+            }
+        }
+        self.samples.push_back((t, val));
         while let Some(&(st, _)) = self.samples.front() {
-            if obs.t - st > self.window {
+            if t - st > self.window {
                 self.samples.pop_front();
             } else {
                 break;
@@ -611,8 +596,8 @@ impl CountMachine {
         self.level = Some(level);
         vec![StreamEvent::CountChanged {
             name: self.name.clone(),
-            source: obs.source.clone(),
-            t: obs.t,
+            source: source.to_owned(),
+            t,
             value: level,
             previous,
         }]
@@ -878,37 +863,20 @@ impl FilterEngine {
         };
         let conf = f64::from(ans.confidence);
         match (machine, &ans.value) {
-            (Machine::State(sm), Value::YesNo(b)) => sm.update_obs(&SpecObservation {
+            (Machine::State(sm), Value::YesNo(b)) if sm.is_yes_no => {
+                sm.update(t, "span-03", Some(StateValue::YesNo(*b)), conf, None)
+            }
+            (Machine::State(sm), Value::Choice(s)) if !sm.is_yes_no => sm.update(
                 t,
-                source: "span-03".to_string(),
-                value: Some(serde_json::Value::Bool(*b)),
-                conf: Some(conf),
-                ..Default::default()
-            }),
-            (Machine::State(sm), Value::Choice(s)) => sm.update_obs(&SpecObservation {
-                t,
-                source: "span-03".to_string(),
-                value: Some(serde_json::Value::String(s.clone())),
-                conf: Some(conf),
-                ..Default::default()
-            }),
-            (Machine::Event(em), Value::Moment(fired)) => em.update_obs(
-                &SpecObservation {
-                    t,
-                    source: "span-03".to_string(),
-                    fired: Some(*fired),
-                    conf: Some(conf),
-                    ..Default::default()
-                },
-                true,
+                "span-03",
+                Some(StateValue::Choice(s.clone())),
+                conf,
+                None,
             ),
-            (Machine::Count(cm), Value::Count(v)) => cm.update_obs(&SpecObservation {
-                t,
-                source: "span-03".to_string(),
-                value: serde_json::Number::from_f64(*v).map(serde_json::Value::Number),
-                conf: Some(conf),
-                ..Default::default()
-            }),
+            (Machine::Event(em), Value::Moment(fired)) => {
+                em.update_moment(t, "span-03", *fired, conf, None, true)
+            }
+            (Machine::Count(cm), Value::Count(v)) => cm.update_count(t, "span-03", *v, conf),
             (Machine::Location(lm), val) => {
                 lm.update_v2(val, conf);
                 Vec::new()

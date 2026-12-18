@@ -1,6 +1,6 @@
 """Integration tests for the pure Python Span-03 v2 client.
 
-Covers VP9 header parsing & framing, GStreamer GDP framing, FFmpeg VP9 encoding,
+Covers VP9 header parsing & framing, GStreamer source settings, FFmpeg VP9 encoding,
 the pure Python 8-filter :class:`FilterEngine`, and live async HTTP + WebSocket
 streaming against an in-process ``aiohttp.web`` mock server (normal VP9 flow,
 filter events/values/timeline, ``send_image``, H4 reconnect replay without duplicates,
@@ -26,23 +26,14 @@ import pytest
 from aiohttp import WSMsgType, web
 from PIL import Image
 
+from fakes.vp9 import synthetic_vp9_delta, synthetic_vp9_keyframe
 from openwatch import Vp9FrameEncoder
+from openwatch.api import OpenWatch
+from openwatch.errors import OpenWatchError
 from openwatch.events import CountChanged, EventFired, StateEnded, StateStarted
-from openwatch.streaming import (
-    FilterEngine,
-    GStreamerVp9Source,
-    OpenWatch,
-    OpenWatchError,
-    build_gstreamer_vp9_args,
-    decode_frame,
-    encode_frame,
-    encode_video_to_vp9_frames,
-    is_vp9_keyframe,
-    parse_gdp_frames,
-    parse_vp9_header,
-    synthetic_vp9_delta,
-    synthetic_vp9_keyframe,
-)
+from openwatch.filters import FilterEngine
+from openwatch.media import Vp9Source, encode_video_to_vp9_frames
+from openwatch.vp9 import decode_frame, encode_frame, is_vp9_keyframe, parse_vp9_header
 
 
 @dataclass
@@ -57,6 +48,7 @@ class MockServerState:
     always_drop_with: int | None = None
     hold_seconds: float = 60.0
     image_mode: bool = False
+    waiting_for_ack: asyncio.Event | None = None
     close_code_on_end: int | None = None
     image_bases: list[str | None] = field(default_factory=list)
 
@@ -128,6 +120,10 @@ async def run_mock_v2_server(
         state.received_seqs_by_conn.append(conn_seqs)
 
         if conn_idx == 0:
+            if state.waiting_for_ack is not None:
+                state.waiting_for_ack.set()
+                await ws.receive()
+                return ws
             await ws.send_json({"type": "ack", "seq": 0})
             if state.always_drop_with is not None:
                 await ws.close(code=state.always_drop_with, message=b"simulated permanent drop")
@@ -173,7 +169,7 @@ async def run_mock_v2_server(
                     seq = image_seq
                     image_seq += 1
                 else:
-                    seq, _vp9 = decode_frame(raw)
+                    seq, _t_ms, _vp9 = decode_frame(raw)
                 conn_seqs.append(seq)
                 state.last_seq_in = max(state.last_seq_in, seq)
 
@@ -266,23 +262,8 @@ async def run_mock_v2_server(
         await runner.cleanup()
 
 
-def test_gstreamer_gdp_parser_and_rtsp_pipeline() -> None:
-    caps_hdr = bytearray(62)
-    struct.pack_into(">HI", caps_hdr, 4, 2, 4)
-    buf_payload = synthetic_vp9_keyframe(320, 240)
-    buf_hdr = bytearray(62)
-    struct.pack_into(">HI", buf_hdr, 4, 1, len(buf_payload))
-
-    parsed = parse_gdp_frames(bytes(caps_hdr) + b"caps" + bytes(buf_hdr) + buf_payload)
-    assert parsed == [buf_payload]
-    assert parse_vp9_header(parsed[0]).is_keyframe is True
-
-    args = build_gstreamer_vp9_args("rtsp://cam.local/stream1", fps=5, res=640)
-    assert "rtspsrc" in args
-    assert "vp9enc" in args
-    assert "gdppay" in args
-
-    src = GStreamerVp9Source("rtsp://cam.local/stream1", fps=5, res=640, backend="gstreamer")
+def test_gstreamer_rtsp_source() -> None:
+    src = Vp9Source("rtsp://cam.local/stream1", fps=5, res=640, backend="gstreamer")
     assert src.backend == "gstreamer"
     assert src.keyint == 10
 
@@ -301,7 +282,7 @@ def test_vp9_header_and_v2_framing() -> None:
     assert is_vp9_keyframe(delta) is False
 
     wire = encode_frame(42, kf)
-    seq, payload = decode_frame(wire)
+    seq, _t_ms, payload = decode_frame(wire)
     assert seq == 42
     assert payload == kf
 
@@ -546,7 +527,6 @@ async def test_v2_client_normal_vp9_stream_events_values_and_timeline() -> None:
 
         config: dict[str, Any] = {
             "model": "span-03",
-            "fps": 5,
             "res": 640,
             "questions": [
                 {"id": "door", "text": "is the door open?", "type": "yes_no"},
@@ -634,7 +614,6 @@ async def test_v2_stream_send_image_bypasses_vp9_check() -> None:
             OpenWatch(api_key="test-key", base_url=base_url) as client,
             await client.connect(
                 questions=[{"id": "door", "text": "is the door open?", "type": "yes_no"}],
-                fps=5,
             ) as stream,
         ):
             assert await stream.send_image(fake_jpeg) == 0
@@ -656,7 +635,7 @@ async def test_image_reconnect_counts_attempts_independently_of_ack() -> None:
         run_mock_v2_server(state) as base_url,
         OpenWatch(api_key="test-key", base_url=base_url) as client,
         await client.connect(
-            questions=[{"id": "door", "text": "open?", "type": "yes_no"}], fps=5
+            questions=[{"id": "door", "text": "open?", "type": "yes_no"}]
         ) as stream,
     ):
         assert await stream.send_image(b"first") == 0
@@ -677,7 +656,7 @@ async def test_abnormal_drain_preserves_queued_results_and_error() -> None:
         run_mock_v2_server(state) as base_url,
         OpenWatch(api_key="test-key", base_url=base_url) as client,
         await client.connect(
-            questions=[{"id": "door", "text": "open?", "type": "yes_no"}], fps=5
+            questions=[{"id": "door", "text": "open?", "type": "yes_no"}]
         ) as stream,
     ):
         await stream.send_image(b"first")
@@ -707,7 +686,6 @@ async def test_v2_reconnect_h4_no_duplicate_frames_queued_during_reconnect() -> 
             await client.connect(
                 questions=[{"id": "door", "text": "is the door open?", "type": "yes_no"}],
                 filters={"door": {"debounce": 0.2}},
-                fps=5,
             ) as stream,
         ):
             assert await stream.send_vp9(kf) == 0
@@ -940,7 +918,7 @@ async def test_v2_idle_stream_stale_reconnect_deadline_n4_and_unknown_type_n7() 
         # Third connection: answer frames normally.
         async for msg in ws:
             if msg.type == WSMsgType.BINARY:
-                seq, _ = decode_frame(bytes(msg.data))
+                seq, _t_ms, _ = decode_frame(bytes(msg.data))
                 await ws.send_json(
                     {
                         "type": "result",
@@ -1022,7 +1000,7 @@ async def test_v2_bad_probs_protocol_error_before_ack_and_concurrent_waiters_p2_
         await ws.send_json({"type": "ack", "seq": 0})
         async for msg in ws:
             if msg.type == WSMsgType.BINARY:
-                seq, _ = decode_frame(bytes(msg.data))
+                seq, _t_ms, _ = decode_frame(bytes(msg.data))
                 if send_bad_probs:
                     await ws.send_json(
                         {
@@ -1119,3 +1097,39 @@ async def test_v2_timestamps_reject_ties_and_reversals_without_consuming_seq() -
             result = await stream.receive(wait_s=2)
             assert result is not None
             assert result["t"] == expected
+
+
+@pytest.mark.parametrize("rate", [0.0, -1.0, float("nan"), float("inf")])
+async def test_invalid_max_fps_prevents_stream_creation(rate: float) -> None:
+    state = MockServerState()
+    async with (
+        run_mock_v2_server(state) as url,
+        OpenWatch(api_key="test-key", base_url=url) as client,
+    ):
+        with pytest.raises(OpenWatchError, match="max_fps") as exc:
+            await client.connect(
+                questions=[{"id": "door", "text": "Open?", "type": "yes_no"}],
+                max_fps=rate,
+            )
+        assert exc.value.code == "invalid_config"
+        assert not state.streams
+        assert not state.ws_connections
+        assert not state.deleted_streams
+
+
+async def test_cancel_during_attach_deletes_stream() -> None:
+    waiting = asyncio.Event()
+    state = MockServerState(waiting_for_ack=waiting)
+    async with (
+        run_mock_v2_server(state) as url,
+        OpenWatch(api_key="test-key", base_url=url) as client,
+    ):
+        task = asyncio.create_task(
+            client.connect(questions=[{"id": "door", "text": "Open?", "type": "yes_no"}])
+        )
+        await asyncio.wait_for(waiting.wait(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+        assert state.deleted_streams == ["str_mock_1"]
+        assert not state.streams

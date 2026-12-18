@@ -1,0 +1,36 @@
+package openwatch
+
+import (
+	"context"
+	"io"
+	"testing"
+	"time"
+)
+
+func TestBoundedQueueDrainsAndBroadcasts(t *testing.T) {
+	q := newBoundedQueue[int](2)
+	for i := 0; i < 3; i++ {
+		q.push(&i)
+	}
+	q.close(nil)
+	for i := 1; i <= 2; i++ {
+		v, err := q.recv(context.Background())
+		if err != nil || *v != i {
+			t.Fatalf("expected %d, got %v, %v", i, v, err)
+		}
+	}
+	q = newBoundedQueue[int](2)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	errs := make(chan error, 8)
+	for range 8 {
+		go func() { _, err := q.recv(ctx); errs <- err }()
+	}
+	q.close(nil)
+	q.close(context.Canceled)
+	for range 8 {
+		if err := <-errs; err != io.EOF {
+			t.Fatal(err)
+		}
+	}
+}

@@ -3,7 +3,7 @@
 import { CountChanged, type SignalEvent } from "../events.js";
 import { median, roundHalfEven, toFloat } from "../internal/py.js";
 import type { Observation } from "../observations.js";
-import type { Watch } from "../watches.js";
+import type { Question } from "../questions.js";
 import { EventSelector, Signal, checkOptions } from "./base.js";
 
 export interface CountSignalOptions {
@@ -18,7 +18,7 @@ export interface CountSignalOptions {
 }
 
 /**
- * Emits {@link CountChanged} when a {@link Count} settles on a new level.
+ * Emits {@link CountChanged} when a count settles on a new level.
  *
  * The level is the median of the answers in the last `window` seconds. A change
  * is reported when the median moves at least `deadband` away from the last
@@ -32,15 +32,15 @@ export class CountSignal extends Signal {
   private samples: [t: number, value: number][] = [];
   private level: number | null = null;
 
-  constructor(watch: Watch, opts: CountSignalOptions = {}) {
+  constructor(question: Question, opts: CountSignalOptions = {}) {
+    super(question);
     checkOptions("CountSignal", opts, ["window", "deadband", "integer", "minConf"]);
-    if (watch.type !== "number") {
-      throw new TypeError(`CountSignal needs a Count watch, got ${watch.constructor.name}`);
+    if (this.kind !== "count") {
+      throw new TypeError(`CountSignal cannot handle ${this.kind} questions`);
     }
     const window = opts.window ?? 1.0;
     const deadband = opts.deadband ?? 0.6;
     if (window < 0 || deadband < 0) throw new RangeError("window and deadband must be >= 0");
-    super(watch);
     this.window = window;
     this.deadband = deadband;
     this.integer = opts.integer ?? true;
@@ -62,6 +62,9 @@ export class CountSignal extends Signal {
     this.level = null;
   }
 
+  override get currentValue() {
+    return this.value;
+  }
   update(observation: Observation): SignalEvent[] {
     this.last = observation;
     if (this.minConf !== null && (observation.conf ?? 0) < this.minConf) return [];

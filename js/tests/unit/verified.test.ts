@@ -2,13 +2,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   FilterEngine,
   OpenWatch,
-  Stream,
   StateStarted,
   StateEnded,
   type FrameResult,
   type SignalEvent,
 } from "../../src/index.js";
-import { LIMITS } from "../../src/streaming.js";
+import { BoundedQueue } from "../../src/queue.js";
+
 const context = {
   weight: "test",
   ask: async () => {
@@ -51,33 +51,40 @@ it("attaches an optional verdict before publication", async () => {
 });
 it("propagates verification errors", async () => {
   const filters = engine("yes_no");
-  filters.getSignal("door")!.verify("yes_no:Still open?", { require: true });
+  filters
+    .getSignal("door")!
+    .verify({ id: "check", type: "yes_no", text: "Still open?" }, { require: true });
   await expect(filters.processVerified(result("yes_no"), context)).rejects.toMatchObject({
     code: "verification_error",
   });
   expect(filters.timeline.events()).toEqual([]);
 });
-it("keeps pending ends when full and appends final ends on close", () => {
+it("keeps pending ends when full and appends final ends on close", async () => {
   const filters = engine("yes_no");
   const [start] = filters.processResult(result("yes_no"));
   const [end] = filters.finish();
-  expect(end).toBeInstanceOf(StateEnded);
-  const eventQueue: SignalEvent[] = [
-    end!,
-    ...Array<SignalEvent>(LIMITS.max_event_queue - 1).fill(start!),
-  ];
-  const stream = Object.assign(Object.create(Stream.prototype) as object, {
-    eventQueue,
-    eventWaiters: [],
-    filterEngine: { finish: () => [end] },
-  }) as unknown as {
-    pushEvent: (ev: SignalEvent) => void;
-    finishSignalsOnce: (reason: string) => void;
-  };
-  stream.pushEvent(start!);
-  expect(eventQueue[0]).toBe(end);
-  stream.finishSignalsOnce("stream_ended");
-  expect(eventQueue.filter((e) => e === end)).toHaveLength(2);
+  const queue = new BoundedQueue<SignalEvent>(2, (e) => e instanceof StateEnded);
+  queue.push(end!);
+  queue.push(start!);
+  queue.push(start!);
+  queue.push(end!, true);
+  queue.close();
+  expect(await queue.receive()).toBe(end);
+  expect(await queue.receive()).toBe(start);
+  expect(await queue.receive()).toBe(end);
+  expect(await queue.receive()).toBeNull();
+});
+it("removes expired readers and wakes all remaining readers on close", async () => {
+  const queue = new BoundedQueue<Error>(1);
+  expect(await queue.receive(1)).toBeNull();
+  const first = queue.receive(),
+    second = queue.receive(),
+    third = queue.receive();
+  const item = new Error("item"),
+    terminal = new Error("closed");
+  queue.push(item);
+  queue.close(terminal);
+  expect(await Promise.all([first, second, third])).toEqual([item, terminal, terminal]);
 });
 afterEach(() => vi.unstubAllEnvs());
 it("prefers explicit credentials, then RESPAN_API_KEY", () => {
@@ -85,4 +92,30 @@ it("prefers explicit credentials, then RESPAN_API_KEY", () => {
   vi.stubEnv("OPENWATCH_API_KEY", "other");
   expect(new OpenWatch()).toMatchObject({ apiKey: "test-env" });
   expect(new OpenWatch({ apiKey: "provided" })).toMatchObject({ apiKey: "provided" });
+});
+
+it.each([true, false])("throttles delivered moments only (require=%s)", async (require) => {
+  const filters = new FilterEngine([{ id: "door", text: "Open?", type: "moment" }], {
+    door: { throttle: 5 },
+  });
+  const calls: number[] = [];
+  filters.getSignal("door")!.verify(
+    async (event) => {
+      calls.push(event.t);
+      return { passed: event.t > 1, source: "test" };
+    },
+    { require },
+  );
+  for (const t of [1, 2, 3, 4, 7]) {
+    await filters.processVerified(result("moment", Boolean(t % 2), t), context);
+  }
+  expect(calls).toEqual(require ? [1, 3] : [1, 7]);
+  expect(filters.timeline.events().map((e) => e.t)).toEqual(require ? [3] : [1, 7]);
+});
+
+it("rejects onset verification on count signals", () => {
+  const filters = new FilterEngine([{ id: "people", type: "count", text: "How many?" }]);
+  expect(() =>
+    filters.getSignal("people")!.verify({ id: "check", type: "yes_no", text: "Open?" }),
+  ).toThrow("state or moment");
 });

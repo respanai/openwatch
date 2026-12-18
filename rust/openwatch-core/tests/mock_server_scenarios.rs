@@ -8,9 +8,11 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[path = "support/vp9.rs"]
+mod fixtures;
+use fixtures::{synthetic_vp9_delta, synthetic_vp9_keyframe};
 use openwatch::{
-    synthetic_vp9_delta, synthetic_vp9_keyframe, ErrorCode, Kind, OpenWatchClient, OpenWatchError,
-    Question, StreamConfig, StreamState,
+    ErrorCode, Kind, OpenWatchClient, OpenWatchError, Question, StreamConfig, StreamState,
 };
 use serde_json::{json, Value};
 

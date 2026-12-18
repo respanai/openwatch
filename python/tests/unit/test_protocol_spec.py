@@ -13,8 +13,18 @@ from typing import Any, get_args
 
 import pytest
 
+from fakes.vp9 import synthetic_vp9_delta, synthetic_vp9_keyframe
 from openwatch.client.ws import _ws_closed_from_handshake_exc
-from openwatch.streaming import (
+from openwatch.errors import OpenWatchError
+from openwatch.filters import FilterEngine
+from openwatch.protocol import (
+    StreamState,
+    build_stream_config,
+    classify_close_code,
+    classify_http_error,
+    validate_server_message,
+)
+from openwatch.transport import (
     ACK_INTERVAL_S,
     DEFAULT_HOLD_SECONDS,
     END_DRAIN_TIMEOUT_S,
@@ -24,21 +34,15 @@ from openwatch.streaming import (
     MAX_OUTBOUND_QUEUE,
     MAX_RESULT_QUEUE,
     WS_CONNECT_TIMEOUT_S,
-    FilterEngine,
-    OpenWatchError,
+    build_ws_attach_url,
+)
+from openwatch.vp9 import (
     ReplayBuffer,
-    StreamState,
-    _build_stream_config,
-    _build_ws_attach_url,
-    _validate_server_message,
-    classify_close_code,
-    classify_http_error,
     decode_frame,
     encode_frame,
     is_vp9_keyframe,
+    parse_ivf_frames,
     parse_vp9_header,
-    synthetic_vp9_delta,
-    synthetic_vp9_keyframe,
 )
 
 SPEC_DIR = Path(__file__).resolve().parents[3] / "spec" / "protocol"
@@ -109,7 +113,8 @@ def test_vp9_framing_spec(case: dict[str, Any]) -> None:
     wire = encode_frame(seq, vp9, case["t_ms"])
     assert wire == expected_wire
 
-    decoded_seq, decoded_vp9 = decode_frame(wire)
+    decoded_seq, t_ms, decoded_vp9 = decode_frame(wire)
+    assert t_ms == case["t_ms"]
     assert decoded_seq == seq
     assert decoded_vp9 == vp9
 
@@ -229,11 +234,10 @@ def test_http_errors_spec(case: dict[str, Any]) -> None:
 def test_questions_valid_spec(case: dict[str, Any]) -> None:
     """S2: Valid questions from spec/protocol/questions.json pass config & FilterEngine."""
     q = case["question"]
-    cfg = _build_stream_config(
+    cfg = build_stream_config(
         None,
         questions=[q],
         model="span-03",
-        fps=5,
         res=640,
         answers_per_s={},
         metadata=None,
@@ -251,11 +255,10 @@ def test_questions_invalid_spec(case: dict[str, Any]) -> None:
     """S2: Invalid questions from spec/protocol/questions.json are rejected with OpenWatchError."""
     q = case["question"]
     with pytest.raises(OpenWatchError) as exc_info:
-        _build_stream_config(
+        build_stream_config(
             None,
             questions=[q],
             model="span-03",
-            fps=5,
             res=640,
             answers_per_s={},
             metadata=None,
@@ -306,8 +309,8 @@ def test_handshake_503_and_429_are_retryable_in_v2_py1() -> None:
 
 
 def test_ws_attach_url_replaces_existing_token_and_ack_py2() -> None:
-    """PY2: _build_ws_attach_url replaces token and ack instead of duplicating query params."""
-    url = _build_ws_attach_url(
+    """PY2: build_ws_attach_url replaces token and ack instead of duplicating query params."""
+    url = build_ws_attach_url(
         "wss://example.com/v1/streams/s1/ws?foo=1&token=old&ack=99&bar=2",
         "new_tok",
         7,
@@ -388,14 +391,14 @@ def test_validate_server_message_rejects_malformed_p2_py2(raw: str | bytes) -> N
     """P2 + PY2: Strict validation rejects malformed JSON, missing seq, and bad answer types."""
     kinds = {"door": "yes_no", "people": "count"}
     with pytest.raises(OpenWatchError) as exc_info:
-        _validate_server_message(raw, kinds)
+        validate_server_message(raw, kinds)
     assert exc_info.value.code == "protocol_error"
 
 
 def test_validate_server_message_ignores_unknown_type_n7() -> None:
     """N7: Forward-compatible unknown server message types are ignored without protocol_error."""
     kinds = {"door": "yes_no"}
-    mtype, payload = _validate_server_message(
+    mtype, payload = validate_server_message(
         json.dumps({"type": "stats", "fps": 5, "dropped": 0}),
         kinds,
     )
@@ -419,11 +422,10 @@ def test_v2_frame_size_and_time_bounds() -> None:
 def test_v2_stream_body() -> None:
     question = {"id": "door", "type": "yes_no", "text": "open?"}
     rates = {"yes_no": 2, "count": 0, "points": 5}
-    config = _build_stream_config(
+    config = build_stream_config(
         {"fps": 15},
         questions=[question],
         model="span-03",
-        fps=5,
         res=1024,
         answers_per_s=rates,
         metadata=None,
@@ -432,12 +434,39 @@ def test_v2_stream_body() -> None:
     assert config["answers_per_s"] == rates
     for invalid in [5, {"yes_no": -1}, {"boxes": 256}, {"other": 1}, {"count": True}]:
         with pytest.raises(OpenWatchError):
-            _build_stream_config(
+            build_stream_config(
                 {"answers_per_s": invalid},
                 questions=[question],
                 model="span-03",
-                fps=5,
                 res=640,
                 answers_per_s=None,
                 metadata=None,
             )
+
+
+@pytest.mark.parametrize(
+    ("kind", "value"),
+    [
+        ("yes_no", 1),
+        ("choice", False),
+        ("moment", "true"),
+        ("count", True),
+        ("count", "2"),
+        ("points", [{"x": 1, "y": "0"}]),
+        ("boxes", [{"x0": 0, "x1": 1, "y0": 0, "y1": float("inf")}]),
+    ],
+)
+def test_strict_wire_types(kind: str, value: Any) -> None:
+    raw = json.dumps(
+        {"type": "result", "seq": 0, "answers": [{"question": "q", "value": {kind: value}}]}
+    )
+    with pytest.raises(OpenWatchError) as caught:
+        validate_server_message(raw, {"q": kind})
+    assert caught.value.code == "protocol_error"
+
+
+def test_ivf_rejects_truncated_tail() -> None:
+    header = b"DKIF\0\0 \0VP90".ljust(32, b"\0")
+    for partial in [b"\x02", b"\x02" + bytes(11) + b"x"]:
+        with pytest.raises(OpenWatchError, match="truncated"):
+            parse_ivf_frames(header + partial)

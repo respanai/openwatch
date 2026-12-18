@@ -384,7 +384,7 @@ async fn handle_ws(
                 return;
             }
             Message::Binary(data) => {
-                let Ok((seq, vp9)) = decode_v2_frame(&data) else {
+                let Ok(openwatch::V2Frame { seq, vp9, .. }) = decode_v2_frame(&data) else {
                     let _ = ws
                         .close(Some(CloseFrame {
                             code: CloseCode::Library(4400),

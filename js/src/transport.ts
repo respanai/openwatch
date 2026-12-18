@@ -1,0 +1,229 @@
+import { OpenWatchError } from "./error.js";
+import { classifyCloseCode, parseServerMessage, validateAckSeq } from "./protocol.js";
+
+export const MAX_WS_BUFFERED_BYTES = 16 * 1024 * 1024;
+export function attachWsUrl(
+  wsUrl: string,
+  token: string,
+  ack: number,
+  imageBase = 0,
+  imageElapsedMs = 0,
+): string {
+  const url = new URL(wsUrl);
+  url.searchParams.set("token", token);
+  url.searchParams.set("ack", String(ack));
+  if (imageBase > 0) {
+    url.searchParams.set("image_base", String(imageBase));
+    url.searchParams.set("image_elapsed_ms", String(imageElapsedMs));
+  } else {
+    url.searchParams.delete("image_base");
+    url.searchParams.delete("image_elapsed_ms");
+  }
+  return url.toString();
+}
+
+export function extractFatalHandshakeError(event: Event): OpenWatchError | null {
+  const ev = event as unknown as {
+    message?: unknown;
+    reason?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+    error?: unknown;
+  };
+  const errObj =
+    ev.error && typeof ev.error === "object"
+      ? (ev.error as {
+          message?: unknown;
+          status?: unknown;
+          statusCode?: unknown;
+          cause?: unknown;
+        })
+      : null;
+  const causeObj =
+    errObj?.cause && typeof errObj.cause === "object"
+      ? (errObj.cause as { message?: unknown; status?: unknown; statusCode?: unknown })
+      : null;
+
+  const numericCandidates = [
+    ev.status,
+    ev.statusCode,
+    errObj?.status,
+    errObj?.statusCode,
+    causeObj?.status,
+    causeObj?.statusCode,
+  ];
+  let status: number | null = null;
+  for (const cand of numericCandidates) {
+    if (typeof cand === "number" && Number.isInteger(cand)) {
+      status = cand;
+      break;
+    }
+  }
+
+  const textParts = [ev.message, ev.reason, errObj?.message, causeObj?.message].filter(
+    (s): s is string => typeof s === "string" && s.trim().length > 0,
+  );
+  const combined = textParts.join("; ");
+
+  if (status === null && combined.length > 0) {
+    const match =
+      /(?:HTTP(?:\/[\d.]+)?|status(?:\s+code)?|unexpected\s+server\s+response)\s*:?\s*(401|402|403|404|409)\b/i.exec(
+        combined,
+      ) ?? /^\s*(401|402|403|404|409)\b/.exec(combined);
+    if (match?.[1]) {
+      status = Number.parseInt(match[1], 10);
+    }
+  }
+
+  if (status === 401 || status === 403) {
+    return new OpenWatchError(
+      combined || `WebSocket handshake HTTP ${status}`,
+      "fatal_auth",
+      status,
+      false,
+    );
+  }
+  if (status === 404) {
+    return new OpenWatchError(
+      combined || "WebSocket handshake HTTP 404",
+      "fatal_not_found",
+      404,
+      false,
+    );
+  }
+  if (status === 402) {
+    return new OpenWatchError(
+      combined || "WebSocket handshake HTTP 402",
+      "fatal_credits",
+      402,
+      false,
+    );
+  }
+  if (status === 409) {
+    return new OpenWatchError(
+      combined || "WebSocket handshake HTTP 409",
+      "fatal_conflict",
+      409,
+      false,
+    );
+  }
+  return null;
+}
+
+export function openWebSocketAndAwaitAck(
+  url: string,
+  timeoutMs: number,
+  ws = new WebSocket(url),
+): Promise<{ ws: WebSocket; initialAck: number }> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      ws.removeEventListener("message", onMessage);
+      ws.removeEventListener("close", onClose);
+      ws.removeEventListener("error", onError);
+    };
+
+    const fail = (err: OpenWatchError) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+          ws.close(1000);
+        }
+      } catch {
+        // ignore
+      }
+      reject(err);
+    };
+
+    const timer = setTimeout(
+      () => {
+        fail(new OpenWatchError("WebSocket connect timed out", "transport_error", undefined, true));
+      },
+      Math.max(timeoutMs, 1),
+    );
+
+    const onMessage = (event: MessageEvent) => {
+      if (typeof event.data !== "string") {
+        return;
+      }
+      let msg: Record<string, unknown>;
+      try {
+        msg = parseServerMessage(event.data);
+      } catch (err) {
+        fail(
+          err instanceof OpenWatchError ? err : new OpenWatchError(String(err), "fatal_protocol"),
+        );
+        return;
+      }
+      if (msg.type === "ack") {
+        let initialAck: number;
+        try {
+          initialAck = validateAckSeq(msg);
+        } catch (err) {
+          fail(
+            err instanceof OpenWatchError ? err : new OpenWatchError(String(err), "fatal_protocol"),
+          );
+          return;
+        }
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve({ ws, initialAck });
+      } else if (msg.type === "ended") {
+        fail(new OpenWatchError("stream closed before initial ack", "closed"));
+      } else if (msg.type === "error") {
+        const errCode = typeof msg.code === "string" ? msg.code : "fatal_protocol";
+        const errMsg = typeof msg.message === "string" ? msg.message : "server error";
+        fail(new OpenWatchError(errMsg, errCode));
+      } else if (msg.type === "result") {
+        fail(
+          new OpenWatchError(
+            `expected initial ack from server, got '${String(msg.type)}'`,
+            "fatal_protocol",
+          ),
+        );
+      }
+      // N7: ignore unrecognized string message types while waiting for initial ack.
+    };
+
+    const onClose = (event: CloseEvent) => {
+      const handshakeFatal = extractFatalHandshakeError(event);
+      if (handshakeFatal !== null) {
+        fail(handshakeFatal);
+        return;
+      }
+      const action = classifyCloseCode(event.code);
+      if (action === "clean_end") {
+        fail(new OpenWatchError(event.reason || "stream closed before initial ack", "closed"));
+        return;
+      }
+      if (action === "reconnect") {
+        fail(
+          new OpenWatchError(
+            event.reason || `WebSocket closed with code ${event.code}`,
+            "transport_error",
+            undefined,
+            true,
+          ),
+        );
+        return;
+      }
+      fail(new OpenWatchError(event.reason || `WebSocket closed with code ${event.code}`, action));
+    };
+
+    const onError = (event: Event) => {
+      const handshakeFatal = extractFatalHandshakeError(event);
+      if (handshakeFatal !== null) {
+        fail(handshakeFatal);
+      }
+    };
+
+    ws.addEventListener("message", onMessage);
+    ws.addEventListener("close", onClose);
+    ws.addEventListener("error", onError);
+  });
+}

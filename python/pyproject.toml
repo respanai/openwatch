@@ -31,7 +31,6 @@ dependencies = [
 
 [project.optional-dependencies]
 media = ["openwatch-media==0.1.0a7"]
-examples = ["aiohttp>=3.9"]
 
 [project.urls]
 Homepage = "https://openwatch.dev"
@@ -41,7 +40,7 @@ Source = "https://github.com/respanai/openwatch"
 
 [dependency-groups]
 dev = [
-    "aiohttp>=3.9",  # examples/live_dashboard
+    "aiohttp>=3.9",  # integration test server
     "numpy>=1.24",  # in-memory VP9 input tests
     "pillow>=10",
     "pre-commit>=4",

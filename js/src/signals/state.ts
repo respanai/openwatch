@@ -1,9 +1,9 @@
-/** State signals: yes/no and choice watches with debounce and hysteresis. */
+/** State signals: yes/no and choice questions with debounce and hysteresis. */
 
 import { StateEnded, StateStarted, type SignalEvent } from "../events.js";
 import { truthy } from "../internal/py.js";
 import type { Observation } from "../observations.js";
-import type { Watch } from "../watches.js";
+import type { Question } from "../questions.js";
 import { EventSelector, Signal, checkOptions } from "./base.js";
 
 const EPSILON = 1e-6;
@@ -35,7 +35,7 @@ export interface StateSignalOptions {
    * directions, or `[on, off]`, e.g. `[1, 2]` to start after 1 s and end after 2 s.
    */
   debounce?: number | readonly [on: number, off: number];
-  /** `[upper, lower]` thresholds on P(yes), e.g. `[0.7, 0.4]`. Yes/no watches only. */
+  /** `[upper, lower]` thresholds on P(yes), e.g. `[0.7, 0.4]`. Yes/no questions only. */
   hysteresis?: readonly [upper: number, lower: number] | null;
   /** Ignore answers below this confidence. */
   minConf?: number | null;
@@ -73,26 +73,24 @@ export class StateSignal extends Signal {
   private candidateConf = 0;
   private lastT: number | null = null;
 
-  constructor(watch: Watch, opts: StateSignalOptions = {}) {
+  constructor(question: Question, opts: StateSignalOptions = {}) {
+    super(question);
     checkOptions("StateSignal", opts, ["debounce", "hysteresis", "minConf", "timeout"]);
-    if (watch.type !== "yes_no" && watch.type !== "choice") {
-      throw new TypeError(
-        `StateSignal needs a Condition or Category watch, got ${watch.constructor.name}`,
-      );
+    if (this.kind !== "yes_no" && this.kind !== "choice") {
+      throw new TypeError(`StateSignal cannot handle ${this.kind} questions`);
     }
     const [onDelay, offDelay] = pair(opts.debounce ?? [0.6, 1.0], "debounce");
     if (onDelay < 0 || offDelay < 0) throw new RangeError("debounce times must be >= 0");
     let bounds: [number, number] | null = null;
     if (opts.hysteresis != null) {
-      if (watch.type !== "yes_no")
-        throw new RangeError("hysteresis applies to yes_no watches only");
+      if (this.kind !== "yes_no")
+        throw new RangeError("hysteresis applies to yes_no questions only");
       const [upper, lower] = pair(opts.hysteresis, "hysteresis", false);
       if (!(0 <= lower && lower <= upper && upper <= 1)) {
         throw new RangeError("hysteresis needs [upper, lower] with 0 <= lower <= upper <= 1");
       }
       bounds = [upper, lower];
     }
-    super(watch);
     this.debounce = [onDelay, offDelay];
     this.hysteresis = bounds;
     this.minConf = opts.minConf ?? null;
@@ -147,13 +145,13 @@ export class StateSignal extends Signal {
 
   private tracked(value: Value): boolean {
     if (value === UNKNOWN) return false;
-    return this.watch.type === "yes_no" ? value === true : true;
+    return this.kind === "yes_no" ? value === true : true;
   }
 
   private classify(observation: Observation): Value {
     const conf = observation.conf ?? 0;
     if (this.minConf !== null && conf < this.minConf) return UNKNOWN;
-    if (this.watch.type === "choice") return observation.value;
+    if (this.kind === "choice") return observation.value;
     if (this.hysteresis === null) return truthy(observation.value);
     const [upper, lower] = this.hysteresis;
     let pYes = observation.probs.yes;
@@ -188,6 +186,9 @@ export class StateSignal extends Signal {
     return [event];
   }
 
+  override get currentValue() {
+    return this.value;
+  }
   update(observation: Observation): SignalEvent[] {
     const events: SignalEvent[] = [];
     const t = observation.t;

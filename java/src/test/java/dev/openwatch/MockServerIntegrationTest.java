@@ -129,7 +129,7 @@ class MockServerIntegrationTest {
                 Protocol.Question.moment("spill", "did a spill happen?"),
                 Protocol.Question.points("hands", "where are the hands?", false),
                 Protocol.Question.boxes("cars", "where are the cars?", false)
-        ).withFps(5).withRes(640).withMetadata(meta);
+        ).withRes(640).withMetadata(meta);
     }
 
     @Test
@@ -138,8 +138,8 @@ class MockServerIntegrationTest {
         Map<String, FilterEngine.FilterOptions> filters = Map.of(
                 "door", FilterEngine.FilterOptions.defaults().debounce(0.0)
         );
-        byte[] kf = Vp9.syntheticKeyframe(640, 360, new byte[]{1, 2});
-        byte[] delta = Vp9.syntheticDelta(new byte[]{3, 4});
+        byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1, 2});
+        byte[] delta = Vp9Fixtures.syntheticDelta(new byte[]{3, 4});
 
         String streamId;
         try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl)) {
@@ -191,8 +191,8 @@ class MockServerIntegrationTest {
     @Test
     void scenarioDrop1011OnceReplaysAndZeroDuplicates() throws Exception {
         Protocol.StreamConfig config = configFor("drop_1011_once", null);
-        byte[] kf = Vp9.syntheticKeyframe(640, 360, new byte[]{1});
-        byte[] delta = Vp9.syntheticDelta(new byte[]{2});
+        byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1});
+        byte[] delta = Vp9Fixtures.syntheticDelta(new byte[]{2});
 
         String streamId;
         try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
@@ -227,10 +227,10 @@ class MockServerIntegrationTest {
     void scenarioReplayDuplicateResultDropsSeqBelowClientAckP4() throws Exception {
         Protocol.StreamConfig config = Protocol.StreamConfig.of(
                 Protocol.Question.count("people", "how many people?")
-        ).withFps(5).withRes(640).withMetadata(Map.of("scenario", "replay_duplicate_result"));
+        ).withRes(640).withMetadata(Map.of("scenario", "replay_duplicate_result"));
 
-        byte[] kf = Vp9.syntheticKeyframe(640, 360, new byte[]{1});
-        byte[] delta = Vp9.syntheticDelta(new byte[]{2});
+        byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1});
+        byte[] delta = Vp9Fixtures.syntheticDelta(new byte[]{2});
 
         try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
              OpenWatchStream stream = client.connect(config)) {
@@ -258,7 +258,7 @@ class MockServerIntegrationTest {
     void scenarioAckThenDropLoopTerminatesAtHoldDeadlineP3() throws Exception {
         Protocol.StreamConfig config = Protocol.StreamConfig.of(
                 Protocol.Question.yesNo("door", "is the door open?")
-        ).withFps(5).withRes(640).withMetadata(Map.of(
+        ).withRes(640).withMetadata(Map.of(
                 "scenario", "ack_then_drop_loop",
                 "hold_seconds", 1
         ));
@@ -281,7 +281,7 @@ class MockServerIntegrationTest {
     void scenarioFatalOnConnect4001FailsConnectAndDeletesStreamP5() throws Exception {
         Protocol.StreamConfig config = Protocol.StreamConfig.of(
                 Protocol.Question.yesNo("door", "is the door open?")
-        ).withFps(5).withRes(640).withMetadata(Map.of("scenario", "fatal_on_connect_4001"));
+        ).withRes(640).withMetadata(Map.of("scenario", "fatal_on_connect_4001"));
 
         try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl)) {
             OpenWatchException err = assertThrows(OpenWatchException.class, () -> client.connect(config));
@@ -313,10 +313,10 @@ class MockServerIntegrationTest {
     void scenarioCleanClose1000TransitionsClosedAndRejectsSendsP1P13P14() throws Exception {
         Protocol.StreamConfig config = Protocol.StreamConfig.of(
                 Protocol.Question.yesNo("door", "is the door open?")
-        ).withFps(5).withRes(640).withMetadata(Map.of("scenario", "clean_close_1000"));
+        ).withRes(640).withMetadata(Map.of("scenario", "clean_close_1000"));
 
-        byte[] kf = Vp9.syntheticKeyframe(640, 360, new byte[]{1});
-        byte[] delta = Vp9.syntheticDelta(new byte[]{2});
+        byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1});
+        byte[] delta = Vp9Fixtures.syntheticDelta(new byte[]{2});
 
         try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
              OpenWatchStream stream = client.connect(config)) {
@@ -348,10 +348,10 @@ class MockServerIntegrationTest {
         Protocol.StreamConfig config = Protocol.StreamConfig.of(
                 Protocol.Question.count("people", "how many people?"),
                 Protocol.Question.yesNo("door", "is the door open?")
-        ).withFps(5).withRes(640).withMetadata(Map.of("scenario", "bad_answer"));
+        ).withRes(640).withMetadata(Map.of("scenario", "bad_answer"));
 
-        byte[] kf = Vp9.syntheticKeyframe(640, 360, new byte[]{1});
-        byte[] delta = Vp9.syntheticDelta(new byte[]{2});
+        byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1});
+        byte[] delta = Vp9Fixtures.syntheticDelta(new byte[]{2});
 
         try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
              OpenWatchStream stream = client.connect(config)) {
@@ -374,9 +374,9 @@ class MockServerIntegrationTest {
     void scenarioMalformedMessageFailsStreamWithProtocolErrorP2() throws Exception {
         Protocol.StreamConfig config = Protocol.StreamConfig.of(
                 Protocol.Question.yesNo("door", "is the door open?")
-        ).withFps(5).withRes(640).withMetadata(Map.of("scenario", "malformed_message"));
+        ).withRes(640).withMetadata(Map.of("scenario", "malformed_message"));
 
-        byte[] kf = Vp9.syntheticKeyframe(640, 360, new byte[]{1});
+        byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1});
 
         try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
              OpenWatchStream stream = client.connect(config)) {
@@ -394,12 +394,12 @@ class MockServerIntegrationTest {
     void scenarioColdStart429RetriesAndSucceedsP9() throws Exception {
         Protocol.StreamConfig config = Protocol.StreamConfig.of(
                 Protocol.Question.yesNo("door", "is the door open?")
-        ).withFps(5).withRes(640).withMetadata(Map.of(
+        ).withRes(640).withMetadata(Map.of(
                 "scenario", "cold_start_429",
                 "cold_start_key", "java-p9-test"
         ));
 
-        byte[] kf = Vp9.syntheticKeyframe(640, 360, new byte[]{1});
+        byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1});
 
         try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
              OpenWatchStream stream = client.connect(config)) {
@@ -414,12 +414,12 @@ class MockServerIntegrationTest {
     void scenarioPermanent4001OnReconnectFailsFastP16() throws Exception {
         Protocol.StreamConfig config = Protocol.StreamConfig.of(
                 Protocol.Question.yesNo("door", "is the door open?")
-        ).withFps(5).withRes(640).withMetadata(Map.of(
+        ).withRes(640).withMetadata(Map.of(
                 "scenario", "permanent_4001_on_reconnect",
                 "hold_seconds", 60
         ));
 
-        byte[] kf = Vp9.syntheticKeyframe(640, 360, new byte[]{1});
+        byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1});
 
         long t0 = System.nanoTime();
         try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
@@ -440,7 +440,7 @@ class MockServerIntegrationTest {
     void scenarioSendImageRawJpegPayload() throws Exception {
         Protocol.StreamConfig config = Protocol.StreamConfig.of(
                 Protocol.Question.yesNo("door", "is the door open?")
-        ).withFps(5).withRes(640).withMetadata(Map.of("scenario", "send_image"));
+        ).withRes(640).withMetadata(Map.of("scenario", "send_image"));
 
         byte[] fakeJpeg = new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0x01, 0x02, (byte) 0xFF, (byte) 0xD9};
         String streamId;
@@ -459,10 +459,10 @@ class MockServerIntegrationTest {
     void sendVp9NeverDropsEncodedFramesDueToMaxFpsP6() throws Exception {
         Protocol.StreamConfig config = Protocol.StreamConfig.of(
                 Protocol.Question.yesNo("door", "is the door open?")
-        ).withFps(5).withRes(640).withMetadata(Map.of("scenario", "normal"));
+        ).withRes(640).withMetadata(Map.of("scenario", "normal"));
 
-        byte[] kf = Vp9.syntheticKeyframe(640, 360, new byte[]{1});
-        byte[] delta = Vp9.syntheticDelta(new byte[]{2});
+        byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1});
+        byte[] delta = Vp9Fixtures.syntheticDelta(new byte[]{2});
 
         try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
              OpenWatchStream stream = client.connect(config)) {
@@ -484,10 +484,10 @@ class MockServerIntegrationTest {
     void concurrentSendVp9PreservesStrictWireOrderP10() throws Exception {
         Protocol.StreamConfig config = Protocol.StreamConfig.of(
                 Protocol.Question.yesNo("door", "is the door open?")
-        ).withFps(5).withRes(640).withMetadata(Map.of("scenario", "normal"));
+        ).withRes(640).withMetadata(Map.of("scenario", "normal"));
 
-        byte[] kf = Vp9.syntheticKeyframe(640, 360, new byte[]{1});
-        byte[] delta = Vp9.syntheticDelta(new byte[]{2});
+        byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1});
+        byte[] delta = Vp9Fixtures.syntheticDelta(new byte[]{2});
 
         String streamId;
         int threads = 4;
@@ -537,13 +537,13 @@ class MockServerIntegrationTest {
     void concurrentCloseWaitsForDeleteJv2() throws Exception {
         Protocol.StreamConfig config = Protocol.StreamConfig.of(
                 Protocol.Question.yesNo("door", "is the door open?")
-        ).withFps(5).withRes(640).withMetadata(Map.of("scenario", "normal"));
+        ).withRes(640).withMetadata(Map.of("scenario", "normal"));
 
         String streamId;
         try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl)) {
             OpenWatchStream stream = client.connect(config);
             streamId = stream.streamId();
-            stream.sendVp9(Vp9.syntheticKeyframe(640, 360, new byte[]{1}));
+            stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
             assertTrue(stream.receiveResult(5_000).isPresent());
 
             ExecutorService pool = Executors.newFixedThreadPool(2);

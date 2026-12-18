@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
-import struct
 from typing import Any
 
-from .streaming import MAX_VP9_FRAME_BYTES, OpenWatchError, parse_vp9_header
+from .errors import OpenWatchError
+from .ffmpeg import vp9_output
+from .vp9 import read_ivf_frame
 
 
 def _pack_bgr(image: Any, bgr: bool) -> tuple[int, int, bytes]:
@@ -79,27 +80,7 @@ class Vp9FrameEncoder:
             "32",
             "-i",
             "pipe:0",
-            "-c:v",
-            "libvpx-vp9",
-            "-pix_fmt",
-            "yuv420p",
-            "-g",
-            str(self._keyint),
-            "-deadline",
-            "realtime",
-            "-cpu-used",
-            "8",
-            "-threads",
-            "2",
-            "-lag-in-frames",
-            "0",
-            "-auto-alt-ref",
-            "0",
-            "-flush_packets",
-            "1",
-            "-f",
-            "ivf",
-            "pipe:1",
+            *vp9_output(self._keyint, threads=2),
         ]
         try:
             return await asyncio.create_subprocess_exec(
@@ -133,22 +114,9 @@ class Vp9FrameEncoder:
                 async with asyncio.timeout(self._timeout_s):
                     proc.stdin.write(pixels)
                     await proc.stdin.drain()
-                    if first:
-                        header = await proc.stdout.readexactly(32)
-                        if header[:12] != b"DKIF\x00\x00\x20\x00VP90":
-                            raise OpenWatchError(
-                                "expected VP9 IVF from FFmpeg", code="encode_failed"
-                            )
-                    packet = await proc.stdout.readexactly(12)
-                    size = struct.unpack_from("<I", packet)[0]
-                    if not 0 < size <= MAX_VP9_FRAME_BYTES:
-                        raise OpenWatchError(
-                            f"invalid IVF packet size {size}", code="encode_failed"
-                        )
-                    frame = await proc.stdout.readexactly(size)
-                    info = parse_vp9_header(frame)
-                    if first and not info.is_keyframe:
-                        raise OpenWatchError("expected a VP9 keyframe", code="encode_failed")
+                    frame = await read_ivf_frame(proc.stdout, first=first, code="encode_failed")
+                    if frame is None:
+                        raise OpenWatchError("FFmpeg ended unexpectedly", code="encode_failed")
                     return frame
             except (OSError, asyncio.IncompleteReadError, TimeoutError) as exc:
                 await self._stop()

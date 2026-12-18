@@ -10,14 +10,14 @@ source: a change to an SDK updates its pages in the same pull request.
 ## Start here
 
 - [Quickstart](quickstart.md): set an API key, open a stream, push frames and read answers.
-- [Watches](concepts/watches.md): the plain-English questions a stream answers, and their six types.
+- [Questions](concepts/watches.md): the plain-English questions a stream answers, and their six types.
 - [Events and values](concepts/events.md) and [Filters](concepts/filters.md): turn flickering per-frame answers into
   stable state.
 
 ## Working with video
 
 - [Capture and encode frames](guides/sources-and-formats.md) or [stream a video file](guides/vp9-source.md).
-- [Verify detections and replay recordings](concepts/features.md).
+- [Verify detections and inspect timelines](concepts/features.md).
 - [Connect a browser through your application server](guides/browser-proxy.md).
 
 ## SDKs

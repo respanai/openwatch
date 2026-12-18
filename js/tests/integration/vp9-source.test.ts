@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Vp9Source } from "../../src/node.js";
-import { parseVp9Header } from "../../src/streaming.js";
+import { parseVp9Header } from "../../src/vp9.js";
 
 describe("Node VP9 source", () => {
   it("checks settings and cancellation before starting a worker", async () => {

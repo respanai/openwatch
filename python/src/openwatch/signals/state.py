@@ -1,13 +1,12 @@
-"""State signals: yes/no and choice watches with hysteresis."""
+"""State signals: yes/no and choice questions with hysteresis."""
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from typing import Any
 
 from ..events import SignalEvent, StateEnded, StateStarted
 from ..observations import Observation
-from ..watches import Watch
 from .base import EventSelector, Signal
 
 __all__ = ["StateSignal"]
@@ -18,7 +17,7 @@ _EPSILON = 1e-6
 def _pair(
     value: float | Sequence[float], name: str, *, allow_scalar: bool = True
 ) -> tuple[float, float]:
-    """Accept ``x`` (when allowed) or ``(a, b)``; recordings store pairs as JSON lists."""
+    """Accept ``x`` (when allowed) or ``(a, b)`` or a JSON list of two values."""
     if isinstance(value, int | float):
         if not allow_scalar:
             raise ValueError(f"{name} needs two values, e.g. (0.7, 0.4)")
@@ -62,29 +61,27 @@ class StateSignal(Signal):
 
     def __init__(
         self,
-        watch: Watch,
+        question: Mapping[str, Any],
         *,
         debounce: float | Sequence[float] = (0.6, 1.0),
         hysteresis: Sequence[float] | None = None,
         min_conf: float | None = None,
         timeout: float = 3.0,
     ) -> None:
-        if watch.type not in ("yes_no", "choice"):
-            raise TypeError(
-                f"StateSignal needs a Condition or Category watch, got {type(watch).__name__}"
-            )
+        super().__init__(question)
+        if self.kind not in ("yes_no", "choice"):
+            raise TypeError(f"{type(self).__name__} cannot handle {self.kind!r} questions")
         on_delay, off_delay = _pair(debounce, "debounce")
         if on_delay < 0 or off_delay < 0:
             raise ValueError("debounce times must be >= 0")
         bounds: tuple[float, float] | None = None
         if hysteresis is not None:
-            if watch.type != "yes_no":
-                raise ValueError("hysteresis applies to yes_no watches only")
+            if self.kind != "yes_no":
+                raise ValueError("hysteresis applies to yes_no questions only")
             upper, lower = _pair(hysteresis, "hysteresis", allow_scalar=False)
             if not 0 <= lower <= upper <= 1:
                 raise ValueError("hysteresis needs (upper, lower) with 0 <= lower <= upper <= 1")
             bounds = (upper, lower)
-        super().__init__(watch)
         self.debounce = (on_delay, off_delay)
         self.hysteresis = bounds
         self.min_conf = min_conf
@@ -139,13 +136,13 @@ class StateSignal(Signal):
     def _tracked(self, value: Any) -> bool:
         if value is UNKNOWN:
             return False
-        return value is True if self.watch.type == "yes_no" else True
+        return value is True if self.kind == "yes_no" else True
 
     def _classify(self, observation: Observation) -> Any:
         conf = observation.conf or 0.0
         if self.min_conf is not None and conf < self.min_conf:
             return UNKNOWN
-        if self.watch.type == "choice":
+        if self.kind == "choice":
             return observation.value
         if self.hysteresis is None:
             return bool(observation.value)
@@ -180,6 +177,10 @@ class StateSignal(Signal):
         )
         self._state_id = None
         return [event]
+
+    @property
+    def current_value(self) -> Any:
+        return self.value
 
     def update(self, observation: Observation) -> list[SignalEvent]:
         events: list[SignalEvent] = []
