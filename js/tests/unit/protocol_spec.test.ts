@@ -24,8 +24,8 @@ import {
   type CloseAction,
   type HttpErrorType,
 } from "../../src/protocol.js";
-import { Vp9ReplayBuffer, decodeFrame, encodeFrame, parseVp9Header } from "../../src/vp9.js";
-import { syntheticVp9Delta, syntheticVp9Keyframe } from "../fakes/vp9.js";
+import { Vp9ReplayBuffer, encodeFrame, parseVp9Header } from "../../src/vp9.js";
+import { decodeFrame, syntheticVp9Delta, syntheticVp9Keyframe } from "../fakes/vp9.js";
 import { validateQuestion } from "../../src/questions.js";
 
 const SPEC_DIR = join(import.meta.dirname, "../../../spec/protocol");

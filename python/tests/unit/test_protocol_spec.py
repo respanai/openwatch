@@ -13,7 +13,7 @@ from typing import Any, get_args
 
 import pytest
 
-from fakes.vp9 import synthetic_vp9_delta, synthetic_vp9_keyframe
+from fakes.vp9 import decode_frame, synthetic_vp9_delta, synthetic_vp9_keyframe
 from openwatch._websocket import _ws_closed_from_handshake_exc
 from openwatch.errors import OpenWatchError
 from openwatch.filters import FilterEngine
@@ -38,7 +38,6 @@ from openwatch.transport import (
 )
 from openwatch.vp9 import (
     ReplayBuffer,
-    decode_frame,
     encode_frame,
     is_vp9_keyframe,
     parse_ivf_frames,

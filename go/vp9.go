@@ -5,9 +5,9 @@ import (
 	"fmt"
 )
 
-// FrameHeaderBytes is the size of the Span-03 protocol v2 binary WebSocket frame header
+// frameHeaderBytes is the size of the Span-03 protocol v2 binary WebSocket frame header
 // (two big-endian uint64 fields, seq and t_ms).
-const FrameHeaderBytes = 16
+const frameHeaderBytes = 16
 
 // MaxVP9FrameBytes is the maximum permitted single VP9 frame payload size (1 MiB).
 const MaxVP9FrameBytes = 1024 * 1024
@@ -205,44 +205,11 @@ func IsVP9Keyframe(data []byte) (bool, error) {
 	return info.IsKeyframe, nil
 }
 
-// encodeV2Frame encodes a Span-03 protocol v2 binary WebSocket frame:
-// 16-byte big-endian header followed by validated VP9 bytes.
-func encodeV2Frame(seq uint64, vp9 []byte) ([]byte, error) {
-	return encodeV2FrameAt(seq, vp9, 0)
-}
-
-// encodeV2FrameAt writes the original elapsed milliseconds, including on replay.
-func encodeV2FrameAt(seq uint64, vp9 []byte, tMS uint64) ([]byte, error) {
-	if _, err := ParseVP9Header(vp9); err != nil {
-		return nil, err
-	}
-	return packFrame(seq, vp9, tMS), nil
-}
-
-// packFrame is used after validation by replayBuffer or encodeV2FrameAt.
+// packFrame receives a payload already validated by the replay buffer.
 func packFrame(seq uint64, vp9 []byte, tMS uint64) []byte {
-	out := make([]byte, FrameHeaderBytes+len(vp9))
+	out := make([]byte, frameHeaderBytes+len(vp9))
 	binary.BigEndian.PutUint64(out[:8], seq)
 	binary.BigEndian.PutUint64(out[8:16], tMS)
-	copy(out[FrameHeaderBytes:], vp9)
+	copy(out[frameHeaderBytes:], vp9)
 	return out
-}
-
-// v2Frame holds a decoded header and a view of the original payload.
-type v2Frame struct {
-	Seq uint64
-	TMS uint64
-	VP9 []byte
-}
-
-// decodeV2Frame validates a complete binary message and retains its timestamp.
-func decodeV2Frame(payload []byte) (v2Frame, error) {
-	if len(payload) <= FrameHeaderBytes {
-		return v2Frame{}, fmt.Errorf("%w: binary frame too short (%d bytes; expected > %d)", ErrInvalidVP9, len(payload), FrameHeaderBytes)
-	}
-	vp9 := payload[FrameHeaderBytes:]
-	if _, err := ParseVP9Header(vp9); err != nil {
-		return v2Frame{}, err
-	}
-	return v2Frame{Seq: binary.BigEndian.Uint64(payload[:8]), TMS: binary.BigEndian.Uint64(payload[8:16]), VP9: vp9}, nil
 }

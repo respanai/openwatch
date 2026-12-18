@@ -5,6 +5,9 @@
 
 namespace openwatch {
 
+/// Round half to even (Python `round()` / IEEE-754 banker's rounding pinned by `spec/signals/`).
+double round_half_to_even(double x) noexcept;
+
 /// Scalar or asymmetric (on, off) debounce duration in video seconds.
 struct DebounceSpec {
     double on = 0.6;

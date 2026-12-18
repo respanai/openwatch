@@ -34,10 +34,6 @@ const (
 	ErrorTypeUnknown        ErrorType = "unknown"
 )
 
-// HTTPRetryStatuses lists the HTTP status codes eligible for automatic retry
-// per spec/protocol/state_machine.json.
-var HTTPRetryStatuses = []int{429, 500, 502, 503, 504}
-
 // IsHTTPRetryStatus reports whether status is retryable per spec/protocol/state_machine.json.
 func IsHTTPRetryStatus(status int) bool {
 	switch status {

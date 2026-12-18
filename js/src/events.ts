@@ -150,10 +150,4 @@ export class CountChanged extends SignalEvent {
   }
 }
 
-/** A copy of `event` with `verification` attached. */
-export function withVerification<E extends SignalEvent>(event: E, verification: Verification): E {
-  const copy = Object.create(Object.getPrototypeOf(event) as object) as E;
-  return Object.assign(copy, event, { verification });
-}
-
 export type EventClass<E extends SignalEvent = SignalEvent> = abstract new (...args: never[]) => E;

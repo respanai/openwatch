@@ -1,6 +1,7 @@
 #include "vp9_fixtures.hpp"
 #include "openwatch.hpp"
 #include "../src/filter_core.hpp"
+#include "../src/protocol.hpp"
 #include "../src/replay_buffer.hpp"
 #include "../src/close_codes.hpp"
 #include <nlohmann/json.hpp>
@@ -228,10 +229,10 @@ void run_protocol_vp9_spec(const fs::path& path) {
         auto vp9 = hex_to_bytes(c.at("vp9_hex").get<std::string>());
         auto expected_wire = hex_to_bytes(c.at("wire_hex").get<std::string>());
 
-        auto encoded = openwatch::encode_v2_frame(seq, vp9, c.at("t_ms").get<uint64_t>());
+        auto encoded = openwatch::detail::pack_frame(seq, vp9.data(), vp9.size(), c.at("t_ms").get<uint64_t>());
         OW_CHECK_MSG(encoded == expected_wire, desc);
 
-        auto [dec_seq, t_ms, dec_vp9] = openwatch::decode_v2_frame(expected_wire);
+        auto [dec_seq, t_ms, dec_vp9] = fixtures::decode_v2_frame(expected_wire);
         OW_CHECK_MSG(dec_seq == seq, desc);
         OW_CHECK_MSG(t_ms == c.at("t_ms").get<uint64_t>(), desc);
         OW_CHECK_MSG(dec_vp9 == vp9, desc);
@@ -244,7 +245,7 @@ void run_protocol_vp9_spec(const fs::path& path) {
         auto wire = hex_to_bytes(c.at("wire_hex").get<std::string>());
         bool threw = false;
         try {
-            (void)openwatch::decode_v2_frame(wire);
+            (void)fixtures::decode_v2_frame(wire);
         } catch (const openwatch::OpenWatchError&) {
             threw = true;
         }
@@ -1425,7 +1426,7 @@ private:
                 }.dump());
                 return;
             }
-            auto [seq, t_ms, vp9] = openwatch::decode_v2_frame(
+            auto [seq, t_ms, vp9] = fixtures::decode_v2_frame(
                 reinterpret_cast<const uint8_t*>(msg->str.data()),
                 msg->str.size()
             );

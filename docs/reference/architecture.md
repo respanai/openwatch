@@ -33,6 +33,8 @@ When changing a wire field, add a vector to [the shared protocol fixtures](../..
 
 ## Migrating low-level v2 code
 
+The client sends binary frames and receives JSON. Binary frame decoders now live with the mock servers in the test suites. Send raw VP9 through the stream and let it add the sequence and timestamp.
+
 The alpha SDKs now keep replay buffers, close-code tables, individual filter machines and conformance fixtures behind the streaming API. Use the public filter engine for offline processing. For an application that needs encoded frames, supply a real VP9 frame or use a [local source](../guides/vp9-source.md).
 
 ### Python and TypeScript
@@ -43,7 +45,7 @@ TypeScript's `AnswerValue` contains exactly one answer kind. Pass signal options
 
 ### Go and Rust
 
-In Go, use `Stream.SendVP9At` to send a timestamped frame and `Stream.ReceiveResult` to read a typed result. Wire helpers such as `DecodeV2Frame` are internal. Use `NewFilterEngine` and `ProcessFrame` for offline results.
+In Go, use `Stream.SendVP9At` to send a timestamped frame and `Stream.ReceiveResult` to read a typed result. Wire helpers such as `DecodeV2Frame` are internal. Use `IsHTTPRetryStatus` to check a status in place of the former `HTTPRetryStatuses` slice. Use `NewFilterEngine` and `ProcessFrame` for offline results.
 
 In Rust, import types from the crate root, for example `use openwatch::{OpenWatchClient, StreamConfig, StreamEvent};`. Use `stream.send_vp9(bytes)?` to get a `u64` sequence number directly. Image sends still return `Result<Option<u64>>`.
 
@@ -64,7 +66,7 @@ if (event instanceof FilterEngine.StreamEvent.StateStarted started) {
 
 ### C++
 
-Use `OpenWatchClient`, `LiveStream` and `OpenWatchError` in the `openwatch` namespace. Pass JSON strings for configuration and offline result input. A successful `send_vp9` returns a `uint64_t`. Each call to `receive_result()` or `receive_result_json()` consumes one result. The JSON form includes all wire fields, including heatmaps.
+Use `OpenWatchClient`, `LiveStream` and `OpenWatchError` in the `openwatch` namespace. Pass JSON strings for configuration and offline result input. Use `send_vp9` directly in place of `encode_v2_frame`. A successful send returns a `uint64_t`. Each call to `receive_result()` or `receive_result_json()` consumes one result. The JSON form includes all wire fields, including heatmaps.
 
 `StreamEvent` is a C++17 variant. Use `std::visit` or `std::get_if` to read a specific event and `event_to_json` to serialize the same event without consuming another one.
 

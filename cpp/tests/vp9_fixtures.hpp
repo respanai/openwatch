@@ -1,9 +1,40 @@
 #pragma once
 
+#include "openwatch/vp9.hpp"
+#include "openwatch/error.hpp"
 #include <cstdint>
 #include <vector>
 
 namespace fixtures {
+struct V2Frame {
+    uint64_t seq;
+    uint64_t t_ms;
+    std::vector<uint8_t> vp9;
+};
+
+inline V2Frame decode_v2_frame(const uint8_t* payload, size_t len) {
+    constexpr size_t FRAME_HEADER_BYTES = 16;
+    if (!payload || len <= FRAME_HEADER_BYTES) {
+        throw openwatch::OpenWatchError(openwatch::ErrorCode::InvalidVp9,
+            "binary frame too short (" + std::to_string(len) + " bytes; expected > 16)"
+        );
+    }
+    uint64_t seq = 0, t_ms = 0;
+    for (size_t i = 0; i < sizeof(seq); ++i) {
+        t_ms = (t_ms << 8) | static_cast<uint64_t>(payload[i + 8]);
+        seq = (seq << 8) | static_cast<uint64_t>(payload[i]);
+    }
+    const uint8_t* vp9_ptr = payload + FRAME_HEADER_BYTES;
+    size_t vp9_len = len - FRAME_HEADER_BYTES;
+    (void)openwatch::parse_vp9_header(vp9_ptr, vp9_len);
+    std::vector<uint8_t> vp9(vp9_ptr, vp9_ptr + vp9_len);
+    return {seq, t_ms, std::move(vp9)};
+}
+
+inline V2Frame decode_v2_frame(const std::vector<uint8_t>& payload) {
+    return decode_v2_frame(payload.data(), payload.size());
+}
+
 inline std::vector<uint8_t> synthetic_vp9_keyframe(
     uint16_t width,
     uint16_t height,

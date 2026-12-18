@@ -1,4 +1,4 @@
-import { EventFired, StateStarted, withVerification, type SignalEvent } from "./events.js";
+import { EventFired, StateStarted, type SignalEvent } from "./events.js";
 import { OpenWatchError } from "./error.js";
 import { validateQuestion, type Question } from "./questions.js";
 import { type VerifierContext } from "./signals/base.js";
@@ -185,7 +185,10 @@ export class FilterEngine {
           if (signal.requireVerification && !verdict.passed) {
             continue;
           }
-          event = withVerification(event, verdict);
+          event =
+            event instanceof StateStarted
+              ? new StateStarted({ ...event, verification: verdict })
+              : new EventFired({ ...event, verification: verdict });
         }
         if (
           (event instanceof StateStarted || event instanceof EventFired) &&

@@ -466,8 +466,14 @@ func runSpecStateMachine(t *testing.T, raw []byte) {
 		t.Errorf("MaxOutboundQueueSize = %d, want %d", openwatch.MaxOutboundQueueSize, spec.Limits.MaxOutboundQueue)
 	}
 
-	if !reflect.DeepEqual(openwatch.HTTPRetryStatuses, spec.HTTPRetryStatuses) {
-		t.Errorf("HTTPRetryStatuses = %v, want %v", openwatch.HTTPRetryStatuses, spec.HTTPRetryStatuses)
+	var retryable []int
+	for status := 100; status < 600; status++ {
+		if openwatch.IsHTTPRetryStatus(status) {
+			retryable = append(retryable, status)
+		}
+	}
+	if !reflect.DeepEqual(retryable, spec.HTTPRetryStatuses) {
+		t.Errorf("retryable HTTP statuses = %v, want %v", retryable, spec.HTTPRetryStatuses)
 	}
 
 	for _, tr := range spec.Transitions {

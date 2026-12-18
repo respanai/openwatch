@@ -1,3 +1,17 @@
+import { OpenWatchError } from "../../src/error.js";
+import { FRAME_HEADER_BYTES, parseVp9Header } from "../../src/vp9.js";
+
+export function decodeFrame(payload: Uint8Array): { seq: number; tMs: bigint; vp9: Uint8Array } {
+  if (payload.length <= FRAME_HEADER_BYTES) {
+    throw new OpenWatchError("v2 binary frame shorter than 16-byte frame header", "invalid_vp9");
+  }
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const seq = Number(view.getBigUint64(0, false));
+  const vp9 = payload.subarray(FRAME_HEADER_BYTES);
+  parseVp9Header(vp9);
+  return { seq, tMs: view.getBigUint64(8, false), vp9 };
+}
+
 export function syntheticVp9Keyframe(
   width: number,
   height: number,

@@ -1,3 +1,31 @@
+import struct
+from typing import NamedTuple
+
+from openwatch.errors import OpenWatchError
+from openwatch.vp9 import parse_vp9_header
+
+FRAME_HEADER_BYTES = 16
+
+
+class V2Frame(NamedTuple):
+    seq: int
+    t_ms: int
+    vp9: bytes
+
+
+def decode_frame(payload: bytes) -> V2Frame:
+    """Decode a Span-03 protocol v2 binary WebSocket frame into ``(seq, t_ms, vp9_bytes)``."""
+    if len(payload) <= FRAME_HEADER_BYTES:
+        raise OpenWatchError(
+            f"binary frame too short ({len(payload)} bytes; expected > {FRAME_HEADER_BYTES})",
+            code="invalid_vp9",
+        )
+    seq, t_ms = struct.unpack(">QQ", payload[:FRAME_HEADER_BYTES])
+    vp9 = payload[FRAME_HEADER_BYTES:]
+    parse_vp9_header(vp9)
+    return V2Frame(int(seq), int(t_ms), vp9)
+
+
 def synthetic_vp9_keyframe(width: int, height: int, extra: bytes = b"") -> bytes:
     """Build a minimal valid VP9 profile 0 keyframe with dimensions ``width x height``."""
     w = max(1, min(int(width), 0x10000))

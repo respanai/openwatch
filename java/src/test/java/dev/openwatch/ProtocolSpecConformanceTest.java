@@ -93,10 +93,10 @@ class ProtocolSpecConformanceTest {
             byte[] vp9 = TestSupport.fromHex(Json.asString(c.get("vp9_hex")));
             String expWire = Json.asString(c.get("wire_hex"));
 
-            byte[] encoded = Vp9.encodeV2Frame(seq, vp9, Json.asLong(c.get("t_ms")));
+            byte[] encoded = Vp9.packFrame(seq, vp9, Json.asLong(c.get("t_ms")));
             assertEquals(expWire, TestSupport.toHex(encoded), desc + ": wire_hex");
 
-            Vp9.V2Frame decoded = Vp9.decodeV2Frame(encoded);
+            Vp9Fixtures.V2Frame decoded = Vp9Fixtures.decodeV2Frame(encoded);
             assertEquals(Json.asLong(c.get("t_ms")).longValue(), decoded.tMs());
             assertEquals(seq, decoded.seq(), desc + ": decoded seq");
             assertArrayEquals(vp9, decoded.vp9(), desc + ": decoded vp9");
@@ -106,7 +106,7 @@ class ProtocolSpecConformanceTest {
             Map<String, Object> c = Json.asMap(item);
             String desc = Json.asString(c.get("description"));
             byte[] wire = TestSupport.fromHex(Json.asString(c.get("wire_hex")));
-            OpenWatchException ex = assertThrows(OpenWatchException.class, () -> Vp9.decodeV2Frame(wire),
+            OpenWatchException ex = assertThrows(OpenWatchException.class, () -> Vp9Fixtures.decodeV2Frame(wire),
                     desc + ": expected INVALID_VP9");
             assertEquals(OpenWatchException.ErrorCode.INVALID_VP9, ex.code(), desc);
         }

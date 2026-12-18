@@ -26,14 +26,14 @@ import pytest
 from aiohttp import WSMsgType, web
 from PIL import Image
 
-from fakes.vp9 import synthetic_vp9_delta, synthetic_vp9_keyframe
+from fakes.vp9 import decode_frame, synthetic_vp9_delta, synthetic_vp9_keyframe
 from openwatch import Vp9FrameEncoder
 from openwatch.api import OpenWatch
 from openwatch.errors import OpenWatchError
 from openwatch.events import CountChanged, EventFired, StateEnded, StateStarted
 from openwatch.filters import FilterEngine
 from openwatch.media import Vp9Source, encode_video_to_vp9_frames
-from openwatch.vp9 import decode_frame, encode_frame, is_vp9_keyframe, parse_vp9_header
+from openwatch.vp9 import encode_frame, is_vp9_keyframe, parse_vp9_header
 
 
 @dataclass

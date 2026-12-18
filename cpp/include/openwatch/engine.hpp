@@ -59,10 +59,6 @@ struct CountChanged {
 using StreamEvent = std::variant<StateStarted, StateEnded, EventFired, CountChanged>;
 std::string event_to_json(const StreamEvent& event);
 
-/// Round half to even (Python `round()` / IEEE-754 banker's rounding pinned by `spec/signals/`).
-double round_half_to_even(double x) noexcept;
-
-
 class FilterCore;
 
 /// Standalone filters for offline processing of v2 frame results.

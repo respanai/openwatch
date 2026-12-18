@@ -4,11 +4,9 @@ import asyncio
 import struct
 from collections import deque
 from dataclasses import dataclass
-from typing import NamedTuple
 
 from .errors import OpenWatchError
 
-FRAME_HEADER_BYTES = 16
 MAX_VP9_FRAME_BYTES = 1024 * 1024
 DEFAULT_MAX_BUFFER_BYTES = 40 * 1024 * 1024
 DEFAULT_MAX_BUFFER_FRAMES = 3_600
@@ -175,25 +173,6 @@ def encode_frame(seq: int, vp9_bytes: bytes, t_ms: int = 0) -> bytes:
 
 def pack_frame(seq: int, vp9_bytes: bytes, t_ms: int) -> bytes:
     return struct.pack(">QQ", seq, t_ms) + vp9_bytes
-
-
-class V2Frame(NamedTuple):
-    seq: int
-    t_ms: int
-    vp9: bytes
-
-
-def decode_frame(payload: bytes) -> V2Frame:
-    """Decode a Span-03 protocol v2 binary WebSocket frame into ``(seq, t_ms, vp9_bytes)``."""
-    if len(payload) <= FRAME_HEADER_BYTES:
-        raise OpenWatchError(
-            f"binary frame too short ({len(payload)} bytes; expected > {FRAME_HEADER_BYTES})",
-            code="invalid_vp9",
-        )
-    seq, t_ms = struct.unpack(">QQ", payload[:FRAME_HEADER_BYTES])
-    vp9 = payload[FRAME_HEADER_BYTES:]
-    parse_vp9_header(vp9)
-    return V2Frame(int(seq), int(t_ms), vp9)
 
 
 @dataclass(frozen=True, slots=True)
