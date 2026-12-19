@@ -75,8 +75,8 @@ void ReplayBuffer::apply_server_ack(uint64_t ack_seq) noexcept {
 std::vector<BufferedFrame> ReplayBuffer::resume(uint64_t ack) {
     apply_server_ack(ack);
     const auto first = frames_.empty() ? attempted_ : frames_.front().seq;
-    if (first > std::max(server_ack_, client_ack_)) {
-        throw OpenWatchError(ErrorCode::Transport, "VP9 replay history exhausted");
+    if (first > ack) {
+        throw OpenWatchError(ErrorCode::Transport, "VP9 replay history exhausted", std::nullopt, std::nullopt, {}, false);
     }
     return frames_from(ack);
 }

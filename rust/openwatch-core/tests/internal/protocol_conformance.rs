@@ -193,7 +193,7 @@ fn verify_replay_buffer(spec: &Value) {
                     if step["expect_error"] == true {
                         assert!(matches!(
                             result,
-                            Err(crate::error::OpenWatchError::Transport(_))
+                            Err(crate::error::OpenWatchError::ReplayExhausted)
                         ));
                     } else {
                         let actual: Vec<_> = result.unwrap().iter().map(|f| f.seq).collect();
@@ -649,6 +649,11 @@ fn response_structs_require_objects() {
     )
     .unwrap();
     assert_eq!(created.hold_seconds, crate::protocol::DEFAULT_HOLD_SECONDS);
+    let fractional = serde_json::from_str::<crate::CreateStreamResponse>(
+        r#"{"id":"s","ws_url":"ws://localhost","token":"mock","hold_seconds":37.0}"#,
+    )
+    .unwrap();
+    assert_eq!(fractional.hold_seconds, 37);
     assert!(serde_json::from_str::<crate::StreamStatus>(r#"{"id":"s"}"#).is_ok());
 }
 

@@ -49,9 +49,9 @@ final class ReplayBuffer {
     List<BufferedFrame> resume(long ack) {
         applyServerAck(ack);
         long first = frames.isEmpty() ? attempted : frames.getFirst().seq();
-        if (first > Math.max(serverAck, clientAck)) {
+        if (first > ack) {
             throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
-                    "VP9 replay history exhausted");
+                    null, null, false, "VP9 replay history exhausted", null);
         }
         return framesFrom(ack);
     }

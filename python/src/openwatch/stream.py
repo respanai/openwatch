@@ -82,9 +82,14 @@ class _Results(AsyncIterator[dict[str, Any]]):
     """Keep the same iterator usable after a recoverable result overflow."""
 
     def __init__(self, stream: Stream) -> None:
-        self._stream = stream
+        self._stream: Stream | None = stream
+
+    async def aclose(self) -> None:
+        self._stream = None
 
     async def __anext__(self) -> dict[str, Any]:
+        if self._stream is None:
+            raise StopAsyncIteration
         result = await self._stream.receive()
         if result is None:
             raise StopAsyncIteration

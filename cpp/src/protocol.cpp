@@ -256,6 +256,10 @@ CreateStreamResponse detail::parse_created(const nlohmann::json& j) {
     out.token = j.at("token").get<std::string>();
     if (j.contains("hold_seconds") && j["hold_seconds"].is_number_unsigned()) {
         out.hold_seconds = j["hold_seconds"].get<uint64_t>();
+    } else if (j.contains("hold_seconds") && j["hold_seconds"].is_number_float()) {
+        const auto seconds = j["hold_seconds"].get<double>();
+        out.hold_seconds = seconds >= 0 && seconds < static_cast<double>(UINT64_MAX)
+            ? static_cast<uint64_t>(seconds) : DEFAULT_HOLD_SECONDS;
     } else if (j.contains("hold_seconds") && j["hold_seconds"].is_number_integer()) {
         int64_t v = j["hold_seconds"].get<int64_t>();
         out.hold_seconds = v > 0 ? static_cast<uint64_t>(v) : DEFAULT_HOLD_SECONDS;

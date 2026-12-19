@@ -240,7 +240,7 @@ class ReplayBuffer:
         """Apply the attachment ACK and reject gaps before selecting a replay batch."""
         self.apply_server_ack(ack)
         first = self._frames[0].seq if self._frames else self._attempted
-        if first > max(self._server_ack, self._client_ack):
+        if first > ack:
             raise OpenWatchError("VP9 replay history exhausted", code="transport")
         return self.frames_from(ack)
 

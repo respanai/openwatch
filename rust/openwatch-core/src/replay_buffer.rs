@@ -69,10 +69,8 @@ impl ReplayBuffer {
             .frames
             .front()
             .map_or(self.attempted, |frame| frame.seq);
-        if first > self.server_ack.max(self.client_ack) {
-            return Err(OpenWatchError::Transport(
-                "VP9 replay history exhausted".into(),
-            ));
+        if first > ack {
+            return Err(OpenWatchError::ReplayExhausted);
         }
         Ok(self.frames_from(ack).into_iter().cloned().collect())
     }

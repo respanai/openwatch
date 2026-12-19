@@ -268,7 +268,7 @@ wire_object! {
         pub id: String,
         pub ws_url: String,
         pub token: String,
-        #[serde(default = "default_hold_seconds")]
+        #[serde(default = "default_hold_seconds", deserialize_with = "hold_seconds")]
         pub hold_seconds: u64,
     }
 }
@@ -280,6 +280,18 @@ impl std::fmt::Debug for CreateStreamResponse {
             .field("hold_seconds", &self.hold_seconds)
             .finish_non_exhaustive()
     }
+}
+
+fn hold_seconds<'de, D: Deserializer<'de>>(decoder: D) -> std::result::Result<u64, D::Error> {
+    let number = serde_json::Number::deserialize(decoder)?;
+    if let Some(seconds) = number.as_u64() {
+        return Ok(seconds);
+    }
+    number
+        .as_f64()
+        .filter(|seconds| (0.0..u64::MAX as f64).contains(seconds))
+        .map(|seconds| seconds as u64)
+        .ok_or_else(|| serde::de::Error::custom("invalid hold_seconds"))
 }
 
 fn default_hold_seconds() -> u64 {

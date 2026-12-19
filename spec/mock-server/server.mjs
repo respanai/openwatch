@@ -844,6 +844,11 @@ server.on("upgrade", (req, socket) => {
             return;
           }
 
+          if (rec.scenario === "result_only_resume" && seq === 1 && rec.attachCount === 1) {
+            sendWsClose(socket, conn, 1011, "results without a frame checkpoint");
+            return;
+          }
+
           if (rec.scenario === "clean_close_1000" && rec.receivedSeqs.length >= 2) {
             rec.status = "ended";
             sendWsText(socket, conn, { type: "ended", reason: "server_closed", duration_s: 0.4 });

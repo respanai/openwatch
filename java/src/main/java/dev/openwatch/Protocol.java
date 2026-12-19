@@ -516,7 +516,7 @@ public final class Protocol {
             String id = Json.asString(map.get("id"));
             String wsUrl = Json.asString(map.get("ws_url"));
             String token = Json.asString(map.get("token"));
-            Long hold = Json.asLong(map.get("hold_seconds"));
+            Double hold = Json.asDouble(map.get("hold_seconds"));
             if (!validId(id) || wsUrl == null || token == null || token.isBlank()) {
                 throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
                         "invalid create_stream response: missing id, ws_url, or token");
@@ -524,7 +524,7 @@ public final class Protocol {
             if (wsUrl.isBlank()) {
                 throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "invalid ws_url");
             }
-            return new CreateStreamResponse(id, wsUrl, token, hold != null ? hold : DEFAULT_HOLD_SECONDS);
+            return new CreateStreamResponse(id, wsUrl, token, hold != null && hold >= 0 ? hold.longValue() : DEFAULT_HOLD_SECONDS);
         }
     }
 

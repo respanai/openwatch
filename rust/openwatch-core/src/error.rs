@@ -111,6 +111,9 @@ pub enum OpenWatchError {
     #[error("receive timed out")]
     Timeout,
 
+    #[error("VP9 replay history exhausted")]
+    ReplayExhausted,
+
     #[error("unread results were evicted")]
     ResultOverflow,
 
@@ -141,6 +144,7 @@ impl OpenWatchError {
             Self::InvalidVp9(_)
             | Self::InvalidConfig(_)
             | Self::Protocol(_)
+            | Self::ReplayExhausted
             | Self::ResultOverflow
             | Self::Closed => false,
         }
@@ -152,7 +156,7 @@ impl OpenWatchError {
             Self::Api { code, .. } => code.error_type(),
             Self::InvalidVp9(_) | Self::InvalidConfig(_) => "invalid_request",
             Self::Protocol(_) => "protocol_error",
-            Self::Transport(_) => "transport",
+            Self::Transport(_) | Self::ReplayExhausted => "transport",
             Self::Timeout => "timeout",
             Self::ResultOverflow => "result_overflow",
             Self::Closed => "closed",

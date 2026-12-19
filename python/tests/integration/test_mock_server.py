@@ -197,6 +197,28 @@ async def test_malformed_create(mock_server_url: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_received_results_do_not_replace_a_missing_replay_keyframe(
+    mock_server_url: str,
+) -> None:
+    async with (
+        OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
+        await client.connect(
+            questions=_default_questions(),
+            metadata={"scenario": "result_only_resume"},
+            max_buffer_frames=1,
+        ) as stream,
+    ):
+        await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
+        await stream.send_vp9(synthetic_vp9_delta())
+        for seq in range(2):
+            result = await stream.receive(wait_s=3)
+            assert result is not None
+            assert result["seq"] == seq
+        with pytest.raises(OpenWatchError, match="replay history"):
+            await stream.receive(wait_s=3)
+
+
+@pytest.mark.asyncio
 async def test_evicted_unconfirmed_frame_fails_reattach(mock_server_url: str) -> None:
     await _reset(mock_server_url)
     async with (
@@ -470,7 +492,7 @@ async def test_terminal_failure_keeps_one_worker_trace(mock_server_url: str) -> 
             if tb_frame.f_code.co_name == "_pump":
                 assert "payload" not in tb_frame.f_locals
             if tb_frame.f_code.co_name == "run":
-                assert not {"stream", "self", "ws", "new_ws"} & tb_frame.f_locals.keys()
+                assert {"stream", "self", "ws", "new_ws"}.isdisjoint(tb_frame.f_locals)
 
         original_context = error.__context__
         try:

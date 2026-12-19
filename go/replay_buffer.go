@@ -97,7 +97,7 @@ func (b *replayBuffer) Resume(ack uint64) ([]bufferedFrame, error) {
 	if len(b.frames) > 0 {
 		first = b.frames[0].Seq
 	}
-	if first > max(b.serverAck, b.clientAck) {
+	if first > ack {
 		return nil, fmt.Errorf("%w: VP9 replay history exhausted", ErrTransport)
 	}
 	return b.FramesFrom(ack), nil

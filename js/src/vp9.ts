@@ -162,8 +162,7 @@ export class Vp9ReplayBuffer {
   resume(ack: number): BufferedVp9Frame[] {
     this.applyServerAck(ack);
     const first = this.frames[0]?.seq ?? this.nextSeq;
-    if (first > Math.max(this.serverAck, this.clientAck))
-      throw new OpenWatchError("VP9 replay history exhausted", "transport_error");
+    if (first > ack) throw new OpenWatchError("VP9 replay history exhausted", "transport_error");
     return this.framesFrom(ack);
   }
 

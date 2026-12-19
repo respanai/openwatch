@@ -348,11 +348,19 @@ func (r CreateStreamResponse) LogValue() slog.Value {
 // UnmarshalJSON decodes CreateStreamResponse defaulting HoldSeconds to 60 if omitted.
 func (r *CreateStreamResponse) UnmarshalJSON(data []byte) error {
 	type alias CreateStreamResponse
-	aux := alias{HoldSeconds: defaultHoldSeconds}
+	var decoded alias
+	aux := struct {
+		*alias
+		Hold float64 `json:"hold_seconds"`
+	}{&decoded, float64(defaultHoldSeconds)}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
-	*r = CreateStreamResponse(aux)
+	if aux.Hold < 0 || aux.Hold >= 1<<64 {
+		return fmt.Errorf("invalid hold_seconds")
+	}
+	decoded.HoldSeconds = uint64(aux.Hold)
+	*r = CreateStreamResponse(decoded)
 	return nil
 }
 

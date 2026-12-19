@@ -1014,3 +1014,10 @@ func TestN16CloseDuringReconnectStopsCleanly(t *testing.T) {
 		t.Fatalf("State() after Close = %q, want closed", stream.State())
 	}
 }
+
+func TestCreateStreamAcceptsDecimalHoldSeconds(t *testing.T) {
+	var created openwatch.CreateStreamResponse
+	if err := json.Unmarshal([]byte(`{"id":"s","ws_url":"ws://localhost","token":"mock","hold_seconds":37.0}`), &created); err != nil || created.HoldSeconds != 37 || created.ID != "s" {
+		t.Fatalf("create response %v %v", created, err)
+	}
+}

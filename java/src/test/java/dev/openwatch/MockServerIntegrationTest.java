@@ -576,6 +576,7 @@ class MockServerIntegrationTest {
     }
 
     @Test
+    @SuppressWarnings("try") // The explicit close is the operation being timed.
     void closeInterruptsStalledReattach() throws Exception {
         var config = Protocol.StreamConfig.of(Protocol.Question.yesNo("door", "open?"))
                 .withMetadata(Map.of("scenario", "stall_reattach"));
