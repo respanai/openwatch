@@ -32,14 +32,13 @@ from .signals.verify import VerifierContext
 from .timeline import Timeline
 from .transport import (
     ACK_INTERVAL_S,
-    DEFAULT_HOLD_SECONDS,
     END_DRAIN_TIMEOUT_S,
     MAX_EVENT_QUEUE,
     MAX_OUTBOUND_QUEUE,
     MAX_RESULT_QUEUE,
     WS_CONNECT_TIMEOUT_S,
     ReconnectController,
-    build_ws_attach_url,
+    StreamCredentials,
     connect_and_await_ack,
 )
 from .vp9 import BufferedFrame, ReplayBuffer, pack_frame
@@ -109,7 +108,9 @@ class Stream:
         ws_connect_timeout_s: float = WS_CONNECT_TIMEOUT_S,
     ) -> None:
         self._delete_stream = delete_stream
-        self._created = created
+        self._created = (
+            created if isinstance(created, StreamCredentials) else StreamCredentials(created)
+        )
         self.stream_id: str = str(created["id"])
         self._engine = engine
         self._question_kinds = engine.question_kinds if question_kinds is None else question_kinds
@@ -373,8 +374,7 @@ class Stream:
 
         def __init__(self, stream: Stream) -> None:
             self.stream = stream
-            hold = stream._created.get("hold_seconds", DEFAULT_HOLD_SECONDS)
-            self.retry = ReconnectController(hold)
+            self.retry = ReconnectController(stream._created.hold_seconds)
             self.last_ack = self.image_base = 0
             self.ack_due = asyncio.Event()
             self.image_write_failed = False
@@ -394,8 +394,6 @@ class Stream:
 
         async def _reattach(self) -> WebSocketConnection | None:
             deadline = self.retry.begin(self.stream.client_ack, self.stream.server_ack)
-            ws_url = str(self.stream._created["ws_url"])
-            token = str(self.stream._created["token"])
             question_kinds = self.stream._question_kinds
 
             while time.monotonic() < deadline and not self.stream._closed:
@@ -407,9 +405,7 @@ class Stream:
                 if remaining <= 0.0 or self.stream._closed:
                     break
 
-                url = build_ws_attach_url(
-                    ws_url,
-                    token,
+                url = self.stream._created.attach_url(
                     self.stream._log.replay.client_ack,
                     self.image_base,
                     self.stream._log.elapsed_ms(),

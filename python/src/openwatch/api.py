@@ -24,7 +24,6 @@ from .protocol import (
     build_stream_config,
     classify_close_code,
     classify_http_error,
-    is_finite_number,
     parse_retry_after,
 )
 from .questions import question_kind
@@ -32,13 +31,12 @@ from .signals.verify import VerifierContext
 from .stream import Stream, validate_max_fps
 from .transport import (
     ACK_INTERVAL_S,
-    DEFAULT_HOLD_SECONDS,
     END_DRAIN_TIMEOUT_S,
     HTTP_REQUEST_TIMEOUT_S,
     HTTP_RETRY_STATUSES,
     POST_CREATE_RETRY_STATUSES,
     WS_CONNECT_TIMEOUT_S,
-    build_ws_attach_url,
+    StreamCredentials,
     connect_and_await_ack,
 )
 from .vp9 import DEFAULT_MAX_BUFFER_BYTES, DEFAULT_MAX_BUFFER_FRAMES, ReplayBuffer
@@ -67,13 +65,6 @@ def _response_object(resp: httpx.Response, operation: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise OpenWatchError(f"invalid {operation} response payload", code="transport")
     return cast("dict[str, Any]", data)
-
-
-class _StreamCredentials(dict[str, Any]):
-    """Keep the wire mapping intact but omit signed fields from diagnostics."""
-
-    def __repr__(self) -> str:
-        return f"StreamCredentials(id={self.get('id')!r})"
 
 
 class OpenWatch:
@@ -226,7 +217,7 @@ class OpenWatch:
         )
         return await self._post_stream(payload)
 
-    async def _post_stream(self, payload: dict[str, Any]) -> dict[str, Any]:
+    async def _post_stream(self, payload: dict[str, Any]) -> StreamCredentials:
         # A retry must reuse both the key and the original bytes, even if the
         # caller changes nested metadata or choices during backoff.
         try:
@@ -251,22 +242,12 @@ class OpenWatch:
         stream_id = created.get("id")
         if not _valid_stream_id(stream_id):
             raise OpenWatchError("invalid create_stream response id", code="transport")
-        url = created.get("ws_url")
-        token = created.get("token")
-        if not (isinstance(url, str) and url.strip() and isinstance(token, str) and token.strip()):
+        try:
+            return StreamCredentials(created)
+        except OpenWatchError:
             with contextlib.suppress(Exception):
                 await self._delete_stream_best_effort(stream_id)
-            if "ws_url" in created and (not isinstance(url, str) or not url.strip()):
-                raise OpenWatchError("invalid ws_url", code="invalid_config")
-            raise OpenWatchError(
-                "missing ws_url or token in create_stream response", code="transport"
-            )
-        hold = created.get("hold_seconds", DEFAULT_HOLD_SECONDS)
-        if not is_finite_number(hold) or hold < 0:
-            with contextlib.suppress(Exception):
-                await self._delete_stream_best_effort(stream_id)
-            raise OpenWatchError("invalid hold_seconds", code="protocol_error")
-        return _StreamCredentials(created)
+            raise
 
     def _stream_url(self, stream_id: str) -> str:
         if not _valid_stream_id(stream_id):
@@ -354,7 +335,7 @@ class OpenWatch:
         ws: WebSocketConnection | None = None
         started = False
         try:
-            attach_url = build_ws_attach_url(str(created["ws_url"]), str(created["token"]), 0)
+            attach_url = created.attach_url(0)
             ws, initial_ack_seq = await connect_and_await_ack(
                 self._ws_connect, attach_url, kinds, connect_timeout
             )

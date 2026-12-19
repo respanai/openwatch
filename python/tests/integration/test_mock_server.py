@@ -1158,8 +1158,22 @@ async def test_create_diagnostics_omit_credentials() -> None:
         assert json.loads(json.dumps(created)) == payload
 
 
-@pytest.mark.parametrize("hold", [None, "marker-invalid", -1, False])
-async def test_invalid_hold_rejected_before_attach(hold: object) -> None:
+@pytest.mark.parametrize(
+    ("field", "value", "code"),
+    [
+        ("hold_seconds", None, "protocol_error"),
+        ("hold_seconds", "marker-invalid", "protocol_error"),
+        ("hold_seconds", -1, "protocol_error"),
+        ("hold_seconds", False, "protocol_error"),
+        ("hold_seconds", True, "protocol_error"),
+        ("hold_seconds", 10**400, "protocol_error"),
+        ("ws_url", "wss://[", "invalid_config"),
+        ("ws_url", "wss://example.test:marker-invalid/ws", "invalid_config"),
+    ],
+)
+async def test_invalid_credentials_rejected_before_attach(
+    field: str, value: object, code: str
+) -> None:
     methods: list[str] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -1168,7 +1182,7 @@ async def test_invalid_hold_rejected_before_attach(hold: object) -> None:
             return httpx.Response(204)
         return httpx.Response(
             201,
-            json={"id": "s", "ws_url": "wss://example.test/ws", "token": "t", "hold_seconds": hold},
+            json={"id": "s", "ws_url": "wss://example.test/ws", "token": "t", field: value},
         )
 
     connect = AsyncMock()
@@ -1180,7 +1194,7 @@ async def test_invalid_hold_rejected_before_attach(hold: object) -> None:
     ):
         with pytest.raises(OpenWatchError) as failed:
             await client.connect(questions=_default_questions())
-        assert failed.value.code == "protocol_error"
+        assert failed.value.code == code
         assert not failed.value.retryable
         assert "marker-" not in str(failed.value)
     connect.assert_not_awaited()

@@ -5,6 +5,7 @@ import contextlib
 import math
 import time
 from collections.abc import Mapping
+from typing import Any
 from urllib.parse import unquote, urlencode, urlsplit, urlunsplit
 
 from ._websocket import (
@@ -13,7 +14,7 @@ from ._websocket import (
 )
 from .errors import OpenWatchError
 from .protocol import HTTP_RETRY_STATUSES as HTTP_RETRY_STATUSES
-from .protocol import validate_server_message
+from .protocol import is_finite_number, validate_server_message
 
 # Canonical timeouts and limits per spec/protocol/state_machine.json
 HTTP_REQUEST_TIMEOUT_S = 30.0
@@ -27,6 +28,42 @@ MAX_EVENT_QUEUE = 1024
 MAX_OUTBOUND_QUEUE = 1024
 
 POST_CREATE_RETRY_STATUSES: frozenset[int] = frozenset({429, 503})
+
+
+class StreamCredentials(dict[str, Any]):
+    """Validate an attachment once and preserve the HTTP response for create_stream()."""
+
+    __slots__ = ("_token", "_url", "hold_seconds")
+
+    def __init__(self, response: dict[str, Any]) -> None:
+        url = response.get("ws_url")
+        token = response.get("token")
+        if not (isinstance(url, str) and url.strip() and isinstance(token, str) and token.strip()):
+            if "ws_url" in response and (not isinstance(url, str) or not url.strip()):
+                raise OpenWatchError("invalid ws_url", code="invalid_config")
+            raise OpenWatchError(
+                "missing ws_url or token in create_stream response", code="transport"
+            )
+        try:
+            parts = urlsplit(url)
+            valid = parts.scheme in ("ws", "wss") and bool(parts.hostname) and parts.port != 0
+        except ValueError:
+            valid = False
+        if not valid:
+            raise OpenWatchError("invalid ws_url", code="invalid_config")
+        hold = response.get("hold_seconds", DEFAULT_HOLD_SECONDS)
+        if not is_finite_number(hold) or hold < 0:
+            raise OpenWatchError("invalid hold_seconds", code="protocol_error")
+        super().__init__(response)
+        self.hold_seconds = float(hold)
+        self._url = url
+        self._token = token
+
+    def attach_url(self, ack: int, image_base: int = 0, image_elapsed_ms: int = 0) -> str:
+        return build_ws_attach_url(self._url, self._token, ack, image_base, image_elapsed_ms)
+
+    def __repr__(self) -> str:
+        return f"StreamCredentials(id={self.get('id')!r})"
 
 
 def build_ws_attach_url(
