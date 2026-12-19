@@ -16,6 +16,86 @@ import (
 	openwatch "github.com/respanai/openwatch/go"
 )
 
+func TestHTTPDiagnosticsOmitBaseURL(t *testing.T) {
+	cause := errors.New("offline")
+	httpClient := &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) { return nil, cause })}
+	client, err := openwatch.NewClient("test", "https://example.invalid/marker-base", openwatch.WithHTTPClient(httpClient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := openwatch.NewStreamConfig(openwatch.Question{ID: "door", Text: "Open?", Kind: openwatch.KindYesNo()})
+	_, err = client.CreateStream(context.Background(), cfg)
+	if !errors.Is(err, cause) || !errors.Is(err, openwatch.ErrTransport) {
+		t.Fatal("transport cause lost")
+	}
+	if strings.Contains(err.Error(), "marker-") {
+		t.Fatal("HTTP error leaked the base URL")
+	}
+}
+
+func TestInvalidResponseDiagnosticsOmitWireValues(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"hold_seconds":-1234567890,"last_seq_in":-1234567890}`))
+	}))
+	defer srv.Close()
+	client, err := openwatch.NewClient("test", srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := openwatch.NewStreamConfig(openwatch.Question{ID: "door", Text: "Open?", Kind: openwatch.KindYesNo()})
+	_, create := client.CreateStream(context.Background(), cfg)
+	_, get := client.GetStream(context.Background(), "s")
+	for _, failure := range []error{create, get} {
+		if !errors.Is(failure, openwatch.ErrTransport) || strings.Contains(failure.Error(), "1234567890") {
+			t.Errorf("unexpected response diagnostic: %v", failure)
+		}
+	}
+}
+
+func TestIncompleteCreateResponse(t *testing.T) {
+	cfg := openwatch.NewStreamConfig(openwatch.Question{ID: "door", Text: "Open?", Kind: openwatch.KindYesNo()})
+	for _, tc := range []struct {
+		body    string
+		deletes int32
+	}{
+		{"{}", 0},
+		{`{"id":"s","ws_url":123,"token":"t"}`, 1},
+		{`{"id":"s","ws_url":"wss://example.test","token":9}`, 1},
+		{`{"id":"..","token":9}`, 0},
+		{`{"id":123,"token":9}`, 0},
+		{`{"id":"s",`, 0},
+		{`{"id":"s"}`, 1},
+		{`{"id":"s","token":"t","ws_url":null}`, 1},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			var deleted atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					if r.URL.Path != "/v1/streams/s" {
+						t.Errorf("unexpected path %s", r.URL.Path)
+					}
+					deleted.Add(1)
+					w.WriteHeader(503)
+					return
+				}
+				w.WriteHeader(201)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			client, err := openwatch.NewClient("test", srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.CreateStream(context.Background(), cfg); !errors.Is(err, openwatch.ErrTransport) {
+				t.Fatalf("expected transport error, got %v", err)
+			}
+			if deleted.Load() != tc.deletes {
+				t.Fatalf("DELETE count = %d", deleted.Load())
+			}
+		})
+	}
+}
+
 func TestBaseURLPrecedence(t *testing.T) {
 	t.Setenv("SPAN03_BASE_URL", "https://legacy.example")
 	for _, tc := range []struct{ explicit, env, want string }{
@@ -704,9 +784,16 @@ func TestN4IdleStreamSecondDropGetsFreshBudgetAndP3StillFails(t *testing.T) {
 	})
 }
 
-// TestN7ForwardCompatibleUnknownServerMsg verifies unknown string server message
-// types (e.g. {"type":"stats","gpu_ms":4.2}) are ignored cleanly without killing
-// the stream, while malformed messages still return ErrProtocol.
+func TestServerErrorsDoNotRetryAsHTTPResponses(t *testing.T) {
+	for _, code := range []string{"server_error", "no_room", "internal_error"} {
+		_, err := openwatch.ParseServerMsg([]byte(`{"type":"error","code":"` + code + `"}`))
+		var api *openwatch.APIError
+		if !errors.As(err, &api) || api.Retryable() {
+			t.Fatalf("expected terminal server error for %s, got %v", code, err)
+		}
+	}
+}
+
 func TestN7ForwardCompatibleUnknownServerMsg(t *testing.T) {
 	t.Run("parse_unknown_vs_malformed", func(t *testing.T) {
 		for _, raw := range []string{

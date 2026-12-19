@@ -44,6 +44,10 @@ The timeout is in seconds in Python and milliseconds in TypeScript. For continuo
 
 ## Migrating from alpha.7 to the development branch
 
+Live streams now return raw results by default across all six SDKs. If you rely on events, values, verifiers or the timeline, include each relevant question ID in [filters](concepts/filters.md). For example, `{"door": {}}` restores default filtering for `door` only.
+
+In Python, `stream.signal(id)` now raises `OpenWatchError` with code `invalid_config` for an unknown ID or a question without a filter. Update handlers that caught `KeyError` for unknown IDs.
+
 | Removed API | Migration |
 |---|---|
 | Python and TypeScript `Watch` classes and string parsers | Pass the same [question objects](concepts/watches.md) to the stream, signals and verifiers. Use `id` for the question ID. |
@@ -64,7 +68,7 @@ Upgrade the gateway before upgrading your SDK. Keep alpha.6 installed while usin
 | `V3Client`, `Span03` or `SyncOpenWatch` | Use the asynchronous `OpenWatch` client. |
 | `client.live.connect(watches=...)` | Await `client.connect` with a list of [questions](concepts/watches.md). |
 | `send(frame)` | Encode the frame and use `send_image` or `send_vp9`. TypeScript uses `sendImage` or `sendVp9`. |
-| Session handlers | Iterate `stream.events()` or read individual results with `receive()`. |
+| Session handlers | Read each result with `receive()`. Configure filters before using `stream.events()`. |
 | Video uploads | Decode the file locally with [Vp9Source](guides/vp9-source.md). |
 | Server-side `ask` | Use an application verifier or include the extra question when creating the stream. |
 | `createSpan03Proxy` | Use `createOpenWatchProxy` from `openwatch/next`. |

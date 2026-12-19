@@ -2,6 +2,7 @@
 
 #include "openwatch/client.hpp"
 #include <nlohmann/json.hpp>
+#include <set>
 #include <string>
 
 namespace openwatch {
@@ -43,7 +44,10 @@ inline ErrorCode error_code_from_api(const std::string& code, std::optional<int>
 
 namespace openwatch::detail {
 
-std::string url_encode_param(const std::string& value);
+std::set<std::string> validate_questions(const nlohmann::json& questions);
+bool valid_location(const nlohmann::json& item, bool points);
+std::string build_ws_attach_url(const std::string& ws_url, const std::string& token, uint64_t ack,
+                                uint64_t image_base = 0, uint64_t elapsed_ms = 0);
 std::vector<uint8_t> pack_frame(uint64_t seq, const uint8_t* data, size_t len, uint64_t t_ms);
 
 struct ServerMessage {
@@ -51,6 +55,8 @@ struct ServerMessage {
     nlohmann::json fields;
 };
 
+std::string stream_path(const std::string& id);
+std::string created_id(const nlohmann::json& fields);
 CreateStreamResponse parse_created(const nlohmann::json& fields);
 StreamStatus parse_status(const nlohmann::json& fields);
 nlohmann::json parse_config(const std::string& raw);
@@ -59,7 +65,7 @@ struct ReceivedFrame {
     FrameResult result;
     nlohmann::json fields;
 };
-Values typed_values(const nlohmann::json& fields);
+Location read_location(const nlohmann::json& item, bool points);
 ServerMessage parse_message(const std::string& text);
 bool is_finite_number(const nlohmann::json& value);
 ReceivedFrame parse_result(nlohmann::json fields);

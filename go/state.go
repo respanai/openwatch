@@ -90,8 +90,13 @@ func newStateMachine(name string, isYesNo bool, opts FilterOptions) (*stateMachi
 	}
 	return &stateMachine{isYesNo: true, stateOps: &stateFilter[bool]{
 		name: name, debounceOn: debounceOn, debounceOff: debounceOff, timeout: timeout, minConf: minConf,
-		tracked:  func(b bool) bool { return b },
-		classify: func(obs observation, current bool) (bool, bool) { return classifyYesNo(obs, current, hyst), true },
+		tracked: func(b bool) bool { return b },
+		classify: func(obs observation, current bool) (bool, bool) {
+			if _, ok := obs.Probs["yes"]; hyst != nil && !ok && (obs.Conf == nil || obs.Value == nil) {
+				return false, false
+			}
+			return classifyYesNo(obs, current, hyst), true
+		},
 	}}, nil
 }
 

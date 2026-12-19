@@ -31,6 +31,7 @@ enum class ErrorCode {
     Server,
     Closed,
     Other,
+    ResultOverflow,
 };
 
 inline bool is_retryable_http_status(int status) noexcept {
@@ -63,6 +64,7 @@ inline std::string error_type_name(ErrorCode code) {
         case ErrorCode::Timeout:         return "timeout";
         case ErrorCode::Transport:       return "transport";
         case ErrorCode::Server:          return "server_error";
+        case ErrorCode::ResultOverflow:  return "result_overflow";
         case ErrorCode::Closed:          return "closed";
         case ErrorCode::Other:           return "other";
     }

@@ -40,7 +40,17 @@ public final class FilterEngine {
 
         public FilterOptions() {}
 
-        private void validate() {
+        private static final Set<String> KEYS = Set.of("debounce", "hysteresis", "throttle",
+                "timeout", "window", "deadband", "integer", "min_conf", "minConf");
+
+        private void validate(Protocol.Kind kind) {
+            boolean state = kind == Protocol.Kind.YES_NO || kind == Protocol.Kind.CHOICE;
+            if ((!state && (debounceOn != null || hasHysteresis() || timeout != null))
+                    || (kind != Protocol.Kind.MOMENT && throttle != null)
+                    || (kind != Protocol.Kind.COUNT && (window != null || deadband != null || integer != null))) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                        "incompatible filter for " + kind);
+            }
             for (Double value : new Double[] {debounceOn, debounceOff, throttle, timeout, window, deadband, minConf}) {
                 if (value != null && (!Double.isFinite(value) || value < 0)) {
                     throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
@@ -130,6 +140,15 @@ public final class FilterEngine {
             FilterOptions opts = new FilterOptions();
             if (map == null) {
                 return opts;
+            }
+            if (map.containsKey("min_conf") && map.containsKey("minConf")) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "duplicate min_conf");
+            }
+            for (String key : map.keySet()) {
+                if (key == null || !KEYS.contains(key)) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                            "unknown filter option " + key);
+                }
             }
             if (map.containsKey("debounce") && map.get("debounce") != null) {
                 Object dv = map.get("debounce");
@@ -238,7 +257,6 @@ public final class FilterEngine {
         public Object value;
         public Double conf;
         public Map<String, Double> probs = Collections.emptyMap();
-        public Boolean fired;
         public Double onset;
         public WhereLoc whereLoc;
 
@@ -379,32 +397,31 @@ public final class FilterEngine {
     }
 
 
-    sealed interface SignalMachine permits StateMachine, EventMachine, CountMachine, LocationMachine {
+    sealed interface SignalMachine permits ScalarMachine, LocationMachine {
+        Protocol.Kind kind();
         List<StreamEvent> answer(double t, Protocol.Answer answer, String source);
-        List<StreamEvent> observe(Observation obs, boolean applyThrottle);
         Object value();
-        default boolean admit(double t) { return true; }
         default List<StreamEvent> finish(String reason) { return List.of(); }
+    }
+
+    sealed interface ScalarMachine extends SignalMachine permits StateMachine, EventMachine, CountMachine {
+        List<StreamEvent> observe(Observation observation);
+
+        @Override
+        default List<StreamEvent> answer(double t, Protocol.Answer answer, String source) {
+            Observation obs = new Observation(t, source);
+            obs.value = answer.value();
+            obs.conf = answer.confidence();
+            return observe(obs);
+        }
     }
 
     /**
      * State machine for {@code yes_no} and {@code choice} watches with debounce, hysteresis,
      * timeout, and min_conf filtering.
      */
-    static final class StateMachine implements SignalMachine {
-        @Override
-        public List<StreamEvent> answer(double t, Protocol.Answer ans, String src) {
-            if (ans.kind() != (isYesNo ? Protocol.Kind.YES_NO : Protocol.Kind.CHOICE)) return List.of();
-            Observation obs = new Observation(t, src);
-            obs.value = ans.value();
-            obs.conf = ans.confidence();
-            return updateObs(obs);
-        }
-
-        @Override
-        public List<StreamEvent> observe(Observation obs, boolean applyThrottle) {
-            return updateObs(obs);
-        }
+    static final class StateMachine implements ScalarMachine {
+        @Override public Protocol.Kind kind() { return isYesNo ? Protocol.Kind.YES_NO : Protocol.Kind.CHOICE; }
 
         @Override
         public Object value() { return currentValue(); }
@@ -521,6 +538,7 @@ public final class FilterEngine {
             if (obs.probs != null && obs.probs.containsKey("yes")) {
                 pYes = obs.probs.get("yes");
             } else {
+                if (obs.conf == null || obs.value == null) return null;
                 pYes = rawTruthy ? conf : (1.0 - conf);
             }
             if (Boolean.TRUE.equals(current)) {
@@ -542,7 +560,8 @@ public final class FilterEngine {
             ));
         }
 
-        public List<StreamEvent> updateObs(Observation obs) {
+        @Override
+        public List<StreamEvent> observe(Observation obs) {
             List<StreamEvent> events = new ArrayList<>();
             double t = obs.t;
             if (lastT != null && (t - lastT > timeout)) {
@@ -608,20 +627,8 @@ public final class FilterEngine {
     /**
      * Event machine for {@code moment} watches with throttle and min_conf filtering.
      */
-    static final class EventMachine implements SignalMachine {
-        @Override
-        public List<StreamEvent> answer(double t, Protocol.Answer ans, String src) {
-            if (ans.kind() != Protocol.Kind.MOMENT) return List.of();
-            Observation obs = new Observation(t, src);
-            obs.fired = ((Protocol.Answer.Moment) ans).value();
-            obs.conf = ans.confidence();
-            return updateObs(obs, true);
-        }
-
-        @Override
-        public List<StreamEvent> observe(Observation obs, boolean applyThrottle) {
-            return updateObs(obs, applyThrottle);
-        }
+    static final class EventMachine implements ScalarMachine {
+        @Override public Protocol.Kind kind() { return Protocol.Kind.MOMENT; }
 
         @Override
         public Object value() { return lastFired(); }
@@ -654,8 +661,9 @@ public final class FilterEngine {
             return count;
         }
 
-        public List<StreamEvent> updateObs(Observation obs, boolean applyThrottle) {
-            if (!Boolean.TRUE.equals(obs.fired)) {
+        @Override
+        public List<StreamEvent> observe(Observation obs) {
+            if (!Boolean.TRUE.equals(obs.value)) {
                 return List.of();
             }
             double conf = obs.conf != null ? obs.conf : 0.0;
@@ -665,13 +673,13 @@ public final class FilterEngine {
             double onset = obs.onset != null ? obs.onset : obs.t;
             lastFired = onset;
             count++;
-            if (applyThrottle && !admit(onset)) {
+            if (!admit(onset)) {
                 return List.of();
             }
             return List.of(new StreamEvent.EventFired(name, obs.source, onset, conf, obs.whereLoc));
         }
 
-        public boolean admit(double t) {
+        private boolean admit(double t) {
             if (throttle <= 0.0) {
                 return true;
             }
@@ -687,20 +695,8 @@ public final class FilterEngine {
      * Count machine for {@code count} watches with sliding median window, deadband,
      * round-half-to-even integer snapping, and min_conf filtering.
      */
-    static final class CountMachine implements SignalMachine {
-        @Override
-        public List<StreamEvent> answer(double t, Protocol.Answer ans, String src) {
-            if (ans.kind() != Protocol.Kind.COUNT) return List.of();
-            Observation obs = new Observation(t, src);
-            obs.value = ans.value();
-            obs.conf = ans.confidence();
-            return updateObs(obs);
-        }
-
-        @Override
-        public List<StreamEvent> observe(Observation obs, boolean applyThrottle) {
-            return updateObs(obs);
-        }
+    static final class CountMachine implements ScalarMachine {
+        @Override public Protocol.Kind kind() { return Protocol.Kind.COUNT; }
 
         @Override
         public Object value() { return level(); }
@@ -735,7 +731,8 @@ public final class FilterEngine {
             return level;
         }
 
-        public List<StreamEvent> updateObs(Observation obs) {
+        @Override
+        public List<StreamEvent> observe(Observation obs) {
             double conf = obs.conf != null ? obs.conf : 0.0;
             if (minConf != null && conf < minConf) {
                 return List.of();
@@ -756,9 +753,12 @@ public final class FilterEngine {
             }
             Collections.sort(vals);
             int mid = vals.size() / 2;
-            double smoothed = (vals.size() % 2 == 1)
-                    ? vals.get(mid)
-                    : (vals.get(mid - 1) + vals.get(mid)) / 2.0;
+            double smoothed = vals.get(mid);
+            if (vals.size() % 2 == 0) {
+                double a = vals.get(mid - 1), b = vals.get(mid);
+                double sum = a + b;
+                smoothed = Double.isFinite(sum) ? sum / 2 : a / 2 + b / 2;
+            }
 
             if (level != null && Math.abs(smoothed - level) < deadband) {
                 return List.of();
@@ -798,88 +798,36 @@ public final class FilterEngine {
      * Location machine for {@code points} and {@code boxes} watches with min_conf filtering.
      */
     static final class LocationMachine implements SignalMachine {
-        @Override
-        public List<StreamEvent> answer(double t, Protocol.Answer ans, String src) {
-            updateV2(ans, ans.confidence());
-            return List.of();
-        }
-
-        @Override
-        public List<StreamEvent> observe(Observation obs, boolean applyThrottle) {
-            updateObs(obs);
-            return List.of();
-        }
-
-        @Override
-        public Object value() { return currentValue(); }
-
-
-        private final boolean isPoints;
+        private final Protocol.Kind kind;
         private final Double minConf;
         private List<Protocol.Point> points = List.of();
         private List<Protocol.Rect> boxes = List.of();
-        private double[] lastBox;
-        private double[] lastPoint;
 
-        public LocationMachine(boolean isPoints, FilterOptions opts) {
-            FilterOptions o = opts != null ? opts : FilterOptions.defaults();
-            this.isPoints = isPoints;
-            this.minConf = o.minConf();
+        LocationMachine(Protocol.Kind kind, FilterOptions opts) {
+            this.kind = kind;
+            this.minConf = opts.minConf();
         }
 
-        public double[] lastBox() {
-            return lastBox;
+        @Override public Protocol.Kind kind() { return kind; }
+
+        @Override
+        public List<StreamEvent> answer(double t, Protocol.Answer answer, String source) {
+            if (minConf != null && answer.confidence() < minConf) return List.of();
+            if (answer instanceof Protocol.Answer.Points p) points = p.value();
+            if (answer instanceof Protocol.Answer.Boxes b) boxes = b.value();
+            return List.of();
         }
 
-        public double[] lastPoint() {
-            return lastPoint;
-        }
-
-        public void updateObs(Observation obs) {
-            double conf = obs.conf != null ? obs.conf : 0.0;
-            if (minConf != null && conf < minConf) {
-                return;
-            }
-            if (obs.whereLoc != null) {
-                this.lastBox = obs.whereLoc.boxCoords();
-                this.lastPoint = obs.whereLoc.point();
-            } else {
-                this.lastBox = null;
-                this.lastPoint = null;
-            }
-        }
-
-        void updateV2(Protocol.Answer ans, double conf) {
-            if (minConf != null && conf < minConf) {
-                return;
-            }
-            if (ans.kind() == Protocol.Kind.POINTS) {
-                this.points = ((Protocol.Answer.Points) ans).value();
-                this.lastPoint = points.isEmpty() ? null : new double[]{points.get(0).x(), points.get(0).y()};
-                this.lastBox = null;
-            } else if (ans.kind() == Protocol.Kind.BOXES) {
-                this.boxes = ((Protocol.Answer.Boxes) ans).value();
-                if (boxes.isEmpty()) {
-                    this.lastBox = null;
-                    this.lastPoint = null;
-                } else {
-                    Protocol.Rect b = boxes.get(0);
-                    this.lastBox = new double[]{b.x0(), b.y0(), b.x1(), b.y1()};
-                    this.lastPoint = new double[]{(b.x0() + b.x1()) / 2.0, (b.y0() + b.y1()) / 2.0};
-                }
-            }
-        }
-
-        Object currentValue() {
-            if (isPoints) {
+        @Override
+        public Object value() {
+            if (kind == Protocol.Kind.POINTS) {
                 List<Map<String, Object>> out = new ArrayList<>(points.size());
                 for (Protocol.Point p : points) out.add(p.toMap());
                 return out;
-            } else {
-                List<Map<String, Object>> out = new ArrayList<>(boxes.size());
-                for (Protocol.Rect r : boxes) out.add(r.toMap());
-                return out;
             }
+            List<Map<String, Object>> out = new ArrayList<>(boxes.size());
+            for (Protocol.Rect r : boxes) out.add(r.toMap());
+            return out;
         }
     }
 
@@ -909,14 +857,17 @@ public final class FilterEngine {
         }
         for (Protocol.Question q : questions) {
             FilterOptions opts = filterMap.getOrDefault(q.id(), FilterOptions.defaults());
-            opts.validate();
+            if (opts == null) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                        "missing filter options for " + q.id());
+            }
+            opts.validate(q.kind());
             SignalMachine machine = switch (q.kind()) {
                 case YES_NO -> new StateMachine(q.id(), true, opts);
                 case CHOICE -> new StateMachine(q.id(), false, opts);
                 case MOMENT -> new EventMachine(q.id(), opts);
                 case COUNT -> new CountMachine(q.id(), opts);
-                case POINTS -> new LocationMachine(true, opts);
-                case BOXES -> new LocationMachine(false, opts);
+                case POINTS, BOXES -> new LocationMachine(q.kind(), opts);
             };
             order.add(q.id());
             machines.put(q.id(), machine);
@@ -947,6 +898,7 @@ public final class FilterEngine {
      * Process one {@link Protocol.FrameResult} with an explicit source tag and return newly emitted events.
      */
     public List<StreamEvent> processFrame(Protocol.FrameResult frame, String source) {
+        if (machines.isEmpty()) return List.of();
         String src = source != null ? source : Protocol.DEFAULT_MODEL;
         List<StreamEvent> emitted = new ArrayList<>();
         for (Protocol.Answer ans : frame.answers()) {
@@ -974,7 +926,7 @@ public final class FilterEngine {
 
     private List<StreamEvent> evaluateAnswer(double t, Protocol.Answer ans, String source) {
         SignalMachine machine = machines.get(ans.question());
-        if (machine == null) {
+        if (machine == null || machine.kind() != ans.kind()) {
             return List.of();
         }
         String src = source != null ? source : Protocol.DEFAULT_MODEL;

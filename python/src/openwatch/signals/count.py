@@ -5,11 +5,11 @@ from __future__ import annotations
 import math
 from collections import deque
 from collections.abc import Mapping
-from statistics import median
 from typing import Any
 
 from ..events import CountChanged, SignalEvent
 from ..observations import Observation
+from ..protocol import is_finite_number
 from .base import EventSelector, Signal, checked_confidence
 
 __all__ = ["CountSignal"]
@@ -35,10 +35,12 @@ class CountSignal(Signal):
         super().__init__(question)
         if self.kind != "count":
             raise TypeError(f"{type(self).__name__} cannot handle {self.kind!r} questions")
-        if not all(math.isfinite(x) and x >= 0 for x in (window, deadband)):
+        if not all(is_finite_number(x) and x >= 0 for x in (window, deadband)):
             raise ValueError("window and deadband must be >= 0")
         self.window = window
         self.deadband = deadband
+        if type(integer) is not bool:
+            raise TypeError("integer must be a boolean")
         self.integer = integer
         self.min_conf = checked_confidence(min_conf)
         self.reset()
@@ -67,14 +69,20 @@ class CountSignal(Signal):
             return []
         try:
             value = float(observation.value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return []
         if not math.isfinite(value):
             return []
         self._samples.append((observation.t, value))
         while self._samples and observation.t - self._samples[0][0] > self.window:
             self._samples.popleft()
-        smoothed = median(v for _, v in self._samples)
+        values = sorted(v for _, v in self._samples)
+        mid = len(values) // 2
+        smoothed = values[mid]
+        if len(values) % 2 == 0:
+            a, b = values[mid - 1], values[mid]
+            total = a + b
+            smoothed = total / 2 if math.isfinite(total) else a / 2 + b / 2
         if self._level is not None and abs(smoothed - self._level) < self.deadband:
             return []
         level = float(round(smoothed)) if self.integer else smoothed

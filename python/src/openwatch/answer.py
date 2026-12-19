@@ -6,38 +6,27 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 from .observations import Observation, Where
-from .protocol import is_finite_number
+from .protocol import AnswerFields, validate_answer_value
 
 
 def observation_from_answer(
     t: float, qid: str, kind: str, answer: Mapping[str, Any]
 ) -> Observation | None:
-    raw_conf = answer.get("confidence")
-    if raw_conf is None:
-        conf: float | None = None
-    elif is_finite_number(raw_conf):
-        conf = float(raw_conf)
-    else:
+    # Offline results may bypass the socket validator. Keep the last valid
+    # observation if any field or any point in the new answer is malformed.
+    try:
+        fields = AnswerFields.model_validate(dict(answer))
+    except (ValueError, OverflowError):
         return None
-
+    conf = fields.confidence
     source = str(answer.get("source") or "span-03")
-    raw_probs = answer.get("probs")
-    probs: dict[str, float] = (
-        {str(k): float(v) for k, v in cast("Mapping[Any, Any]", raw_probs).items()}
-        if isinstance(raw_probs, Mapping)
-        else {}
-    )
-    raw_onset = answer.get("onset")
-    meta: dict[str, Any] = {"onset": float(raw_onset)} if raw_onset is not None else {}
-    raw_where = answer.get("where")
-    explicit_where: Where | None = (
-        Where.model_validate(raw_where) if isinstance(raw_where, Mapping) else None
-    )
-
-    value: Any = answer.get("value")
+    probs = fields.probs or {}
+    meta: dict[str, Any] = {"onset": fields.onset} if fields.onset is not None else {}
+    explicit_where: Where | None = fields.where
+    value = fields.value
     if isinstance(value, Mapping):
         wrapped = cast("Mapping[str, Any]", value)
-        if kind not in wrapped:
+        if len(wrapped) != 1 or kind not in wrapped:
             return None
         value = wrapped[kind]
     if kind in ("yes_no", "choice"):
@@ -65,11 +54,12 @@ def observation_from_answer(
         return Observation(t=t, name=qid, kind=kind, value=value, source=source, conf=conf)
     if kind not in ("points", "boxes") or (value is not None and not isinstance(value, list)):
         return None
-    items = [
-        dict(cast("Mapping[str, Any]", item))
-        for item in cast("list[Any]", value or [])
-        if isinstance(item, Mapping)
-    ]
+    locations = cast("list[dict[str, Any]]", value or [])
+    try:
+        validate_answer_value(kind, locations)
+    except (ValueError, OverflowError):
+        return None
+    items = [dict(item) for item in locations]
     where = explicit_where
     if where is None and items:
         first = items[0]

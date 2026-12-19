@@ -111,6 +111,9 @@ pub enum OpenWatchError {
     #[error("receive timed out")]
     Timeout,
 
+    #[error("unread results were evicted")]
+    ResultOverflow,
+
     #[error("stream closed")]
     Closed,
 }
@@ -135,9 +138,11 @@ impl OpenWatchError {
                 None => code.is_retryable(),
             },
             Self::Transport(_) | Self::Timeout => true,
-            Self::InvalidVp9(_) | Self::InvalidConfig(_) | Self::Protocol(_) | Self::Closed => {
-                false
-            }
+            Self::InvalidVp9(_)
+            | Self::InvalidConfig(_)
+            | Self::Protocol(_)
+            | Self::ResultOverflow
+            | Self::Closed => false,
         }
     }
 
@@ -149,6 +154,7 @@ impl OpenWatchError {
             Self::Protocol(_) => "protocol_error",
             Self::Transport(_) => "transport",
             Self::Timeout => "timeout",
+            Self::ResultOverflow => "result_overflow",
             Self::Closed => "closed",
         }
     }

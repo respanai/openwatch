@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, get_args
 
 import pytest
 
 from fakes.vp9 import decode_frame, synthetic_vp9_delta, synthetic_vp9_keyframe
+from openwatch._delivery import DeliveryQueue, SocketInbox
 from openwatch._websocket import handshake_error
+from openwatch.api import OpenWatch
 from openwatch.errors import OpenWatchError
 from openwatch.filters import FilterEngine
 from openwatch.protocol import (
@@ -24,6 +27,7 @@ from openwatch.protocol import (
     classify_http_error,
     validate_server_message,
 )
+from openwatch.send_log import SendLog
 from openwatch.transport import (
     ACK_INTERVAL_S,
     DEFAULT_HOLD_SECONDS,
@@ -165,6 +169,13 @@ def test_replay_buffer_spec(case: dict[str, Any]) -> None:
         elif op == "apply_server_ack":
             buf.apply_server_ack(int(step["seq"]))
             assert buf.seqs == step["expect_seqs"]
+        elif op == "resume":
+            if step.get("expect_error"):
+                with pytest.raises(OpenWatchError) as gap:
+                    buf.resume(int(step["seq"]))
+                assert gap.value.code == "transport"
+            else:
+                assert [f.seq for f in buf.resume(int(step["seq"]))] == step["expect_seqs"]
         elif op == "frames_from":
             frames = buf.frames_from(int(step["seq"]))
             assert [f.seq for f in frames] == step["expect_seqs"]
@@ -173,6 +184,35 @@ def test_replay_buffer_spec(case: dict[str, Any]) -> None:
             assert buf.client_ack == step["expect_client_ack"]
         else:
             pytest.fail(f"unsupported replay_buffer spec op: {op!r}")
+
+
+def test_custom_replay_window_preserves_capture_time() -> None:
+    replay = ReplayBuffer(max_frames=5000)
+    log = SendLog(replay)
+    frame = synthetic_vp9_keyframe(640, 360)
+    for seq in range(3601):
+        replay.retain(log.vp9(frame, 120_000 + seq))
+    assert len(replay) == 3601
+    assert log.result_time(0) == 120.0
+
+
+def test_reserved_frame_is_not_a_replay_gap() -> None:
+    replay = ReplayBuffer(max_frames=1)
+    frame = synthetic_vp9_keyframe(640, 360)
+    replay.push(frame)
+    replay.apply_server_ack(1)
+    queued = replay.reserve(frame, 100)
+    assert replay.resume(1) == []
+    replay.retain(queued)
+    assert replay.resume(1) == [queued]
+
+
+def test_oversized_keyframe_evicts_deltas() -> None:
+    buf = ReplayBuffer(max_bytes=65536)
+    buf.push(synthetic_vp9_keyframe(320, 240) + bytes(65536))
+    buf.push(synthetic_vp9_delta())
+    assert buf.frames_from(0) == []
+    assert buf.total_bytes == 0
 
 
 def test_replay_buffer_single_gop_exceeding_cap_never_leaves_delta_at_head_p7() -> None:
@@ -224,6 +264,29 @@ def test_http_errors_spec(case: dict[str, Any]) -> None:
     assert err.status == case["status"]
     assert err.error_type == case["error_type"]
     assert err.retryable is case["retryable"]
+
+
+def test_question_mappings_are_serializable_and_detached() -> None:
+    choices = ["on", "off"]
+    options = {"heatmap": True}
+    config = build_stream_config(
+        None,
+        questions=[
+            {"id": "q", "text": "light?", "type": MappingProxyType({"choice": choices})},
+            {"id": "p", "text": "where?", "type": {"points": MappingProxyType(options)}},
+            MappingProxyType({"id": "b", "text": "box?", "type": {"boxes": options}}),
+        ],
+        model="span-03",
+        res=640,
+        answers_per_s=None,
+        metadata=None,
+    )
+    choices.clear()
+    options.clear()
+    questions = json.loads(json.dumps(config))["questions"]
+    assert questions[0]["type"] == {"choice": ["on", "off"]}
+    assert questions[1]["type"] == {"points": {"heatmap": True}}
+    assert questions[2]["type"] == {"boxes": {"heatmap": True}}
 
 
 @pytest.mark.parametrize(
@@ -303,6 +366,23 @@ def test_unknown_close_codes_are_not_http_statuses(code: int) -> None:
     assert classify_close_code(code).action == "fatal_protocol"
 
 
+def test_url_errors_omit_credentials() -> None:
+    with pytest.raises(OpenWatchError) as base:
+        OpenWatch(api_key="test", base_url="bad://marker-base")
+    with pytest.raises(OpenWatchError) as scheme:
+        build_ws_attach_url("https://example.invalid/?token=marker-query", "marker-token", 0)
+    for error in (base.value, scheme.value):
+        assert error.code == "invalid_config"
+        assert "marker-" not in str(error)
+
+
+def test_image_reattach_preserves_opaque_routing() -> None:
+    url = "wss://example.test/ws?tag=%2f&ack&to%6Ben=old&tag=x+y&image_base=7&image_elapsed%5fms=50"
+    assert build_ws_attach_url(url, "a+b &", 4, 5, 100) == (
+        "wss://example.test/ws?tag=%2f&tag=x+y&token=a%2Bb+%26&ack=4&image_base=5&image_elapsed_ms=100"
+    )
+
+
 def test_ws_attach_url_replaces_existing_token_and_ack_py2() -> None:
     """build_ws_attach_url replaces token and ack instead of duplicating query params."""
     url = build_ws_attach_url(
@@ -380,6 +460,9 @@ def test_ws_attach_url_replaces_existing_token_and_ack_py2() -> None:
                 ],
             }
         ),
+        '{"type":"ended","reason":42}',
+        '{"type":"ended","duration_s":"1.5"}',
+        '{"type":"result","seq":0,"answers":[{"question":"door","value":{"yes_no":true},"heatmap":[1,1,"AA=="]}]}',
     ],
 )
 def test_validate_server_message_rejects_malformed_p2_py2(raw: str | bytes) -> None:
@@ -412,6 +495,48 @@ def test_v2_frame_size_and_time_bounds() -> None:
     for t_ms in [-1, 1 << 64]:
         with pytest.raises(OpenWatchError):
             encode_frame(0, header, t_ms)
+
+
+@pytest.mark.parametrize("res", [True, "640", 640.5, 65536, float("inf"), None])
+def test_reject_invalid_stream_resolution(res: Any) -> None:
+    with pytest.raises(OpenWatchError) as exc:
+        build_stream_config(
+            {"res": res},
+            questions=[{"id": "door", "type": "yes_no", "text": "open?"}],
+            model="span-03",
+            res=640,
+            answers_per_s=None,
+            metadata=None,
+        )
+    assert exc.value.code == "invalid_config"
+
+
+@pytest.mark.parametrize("metadata", ["text", [], None])
+def test_invalid_config_metadata(metadata: Any) -> None:
+    with pytest.raises(OpenWatchError) as exc:
+        build_stream_config(
+            {"metadata": metadata},
+            questions=[{"id": "door", "type": "yes_no", "text": "open?"}],
+            model="span-03",
+            res=640,
+            answers_per_s=None,
+            metadata=None,
+        )
+    assert exc.value.code == "invalid_config"
+
+
+@pytest.mark.parametrize("model", [None, True, 123, " "])
+def test_invalid_stream_model(model: Any) -> None:
+    with pytest.raises(OpenWatchError) as exc:
+        build_stream_config(
+            {"model": model},
+            questions=[{"id": "door", "type": "yes_no", "text": "open?"}],
+            model="span-03",
+            res=640,
+            answers_per_s=None,
+            metadata=None,
+        )
+    assert exc.value.code == "invalid_config"
 
 
 def test_v2_stream_body() -> None:
@@ -448,6 +573,8 @@ def test_v2_stream_body() -> None:
         ("count", True),
         ("count", "2"),
         ("points", [{"x": 1, "y": "0"}]),
+        ("points", [{"x": 1, "y": 0, "score": "0.9"}]),
+        ("boxes", [{"x0": 0, "x1": 1, "y0": 0, "y1": 1, "score": True}]),
         ("boxes", [{"x0": 0, "x1": 1, "y0": 0, "y1": float("inf")}]),
     ],
 )
@@ -460,6 +587,38 @@ def test_strict_wire_types(kind: str, value: Any) -> None:
     assert caught.value.code == "protocol_error"
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"value": {"points": [{}]}},
+        {"value": {"points": [{"x": 1, "y": 0, "score": float("nan")}]}},
+        {"value": {"points": [{"x": 10**400, "y": 0}]}},
+        {"value": {"points": [{"x": 0, "y": 1}, {"x": 0}]}},
+        {"probs": {"yes": "oops"}},
+        {"onset": 10**400},
+        {"where": {"box": [1]}},
+    ],
+)
+def test_offline_filter_preserves_location_on_bad_data(bad: dict[str, Any]) -> None:
+    engine = FilterEngine([{"id": "q", "type": {"points": {"heatmap": False}}, "text": "where?"}])
+    point = {"x": 0.1, "y": 0.2}
+    answer = {"question": "q", "value": {"points": [point]}}
+    engine.process_answer(0, answer)
+    engine.process_result({"t": 1, "answers": [{**answer, **bad}]})
+    assert engine.values["q"] == [point]
+    last = engine.signal("q").last
+    assert last is not None
+    assert last.t == 0
+
+
+def test_offline_filter_skips_ambiguous_answers() -> None:
+    engine = FilterEngine([{"id": "entry", "type": "moment", "text": "Someone enters"}])
+    answer = {"question": "entry", "value": {"moment": True, "count": 2}}
+    assert engine.process_result({"t": 1, "answers": [answer]}) == []
+    assert engine.values["entry"] is None
+    assert engine.process_answer(2, {"question": "entry", "value": {"moment": True}})
+
+
 def test_ivf_rejects_truncated_tail() -> None:
     header = b"DKIF\0\0 \0VP90".ljust(32, b"\0")
     for partial in [b"\x02", b"\x02" + bytes(11) + b"x"]:
@@ -470,3 +629,49 @@ def test_ivf_rejects_truncated_tail() -> None:
 def test_unknown_filter_name_is_rejected() -> None:
     with pytest.raises(OpenWatchError, match="debouce"):
         FilterEngine([{"id": "door", "type": "yes_no", "text": "Open?"}], {"door": {"debouce": 1}})
+
+
+@pytest.mark.asyncio
+async def test_result_overflow_reports_once_before_retained_results() -> None:
+    queue = DeliveryQueue[int](2)
+    for i in range(4):
+        queue.push(i)
+    queue.close(None)
+    with pytest.raises(OpenWatchError) as exc:
+        await queue.receive(0)
+    assert exc.value.code == "result_overflow"
+    assert [await queue.receive(0) for _ in range(3)] == [2, 3, None]
+
+
+@pytest.mark.asyncio
+async def test_inbox_coalesces_only_adjacent_acks_and_preserves_close() -> None:
+    inbox = SocketInbox(3)
+    await inbox.put(("ack", {"seq": 3}))
+    await inbox.put(("ack", {"seq": 1}))
+    await inbox.put(("result", {"seq": 0}))
+    await inbox.put(("ack", {"seq": 4}))
+    await inbox.put(("ack", {"seq": 5}))
+    error = OpenWatchError("bad result", code="protocol_error")
+    inbox.close(error)
+    assert await inbox.get() == ("ack", {"seq": 3})
+    assert await inbox.get() == ("result", {"seq": 0})
+    assert await inbox.get() == ("ack", {"seq": 5})
+    assert await inbox.get() is error
+
+
+@pytest.mark.asyncio
+async def test_inbox_keeps_last_read_on_write_failure() -> None:
+    import asyncio
+
+    inbox = SocketInbox(1)
+    await inbox.put(("result", {"seq": 0}))
+    blocked = asyncio.create_task(inbox.put(("result", {"seq": 1})))
+    await asyncio.sleep(0)
+    assert not blocked.done()
+    blocked.cancel()
+    error = ConnectionError("write failed")
+    inbox.close(error)
+    await asyncio.gather(blocked, return_exceptions=True)
+    assert await inbox.get() == ("result", {"seq": 0})
+    assert await inbox.get() == ("result", {"seq": 1})
+    assert await inbox.get() is error

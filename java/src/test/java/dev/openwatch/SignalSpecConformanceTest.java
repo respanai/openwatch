@@ -17,6 +17,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -110,6 +111,31 @@ class SignalSpecConformanceTest {
         assertEquals(1, frame.events().size());
     }
 
+    @Test
+    void throttlesMomentDeliveryAndRetainsConfidentLocations() {
+        FilterEngine engine = new FilterEngine(List.of(
+                Protocol.Question.moment("door", "door?"),
+                Protocol.Question.points("tip", "tip?"),
+                Protocol.Question.boxes("box", "box?")),
+                Map.of("door", new FilterEngine.FilterOptions().throttle(2),
+                       "tip", new FilterEngine.FilterOptions().minConf(0.5)));
+        var fired = Protocol.Answer.moment("door", true, 1);
+        assertEquals(1, engine.processAnswer(0, fired).size());
+        assertTrue(engine.processAnswer(1, fired).isEmpty());
+        assertEquals(1, engine.processAnswer(2, fired).size());
+        assertEquals(2, engine.events().size());
+
+        var tip = new Protocol.Point(0.1, 0.2, 0.8);
+        var box = new Protocol.Rect(0.1, 0.2, 0.3, 0.4, 0.9);
+        engine.processAnswer(3, Protocol.Answer.points("tip", List.of(tip), 1, null));
+        engine.processAnswer(3, Protocol.Answer.boxes("box", List.of(box), 1, null));
+        engine.processAnswer(4, Protocol.Answer.points("tip", List.of(), 0.3, null));
+        assertEquals(List.of(tip.toMap()), engine.values().get("tip"));
+        assertEquals(List.of(box.toMap()), engine.values().get("box"));
+        engine.processAnswer(5, Protocol.Answer.points("tip", List.of(), 0.5, null));
+        assertEquals(List.of(), engine.values().get("tip"));
+    }
+
     private record CaseOutcome(Map<String, Object> result, boolean usedV2JsonDecode) {}
 
     private static CaseOutcome runSignalCaseThroughFilterEngine(Map<String, Object> c) {
@@ -118,7 +144,11 @@ class SignalSpecConformanceTest {
         Protocol.Question question = questionFromWatch(watch);
         FilterEngine.FilterOptions opts = FilterEngine.FilterOptions.fromMap(Json.asMap(c.get("options")));
 
-        // SDK-side validation of signalKind <-> question.kind() + FilterOptions validation!
+        // Ungated fixtures describe raw firings before any delivery throttle.
+        boolean gate = Boolean.TRUE.equals(Json.asBoolean(c.get("gate")));
+        if ("event".equals(signalKind) && !gate && opts.throttle() != null && opts.throttle() > 0) {
+            opts.throttle(0);
+        }
         FilterEngine engine = forSignal(signalKind, question, opts);
 
         Map<String, Object> defaults = Json.asMap(c.get("defaults"));
@@ -127,7 +157,6 @@ class SignalSpecConformanceTest {
         if (observations == null) observations = List.of();
         List<Object> finishes = Json.asList(c.get("finish"));
         if (finishes == null) finishes = List.of();
-        boolean gate = Boolean.TRUE.equals(Json.asBoolean(c.get("gate")));
 
         List<FilterEngine.StreamEvent> emitted = new ArrayList<>();
         boolean usedV2Json = false;
@@ -147,14 +176,10 @@ class SignalSpecConformanceTest {
                 Protocol.FrameResult decoded = Protocol.FrameResult.fromJson(v2Json);
                 emitted.addAll(engine.processFrame(decoded, source));
             } else {
-                FilterEngine.Observation obs = parseSpecObs(merged, source);
-                boolean applyThrottle = !"event".equals(signalKind);
-                emitted.addAll(engine.machine(question.id()).observe(obs, applyThrottle));
+                FilterEngine.Observation obs = parseSpecObs(merged, source, question.kind());
+                var scalar = assertInstanceOf(FilterEngine.ScalarMachine.class, engine.machine(question.id()));
+                emitted.addAll(scalar.observe(obs));
             }
-        }
-        if ("event".equals(signalKind) && gate && !usedV2Json) {
-            emitted.removeIf(ev -> ev.type() == FilterEngine.EventType.EVENT_FIRED
-                    && !engine.machine(question.id()).admit(ev.t()));
         }
         for (Object reason : finishes) {
             String r = Json.asString(reason);
@@ -286,12 +311,11 @@ class SignalSpecConformanceTest {
         return Json.stringify(frame);
     }
 
-    private static FilterEngine.Observation parseSpecObs(Map<String, Object> merged, String source) {
+    private static FilterEngine.Observation parseSpecObs(Map<String, Object> merged, String source, Protocol.Kind kind) {
         double t = merged.get("t") instanceof Number n ? n.doubleValue() : 0.0;
         FilterEngine.Observation obs = new FilterEngine.Observation(t, source);
-        obs.value = merged.get("value");
+        obs.value = merged.get(kind == Protocol.Kind.MOMENT ? "fired" : "value");
         obs.conf = Json.asDouble(merged.get("conf"));
-        obs.fired = Json.asBoolean(merged.get("fired"));
         obs.onset = Json.asDouble(merged.get("onset"));
         obs.whereLoc = FilterEngine.WhereLoc.fromMap(Json.asMap(merged.get("where")));
         Map<String, Object> pm = Json.asMap(merged.get("probs"));
@@ -344,8 +368,20 @@ class SignalSpecConformanceTest {
             out.put("value", filter.level());
         }
         if (machine instanceof FilterEngine.LocationMachine filter) {
-            out.put("box", filter.lastBox());
-            out.put("point", filter.lastPoint());
+            List<Object> locations = Json.asList(filter.value());
+            out.put("point", null);
+            out.put("box", null);
+            if (!locations.isEmpty()) {
+                var first = Json.asMap(locations.get(0));
+                if (filter.kind() == Protocol.Kind.POINTS) {
+                    out.put("point", List.of(first.get("x"), first.get("y")));
+                } else {
+                    double x0 = Json.asDouble(first.get("x0")), y0 = Json.asDouble(first.get("y0"));
+                    double x1 = Json.asDouble(first.get("x1")), y1 = Json.asDouble(first.get("y1"));
+                    out.put("box", List.of(x0, y0, x1, y1));
+                    out.put("point", List.of((x0 + x1) / 2, (y0 + y1) / 2));
+                }
+            }
         }
         return out;
     }

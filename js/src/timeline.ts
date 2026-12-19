@@ -10,6 +10,18 @@ import { SignalEvent, StateEnded, StateStarted, type EventClass } from "./events
 
 import type { Observation } from "./observations.js";
 
+import { StateSignal, type Signal } from "./signals/index.js";
+
+// Engine-owned timelines read active state from the signal, so reset and
+// finish need no callbacks. Standalone timelines only have the event stream.
+const sources = new WeakMap<Timeline, ReadonlyMap<string, Signal>>();
+
+export function timelineForSignals(signals: ReadonlyMap<string, Signal>): Timeline {
+  const timeline = new Timeline();
+  sources.set(timeline, signals);
+  return timeline;
+}
+
 export interface Segment {
   start: number;
   /** `null` while the state is still open. */
@@ -21,6 +33,8 @@ export interface Segment {
 export class Timeline {
   private observations: Observation[] = [];
   private signalEvents: SignalEvent[] = [];
+  // One active state per signal can outlive the retained event history.
+  private readonly active = new Map<string, { id: string; start: number; value: unknown }>();
 
   constructor(readonly maxSeconds: number | null = 3600) {}
 
@@ -37,6 +51,12 @@ export class Timeline {
 
   addEvent(event: SignalEvent): void {
     this.signalEvents.push(event);
+    if (sources.has(this)) return;
+    if (event instanceof StateStarted) {
+      this.active.set(event.name, { id: event.id, start: event.t, value: event.value });
+    } else if (event instanceof StateEnded && this.active.get(event.name)?.id === event.id) {
+      this.active.delete(event.name);
+    }
   }
 
   private trim(now: number): void {
@@ -79,35 +99,36 @@ export class Timeline {
   events<E extends SignalEvent = SignalEvent>(
     opts: { kind?: EventClass<E>; name?: string; since?: number } = {},
   ): E[] {
+    const since = opts.since;
     const kind = opts.kind ?? (SignalEvent as unknown as EventClass<E>);
     return this.signalEvents.filter(
       (e): e is E =>
         e instanceof kind &&
         (opts.name === undefined || e.name === opts.name) &&
-        (opts.since === undefined || (e.t || 0) >= opts.since),
+        (since === undefined || Number.isNaN(since) || (e.t || 0) >= since),
     );
   }
 
   /** State segments for a condition or category watch, oldest first. */
   segments(name: string): Segment[] {
-    const open = new Map<string, { start: number; value: unknown }>();
-    const out: Segment[] = [];
-    for (const event of this.signalEvents) {
-      if (event.name !== name) continue;
-      if (event instanceof StateStarted) {
-        open.set(event.id, { start: event.t || 0, value: event.value });
-      } else if (event instanceof StateEnded) {
-        open.delete(event.id);
-        out.push({ start: event.startT, end: event.t, value: event.value });
-      }
-    }
-    for (const { start, value } of open.values()) out.push({ start, end: null, value });
+    const out: Segment[] = this.events({ kind: StateEnded, name }).map((event) => ({
+      start: event.startT,
+      end: event.t,
+      value: event.value,
+    }));
+    const signal = sources.get(this)?.get(name);
+    const active =
+      signal instanceof StateSignal && signal.since !== null
+        ? { start: signal.since, value: signal.value }
+        : this.active.get(name);
+    if (active) out.push({ start: active.start, end: null, value: active.value });
     return out.sort((a, b) => a.start - b.start);
   }
 
   /** A compact log of what happened, oldest first, for people and LLMs. */
   toText(opts: { since?: number; maxLines?: number } = {}): string {
-    const maxLines = opts.maxLines ?? 60;
+    const requested = Math.floor(opts.maxLines ?? 60);
+    const maxLines = Number.isNaN(requested) ? 60 : Math.max(0, requested);
     const lines: [number, string][] = [];
     const events = this.events(opts.since === undefined ? {} : { since: opts.since });
     for (const event of events) {
@@ -119,8 +140,9 @@ export class Timeline {
     if (!lines.length) return "(nothing has happened yet)";
     lines.sort((a, b) => a[0] - b[0]);
     let text = lines.map(([, line]) => line);
-    if (text.length > maxLines) {
-      text = [`... ${text.length - maxLines} earlier lines omitted`, ...text.slice(-maxLines)];
+    const omitted = text.length - maxLines;
+    if (omitted > 0) {
+      text = [`... ${omitted} earlier lines omitted`, ...text.slice(omitted)];
     }
     return text.join("\n");
   }

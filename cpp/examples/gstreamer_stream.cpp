@@ -3,14 +3,18 @@
 #include <gst/app/gstappsink.h>
 #include <gst/gst.h>
 
+#include <chrono>
 #include <cstdlib>
+#include <memory>
+#include <stdexcept>
+#include <vector>
 #include <iostream>
 #include <string>
 
 /**
  * Real-time GStreamer -> OpenWatch Span-03 protocol v2 VP9 streaming example (pure C++17 SDK).
  *
- * Pulls RTSP (H.264/H.265), V4L2/AVFoundation webcam, or videotestsrc, encodes
+ * Pulls RTSP, a video file, or videotestsrc, encodes
  * directly to raw VP9 with a 2-second keyframe cadence (`keyframe-max-dist=2*fps`),
  * and pushes GstBuffer payloads directly into `openwatch::LiveStream::send_vp9`.
  *
@@ -18,7 +22,7 @@
  *   RESPAN_API_KEY=... ./gstreamer_stream rtsp://camera/stream1
  *   RESPAN_API_KEY=... ./gstreamer_stream videotestsrc
  */
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
     const char* key = std::getenv("RESPAN_API_KEY");
     if (!key || !*key) {
         std::cerr << "Set RESPAN_API_KEY before running gstreamer_stream.\n";
@@ -47,9 +51,13 @@ int main(int argc, char** argv) {
         " ! appsink name=ow_sink emit-signals=false sync=false max-buffers=4 drop=false";
 
     GError* err = nullptr;
-    GstElement* pipeline = gst_parse_launch(pipeline_desc.c_str(), &err);
+    auto stop = [](GstElement* pipeline) {
+        gst_element_set_state(pipeline, GST_STATE_NULL);
+        gst_object_unref(pipeline);
+    };
+    std::unique_ptr<GstElement, decltype(stop)> pipeline(
+        gst_parse_launch(pipeline_desc.c_str(), &err), stop);
     if (!pipeline || err) {
-        if (pipeline) gst_object_unref(pipeline);
         std::cerr << "Failed to build GStreamer pipeline: "
                   << (err ? err->message : "unknown") << "\n";
         if (err) {
@@ -58,12 +66,23 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    using Element = std::unique_ptr<GstElement, decltype(&gst_object_unref)>;
+    auto element = [&](const char* name) {
+        Element item(gst_bin_get_by_name(GST_BIN(pipeline.get()), name), gst_object_unref);
+        if (!item) throw std::runtime_error("missing GStreamer element");
+        return item;
+    };
     if (!test) {
-        GstElement* input = gst_bin_get_by_name(GST_BIN(pipeline), "input");
-        g_object_set(input, "location", source.c_str(), nullptr);
-        gst_object_unref(input);
+        auto input = element("input");
+        g_object_set(input.get(), "location", source.c_str(), nullptr);
     }
-    GstElement* sink = gst_bin_get_by_name(GST_BIN(pipeline), "ow_sink");
+    auto output = element("ow_sink");
+    auto* sink = GST_APP_SINK(output.get());
+    std::unique_ptr<GstBus, decltype(&gst_object_unref)> bus(
+        gst_element_get_bus(pipeline.get()), gst_object_unref);
+    if (gst_element_set_state(pipeline.get(), GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
+        throw std::runtime_error("cannot start GStreamer pipeline");
+
     openwatch::OpenWatchClient client(key);
     auto stream = client.connect(
         R"({
@@ -78,31 +97,55 @@ int main(int argc, char** argv) {
         })"
     );
 
-    gst_element_set_state(pipeline, GST_STATE_PLAYING);
+    auto drain = [](auto receive, const char* prefix) {
+        try {
+            while (auto item = receive()) {
+                std::cout << prefix << *item << "\n";
+            }
+        } catch (const openwatch::OpenWatchError& e) {
+            if (e.code() != openwatch::ErrorCode::Timeout) throw;
+        }
+    };
+    auto read_available = [&] {
+        drain([&] { return stream.receive_result_json(0); }, "");
+        drain([&] { return stream.receive_event_json(0); }, "[EVENT] ");
+    };
 
-    while (GstSample* sample = gst_app_sink_pull_sample(GST_APP_SINK(sink))) {
-        GstBuffer* buf = gst_sample_get_buffer(sample);
-        GstMapInfo map{};
-        if (buf && gst_buffer_map(buf, &map, GST_MAP_READ)) {
-            stream.send_vp9(map.data, map.size);
-            gst_buffer_unmap(buf, &map);
+    using Clock = std::chrono::steady_clock;
+    auto last = Clock::now();
+    bool sent = false;
+    for (;;) {
+        std::unique_ptr<GstSample, decltype(&gst_sample_unref)> sample(
+            gst_app_sink_try_pull_sample(sink, 100 * GST_MSECOND), gst_sample_unref);
+        if (auto* error = gst_bus_pop_filtered(bus.get(), GST_MESSAGE_ERROR)) {
+            gst_message_unref(error);
+            throw std::runtime_error("GStreamer source or encoder failed");
         }
-        gst_sample_unref(sample);
-
-        if (auto res_json = stream.receive_result_json(10)) {
-            std::cout << *res_json << "\n";
+        if (sample) {
+            auto* buffer = gst_sample_get_buffer(sample.get());
+            if (!buffer) throw std::runtime_error("missing VP9 buffer");
+            std::vector<uint8_t> bytes(gst_buffer_get_size(buffer));
+            if (gst_buffer_extract(buffer, 0, bytes.data(), bytes.size()) != bytes.size())
+                throw std::runtime_error("incomplete VP9 buffer");
+            stream.send_vp9(bytes);
+            sent = true;
+            last = Clock::now();
+        } else if (gst_app_sink_is_eos(sink)) {
+            if (!sent || live) throw std::runtime_error("unexpected end of video");
+            break;
+        } else if (Clock::now() - last > std::chrono::seconds(15)) {
+            throw std::runtime_error("GStreamer frame timeout");
         }
-        while (auto ev = stream.receive_event_json(0)) {
-            std::cout << "[EVENT] " << *ev << "\n";
-        }
+        read_available();
     }
-
-    gst_element_set_state(pipeline, GST_STATE_NULL);
-    gst_object_unref(sink);
-    gst_object_unref(pipeline);
+    pipeline.reset();
     stream.close();
+    read_available();
 
     std::cout << "Final values: " << stream.values_json() << "\n";
     std::cout << "Timeline:\n" << stream.timeline_text() << "\n";
     return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << "\n";
+    return 1;
 }

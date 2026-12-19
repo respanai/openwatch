@@ -1,6 +1,7 @@
 name: Python
 
 on:
+  workflow_call:
   push:
     branches: [main]
     paths: ["python/**", "media/**", "spec/**", ".github/workflows/python.yml"]
@@ -8,7 +9,7 @@ on:
     paths: ["python/**", "media/**", "spec/**", ".github/workflows/python.yml"]
 
 concurrency:
-  group: python-${{ github.ref }}
+  group: python-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:

@@ -18,10 +18,11 @@ from pydantic import (
 
 from .errors import OpenWatchError
 from .observations import Where
-from .questions import question_kind
+from .questions import snapshot_question
 
 __all__ = ["StreamState"]
 
+HTTP_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 DEFAULT_MODEL = "span-03"
 StreamState = Literal["connecting", "open", "reconnecting", "closing", "closed", "failed"]
 CloseAction = Literal[
@@ -78,7 +79,7 @@ def _http_error_type(status: int) -> tuple[str, bool]:
     if status == 429:
         return "rate_limited", True
     if status >= 500:
-        return "server_error", True
+        return "server_error", status in HTTP_RETRY_STATUSES
     return "unknown", False
 
 
@@ -198,12 +199,16 @@ def build_stream_config(
     if questions is not None:
         payload["questions"] = questions
     if metadata is not None:
-        payload["metadata"] = dict(metadata)
+        payload["metadata"] = metadata
+    if "metadata" in payload:
+        if not isinstance(payload["metadata"], Mapping):
+            raise OpenWatchError("metadata must be a mapping", code="invalid_config")
+        payload["metadata"] = dict(cast(Mapping[str, Any], payload["metadata"]))
 
-    model_str = str(payload.get("model", "")).strip()
-    if not model_str:
+    model_str = payload.get("model")
+    if not isinstance(model_str, str) or not model_str.strip():
         raise OpenWatchError("model must not be empty", code="invalid_config")
-    payload["model"] = model_str
+    payload["model"] = model_str.strip()
 
     rates = payload.get("answers_per_s")
     if rates is None:
@@ -218,10 +223,9 @@ def build_stream_config(
     else:
         payload["answers_per_s"] = dict(cast(Mapping[str, int], rates))
 
-    res_val = int(payload.get("res", 0))
-    if res_val <= 0:
-        raise OpenWatchError("res must be > 0", code="invalid_config")
-    payload["res"] = res_val
+    res_val = payload["res"]
+    if type(res_val) is not int or not 1 <= res_val <= 65535:
+        raise OpenWatchError("res must be an integer in 1..65535", code="invalid_config")
 
     raw_questions = payload.get("questions")
     if (
@@ -236,24 +240,26 @@ def build_stream_config(
     for raw_q in cast("Sequence[Any]", raw_questions):
         if not isinstance(raw_q, Mapping):
             raise OpenWatchError("each question must be a mapping", code="invalid_config")
-        q = dict(cast("Mapping[str, Any]", raw_q))
         try:
-            question_kind(q)
+            _, q = snapshot_question(cast("Mapping[str, Any]", raw_q))
         except ValueError as exc:
             raise OpenWatchError(str(exc), code="invalid_config") from exc
-        qid = q["id"].strip()
+        qid = q["id"]
         if qid in seen:
             raise OpenWatchError(f"duplicate question id {qid!r}", code="invalid_config")
         seen.add(qid)
-        q["id"] = qid
-        q["text"] = q["text"].strip()
         validated_questions.append(q)
     payload["questions"] = validated_questions
     return payload
 
 
 def is_finite_number(val: Any) -> bool:
-    return isinstance(val, int | float) and not isinstance(val, bool) and math.isfinite(val)
+    if isinstance(val, bool) or not isinstance(val, int | float):
+        return False
+    try:
+        return math.isfinite(val)
+    except OverflowError:
+        return False
 
 
 def _is_non_neg_int(val: Any) -> bool:
@@ -264,7 +270,7 @@ class _Coordinates(Where):
     model_config = ConfigDict(allow_inf_nan=False)
 
 
-class _Answer(BaseModel):
+class AnswerFields(BaseModel):
     # Keep the original wire object for consumers, including extension fields.
     model_config = ConfigDict(strict=True)
     question: str
@@ -273,11 +279,13 @@ class _Answer(BaseModel):
     onset: FiniteFloat | None = None
     probs: dict[str, FiniteFloat] | None = None
     where: _Coordinates | None = None
+    heatmap: dict[str, Any] | None = None
 
 
 class _Point(BaseModel):
     x: FiniteFloat
     y: FiniteFloat
+    score: FiniteFloat | None = None
 
 
 class _Box(BaseModel):
@@ -285,6 +293,7 @@ class _Box(BaseModel):
     y0: FiniteFloat
     x1: FiniteFloat
     y1: FiniteFloat
+    score: FiniteFloat | None = None
 
 
 _VALUE_TYPES: dict[str, TypeAdapter[Any]] = {
@@ -297,21 +306,32 @@ _VALUE_TYPES: dict[str, TypeAdapter[Any]] = {
 }
 
 
+def validate_answer_value(kind: str, value: object) -> None:
+    adapter = _VALUE_TYPES.get(kind)
+    if adapter is not None:
+        adapter.validate_python(value, strict=True)
+
+
 def _validate_answer(raw: object, question_kinds: Mapping[str, str]) -> None:
     try:
-        answer = _Answer.model_validate(raw)
+        answer = AnswerFields.model_validate(raw)
         if not answer.question.strip() or answer.value is None:
             raise OpenWatchError("missing question id or answer value", code="protocol_error")
+        if answer.confidence is None:
+            raise OpenWatchError("missing answer confidence", code="protocol_error")
         kind = question_kinds.get(answer.question)
         if kind is None:
             return
         # Both raw values and values wrapped in a single kind key occur on the wire.
         value = answer.value
         if isinstance(value, dict):
-            value = cast("dict[str, Any]", value).get(kind)
-        adapter = _VALUE_TYPES.get(kind)
-        if adapter is not None:
-            adapter.validate_python(value, strict=True)
+            wrapped = cast("dict[str, Any]", value)
+            if len(wrapped) != 1 or kind not in wrapped:
+                raise OpenWatchError(
+                    "expected a single matching answer kind", code="protocol_error"
+                )
+            value = wrapped[kind]
+        validate_answer_value(kind, value)
     except ValidationError as exc:
         error = exc.errors(include_input=False, include_url=False)[0]
         raise OpenWatchError(
@@ -328,7 +348,7 @@ def validate_server_message(
         raise OpenWatchError("expected JSON text message from server", code="protocol_error")
     try:
         parsed: Any = json.loads(raw_in)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise OpenWatchError(f"malformed server JSON: {exc}", code="protocol_error") from exc
     if not isinstance(parsed, dict):
         raise OpenWatchError("server message must be a JSON object", code="protocol_error")
@@ -343,6 +363,13 @@ def validate_server_message(
             raise OpenWatchError(f"invalid ack seq: {payload.get('seq')!r}", code="protocol_error")
         return "ack", payload
     if mtype == "ended":
+        reason, duration = payload.get("reason"), payload.get("duration_s")
+        if (reason is not None and not isinstance(reason, str)) or (
+            duration is not None and not is_finite_number(duration)
+        ):
+            raise OpenWatchError("malformed server ended message", code="protocol_error")
+        if reason in ("out_of_credits", "invalid", "model_error", "server_error", "buffer_full"):
+            raise OpenWatchError(f"stream ended: {reason}", code=reason)
         return "ended", payload
     if mtype == "error":
         message = payload.get("message")
@@ -355,6 +382,8 @@ def validate_server_message(
         count = payload.get("count")
         if not _is_non_neg_int(count) or not count or not isinstance(payload.get("reason"), str):
             raise OpenWatchError("invalid dropped notification", code="protocol_error")
+        if "seq" in payload and (not _is_non_neg_int(payload["seq"]) or count != 1):
+            raise OpenWatchError("invalid sequenced drop", code="protocol_error")
         return "dropped", payload
     if mtype != "result":
         # forward-compatible — ignore valid JSON objects with unrecognized string type.
@@ -367,6 +396,8 @@ def validate_server_message(
             f"result message missing or invalid 'seq': {payload.get('seq')!r}",
             code="protocol_error",
         )
+    if "answers" not in payload and payload.get("error") is not None:
+        payload["answers"] = []
     raw_answers = payload.get("answers")
     if not isinstance(raw_answers, list):
         raise OpenWatchError("result message 'answers' must be a list", code="protocol_error")

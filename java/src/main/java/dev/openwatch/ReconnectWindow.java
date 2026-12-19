@@ -4,10 +4,11 @@ import java.util.concurrent.TimeUnit;
 
 final class ReconnectWindow {
     private final long hold;
-    private long attached = System.nanoTime();
+    private Long attached = System.nanoTime();
     private Long deadline;
     private long server;
     private long client;
+    private long delayMs;
 
     ReconnectWindow(long seconds) {
         hold = TimeUnit.SECONDS.toNanos(Math.max(1, seconds));
@@ -15,12 +16,21 @@ final class ReconnectWindow {
 
     long begin(ReplayBuffer replay) {
         long now = System.nanoTime();
-        if (deadline == null || now - attached >= hold) {
+        if (deadline == null || (attached != null && now - attached >= hold)) {
             deadline = now + hold;
+            delayMs = 200;
             server = replay.serverAck();
             client = replay.clientAck();
         }
+        attached = null;
         return deadline;
+    }
+
+    // A new socket without any progress is still part of the same outage.
+    long nextDelayNanos() {
+        long delay = TimeUnit.MILLISECONDS.toNanos(delayMs);
+        delayMs = Math.min(3_000L, delayMs * 2);
+        return delay;
     }
 
     void attached(long ack) {

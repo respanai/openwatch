@@ -12,6 +12,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -44,6 +45,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
 class OpenWatchTest {
+
+    @Test
+    void reconnectKeepsDeadlineAcrossImmediateReattachWithoutProgress() {
+        for (long seconds : new long[]{0, 60, Long.MAX_VALUE}) {
+            var window = new ReconnectWindow(seconds);
+            var replay = new ReplayBuffer();
+            long before = System.nanoTime();
+            long deadline = window.begin(replay);
+            assertTrue(deadline - System.nanoTime() > 0);
+            if (seconds == 0) assertTrue(deadline - before >= TimeUnit.SECONDS.toNanos(1));
+            window.attached(0);
+            assertEquals(deadline, window.begin(replay));
+        }
+    }
 
     @Test
     void baseUrlPrecedence() throws Exception {
@@ -351,16 +366,31 @@ class OpenWatchTest {
     }
 
     @Test
-    void awaitWebSocketFutureClosesLateCompletingSocketOnTimeoutJv2() {
+    void stalledHandshakeCompletionCannotExtendTheHoldDeadline() throws Exception {
+        // A busy HttpClient executor may not complete the upgrade future on time.
+        var http = HttpClient.newBuilder().executor(task -> {}).build();
+        try (var server = new ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+            String url = "ws://127.0.0.1:" + server.getLocalPort() + "/";
+            long start = System.nanoTime();
+            long deadline = start + TimeUnit.MILLISECONDS.toNanos(150);
+            var err = assertThrows(OpenWatchException.class,
+                    () -> WebSocketTransport.connectAndAwaitAck(http, url, deadline, true));
+            assertEquals(OpenWatchException.ErrorCode.TRANSPORT, err.code());
+            long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertTrue(elapsed < 1500, "150 ms budget stretched to " + elapsed + " ms");
+        }
+    }
+
+    @Test
+    void awaitWebSocketFutureAbortsLateSocketAfterTimeout() {
         CompletableFuture<WebSocket> future = new CompletableFuture<>();
         OpenWatchException err = assertThrows(OpenWatchException.class,
-                () -> WebSocketTransport.awaitWebSocketFuture(future, 25L));
+                () -> WebSocketTransport.awaitWebSocketFuture(future, TimeUnit.MILLISECONDS.toNanos(25)));
         assertEquals(OpenWatchException.ErrorCode.TRANSPORT, err.code());
 
         StubWebSocket lateSocket = new StubWebSocket();
         future.complete(lateSocket);
-        assertTrue(lateSocket.closeCalled.get(),
-                "late-completing WebSocket after connect timeout must be closed cleanly");
+        assertTrue(lateSocket.aborted.get(), "abandoned upgrade must release its socket");
     }
 
     @Test
@@ -442,8 +472,92 @@ class OpenWatchTest {
         }
     }
 
+    private static OpenWatchStream startWithStalledSocket(OpenWatchClient client, StubWebSocket socket,
+                                                         WebSocketTransport.StreamListener listener) {
+        socket.stallClose = true;
+        var attachment = new WebSocketTransport.Attachment(socket, 0, listener);
+        var ws = client.baseUrl().replace("http://", "ws://") + "/v1/streams/str_mini/ws";
+        var created = new Protocol.CreateStreamResponse("str_mini", ws, "tok", 1);
+        var questions = java.util.List.of(Protocol.Question.yesNo("door", "is it open?"));
+        var engine = new FilterEngine(questions, java.util.Map.of());
+        return OpenWatchStream.start(client, java.net.http.HttpClient.newHttpClient(), created, questions, engine, attachment);
+    }
+
+    @Test
+    void failedSocketCleanupLeavesTimeToReconnect() throws Exception {
+        var socket = new StubWebSocket();
+        var listener = new WebSocketTransport.StreamListener();
+        listener.onClose(socket, 1011, "retry");
+        try (var server = new MiniWsServer(1, (index, in, out) -> {
+            MiniWsServer.sendWsText(out, "{\"type\":\"ack\",\"seq\":0}");
+            MiniWsServer.serveEchoResults(in, out);
+        }); var client = new OpenWatchClient("test-key", server.baseUrl());
+             var stream = startWithStalledSocket(client, socket, listener)) {
+            stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
+            assertEquals(0, stream.receiveResult(3000).orElseThrow().seq());
+            assertTrue(socket.aborted.get());
+        }
+    }
+
+    @Test
+    void endedCompletesReadersBeforeCloseFrameFlush() throws Exception {
+        var socket = new StubWebSocket();
+        var listener = new WebSocketTransport.StreamListener();
+        listener.onText(socket, "{\"type\":\"ended\"}", true);
+        try (var server = new MiniWsServer(1, (index, in, out) -> {});
+             var client = new OpenWatchClient("test-key", server.baseUrl());
+             var stream = startWithStalledSocket(client, socket, listener)) {
+            assertTrue(stream.receiveResult(500).isEmpty());
+            assertTrue(stream.receiveEvent(500).isEmpty());
+            assertEquals(OpenWatchStream.State.CLOSED, stream.state());
+        }
+        assertTrue(socket.closeSent.get());
+    }
+
+    @Test
+    void stalledSocketDoesNotMaskProtocolFailure() throws Exception {
+        var socket = new StubWebSocket();
+        var listener = new WebSocketTransport.StreamListener();
+        listener.onText(socket, "{bad json", true);
+        try (var server = new MiniWsServer(1, (index, in, out) -> {});
+             var client = new OpenWatchClient("test-key", server.baseUrl());
+             var stream = startWithStalledSocket(client, socket, listener)) {
+            var error = assertThrows(OpenWatchException.class, () -> stream.receiveResult(500));
+            assertEquals(OpenWatchException.ErrorCode.PROTOCOL, error.code());
+            assertEquals(OpenWatchStream.State.FAILED, stream.state());
+            assertTrue(socket.aborted.get());
+        }
+    }
+
+    @Test
+    void validatesDropMessagesOnBothSidesOfAttachAck() throws Exception {
+        var config = Protocol.StreamConfig.of(Protocol.Question.yesNo("door", "is the door open?"));
+        String drop = "{\"type\":\"dropped\",\"reason\":\"overload\",\"count\":";
+        try (var server = new MiniWsServer(60, (index, in, out) -> {
+            MiniWsServer.sendWsText(out, drop + "0}");
+            MiniWsServer.sendWsText(out, "{\"type\":\"ack\",\"seq\":0}");
+        }); var client = new OpenWatchClient("test-key", server.baseUrl())) {
+            var error = assertThrows(OpenWatchException.class, () -> client.connect(config));
+            assertEquals(OpenWatchException.ErrorCode.PROTOCOL, error.code());
+        }
+        try (var server = new MiniWsServer(60, (index, in, out) -> {
+            MiniWsServer.sendWsText(out, drop.replace("overload", "early") + "1}");
+            MiniWsServer.sendWsText(out, "{\"type\":\"ack\",\"seq\":0}");
+            MiniWsServer.sendWsText(out, drop + Long.MAX_VALUE + "}");
+            MiniWsServer.sendWsText(out, drop + "1}");
+            MiniWsServer.serveEchoResults(in, out);
+        }); var client = new OpenWatchClient("test-key", server.baseUrl());
+             var stream = client.connect(config)) {
+            stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
+            assertTrue(stream.receiveResult(5000).isPresent());
+            assertEquals(java.util.Map.of("overload", Long.MAX_VALUE), stream.droppedFrames());
+        }
+    }
+
     private static final class StubWebSocket implements WebSocket {
-        final AtomicBoolean closeCalled = new AtomicBoolean(false);
+        boolean stallClose;
+        final AtomicBoolean aborted = new AtomicBoolean(false);
+        final AtomicBoolean closeSent = new AtomicBoolean(false);
         final AtomicBoolean outputClosed = new AtomicBoolean(false);
 
         @Override
@@ -468,7 +582,8 @@ class OpenWatchTest {
 
         @Override
         public CompletableFuture<WebSocket> sendClose(int statusCode, String reason) {
-            closeCalled.set(true);
+            closeSent.set(true);
+            if (stallClose) return new CompletableFuture<>();
             outputClosed.set(true);
             return CompletableFuture.completedFuture(this);
         }
@@ -493,7 +608,7 @@ class OpenWatchTest {
 
         @Override
         public void abort() {
-            closeCalled.set(true);
+            aborted.set(true);
             outputClosed.set(true);
         }
     }

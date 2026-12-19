@@ -9,13 +9,14 @@ import (
 
 // Sentinel errors returned by the OpenWatch SDK.
 var (
-	ErrClosed        = errors.New("openwatch: stream closed")
-	ErrInvalidVP9    = errors.New("openwatch: invalid VP9 frame")
-	ErrInvalidConfig = errors.New("openwatch: invalid configuration")
-	ErrTransport     = errors.New("openwatch: transport error")
-	ErrProtocol      = errors.New("openwatch: protocol error")
-	ErrQueueFull     = errors.New("openwatch: outbound queue full")
-	ErrFrameSkipped  = errors.New("openwatch: frame skipped by max_fps pacing")
+	ErrClosed         = errors.New("openwatch: stream closed")
+	ErrInvalidVP9     = errors.New("openwatch: invalid VP9 frame")
+	ErrInvalidConfig  = errors.New("openwatch: invalid configuration")
+	ErrTransport      = errors.New("openwatch: transport error")
+	ErrProtocol       = errors.New("openwatch: protocol error")
+	ErrResultOverflow = errors.New("openwatch: unread results were evicted")
+	ErrQueueFull      = errors.New("openwatch: outbound queue full")
+	ErrFrameSkipped   = errors.New("openwatch: frame skipped by max_fps pacing")
 )
 
 // ErrorType is the canonical cross-SDK error category defined in spec/protocol/http_errors.json.
@@ -66,20 +67,22 @@ func classifyHTTPError(status int, bodyCode string) (ErrorType, bool) {
 	if status >= 500 && status <= 599 {
 		return ErrorTypeServerError, false
 	}
-	switch bodyCode {
-	case "invalid_request", "validation_error", "bad_request":
+	switch errorCodeFromAPICode(bodyCode, 0) {
+	case ErrorCodeBadRequest, ErrorCodeUnknownModel:
 		return ErrorTypeInvalidRequest, false
-	case "unauthorized", "forbidden":
+	case ErrorCodeUnauthorized:
 		return ErrorTypeAuth, false
-	case "out_of_credits":
+	case ErrorCodeOutOfCredits:
 		return ErrorTypeOutOfCredits, false
-	case "not_found", "no_such_stream", "unknown_stream":
+	case ErrorCodeNotFound:
 		return ErrorTypeNotFound, false
-	case "already_attached", "conflict":
+	case ErrorCodeAlreadyAttached:
 		return ErrorTypeConflict, false
-	case "capacity_exceeded", "rate_limited", "no_room", "too_many_streams":
+	case ErrorCodeBadFrame:
+		return ErrorTypeProtocol, false
+	case ErrorCodeNoRoom:
 		return ErrorTypeRateLimited, true
-	case "internal_error", "bad_gateway", "service_unavailable", "gateway_timeout", "server_error":
+	case ErrorCodeServer:
 		return ErrorTypeServerError, true
 	default:
 		return ErrorTypeUnknown, false
@@ -109,19 +112,19 @@ func errorCodeFromAPICode(code string, status int) ErrorCode {
 		return ErrorCodeUnauthorized
 	case "not_found", "no_such_stream", "unknown_stream":
 		return ErrorCodeNotFound
-	case "no_room", "too_many_streams", "capacity_exceeded":
+	case "no_room", "too_many_streams", "capacity_exceeded", "rate_limited":
 		return ErrorCodeNoRoom
 	case "unknown_model":
 		return ErrorCodeUnknownModel
 	case "out_of_credits":
 		return ErrorCodeOutOfCredits
-	case "already_attached":
+	case "already_attached", "conflict":
 		return ErrorCodeAlreadyAttached
 	case "bad_frame", "seq_gap":
 		return ErrorCodeBadFrame
 	case "bad_request", "invalid_request", "validation_error":
 		return ErrorCodeBadRequest
-	case "internal_error", "bad_gateway", "service_unavailable", "gateway_timeout":
+	case "internal_error", "bad_gateway", "service_unavailable", "gateway_timeout", "server_error":
 		return ErrorCodeServer
 	case "":
 		switch {

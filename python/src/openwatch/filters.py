@@ -1,24 +1,41 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import asyncio
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, cast
 
 from .answer import observation_from_answer
 from .errors import OpenWatchError
 from .events import EventFired, SignalEvent, StateStarted, Verification
-from .signals import Signal, StateSignal, signal_for
+from .signals import Signal, signal_for
 from .signals.verify import VerifierContext
-from .timeline import Timeline
+from .timeline import SignalTimeline, Timeline
 
 __all__ = ["FilterEngine"]
 
 
+def _require_mapping(value: object) -> None:
+    if not isinstance(value, Mapping):
+        raise OpenWatchError(
+            "filters and per-question options must be mappings", code="invalid_config"
+        )
+
+
+def stream_filters(
+    questions: Sequence[Mapping[str, Any]],
+    filters: Mapping[str, Mapping[str, Any]] | None,
+) -> FilterEngine:
+    if filters is not None:
+        _require_mapping(filters)
+    configured = [q for q in questions if filters is not None and q["id"] in filters]
+    return FilterEngine(configured, filters)
+
+
 def _extract_min_conf(opts: Mapping[str, Any]) -> float | None:
-    raw = opts.get("min_conf")
-    if raw is None:
-        raw = opts.get("minConf")
-    return float(raw) if raw is not None else None
+    if "min_conf" in opts and "minConf" in opts:
+        raise ValueError("duplicate min_conf")
+    return opts.get("min_conf", opts.get("minConf"))
 
 
 class FilterEngine:
@@ -37,12 +54,15 @@ class FilterEngine:
         timeline_max_seconds: float | None = 3600.0,
         gate_events: bool = True,
     ) -> None:
+        if filters is not None:
+            _require_mapping(filters)
         flt_map = filters or {}
         self._order: list[str] = []
+        self._generation = 0
         self._signals: dict[str, Signal] = {}
         self._kinds: dict[str, str] = {}
         self._gate_events = gate_events
-        self.timeline = Timeline(max_seconds=timeline_max_seconds)
+        self.timeline: Timeline = SignalTimeline(timeline_max_seconds, self._signals)
 
         _expected_signal_by_kind = {
             "yes_no": "state",
@@ -58,17 +78,15 @@ class FilterEngine:
             if qid in self._signals:
                 raise OpenWatchError(f"duplicate question id {qid!r}", code="invalid_config")
             opts = flt_map.get(qid, {})
+            _require_mapping(opts)
             declared_signal = opts.get("signal")
             try:
                 options = dict(opts)
                 options.pop("signal", None)
                 options["min_conf"] = _extract_min_conf(opts)
                 options.pop("minConf", None)
-                for key in ("timeout", "throttle", "window", "deadband"):
-                    if key in options:
-                        options[key] = float(options[key])
                 signal = signal_for(q, **options)
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise OpenWatchError(str(exc), code="invalid_config") from exc
 
             kind = signal.kind
@@ -112,10 +130,23 @@ class FilterEngine:
         return emitted
 
     async def process_verified(
-        self, frame_result: Mapping[str, Any], context: VerifierContext
+        self,
+        frame_result: Mapping[str, Any],
+        context: VerifierContext,
+        _emit: Callable[[SignalEvent], None] | None = None,
     ) -> list[SignalEvent]:
-        """Verify onsets in observation order, before either timeline or queue publication."""
+        """Publish committed events in order, verifying each onset before delivery."""
+        if not self._signals:
+            return []
+        generation = self._generation
         accepted: list[SignalEvent] = []
+
+        def publish(event: SignalEvent) -> None:
+            self.timeline.add_event(event)
+            accepted.append(event)
+            if _emit is not None:
+                _emit(event)
+
         t = float(frame_result.get("t", 0))
         for answer in frame_result.get("answers") or ():
             if not isinstance(answer, Mapping):
@@ -126,36 +157,41 @@ class FilterEngine:
                     if self._gate_events and not signal.can_deliver(event.t):
                         continue
                     if signal.verifier is not None:
+                        settle = signal.begin_verification(event)
                         try:
                             verdict = await signal.verifier(event, context)
+                            if generation != self._generation:
+                                return accepted
                             if (
                                 not isinstance(cast(object, verdict), Verification)
                                 or type(verdict.passed) is not bool
                             ):
                                 raise TypeError("invalid verification result")
+                        except asyncio.CancelledError:
+                            settle("abort")
+                            raise
                         except Exception as exc:
+                            if generation != self._generation:
+                                return accepted
+                            if settle("abort") is None:
+                                continue
                             raise OpenWatchError(
                                 f"verification failed for {event.name}: {exc}",
                                 code="verification_error",
                             ) from exc
                         if signal.require_verification and not verdict.passed:
                             continue
-                        if (
-                            isinstance(signal, StateSignal)
-                            and isinstance(event, StateStarted)
-                            and signal.kind == "choice"
-                            and signal.require_verification
-                        ):
-                            for ended in signal.commit_choice(event):
-                                self.timeline.add_event(ended)
-                                accepted.append(ended)
+                        prior = settle("commit")
+                        if prior is None:
+                            continue
+                        for ended in prior:
+                            publish(ended)
                         event = replace(event, verification=verdict)
                     if (self._gate_events or signal.require_verification) and not signal.admit(
                         event.t
                     ):
                         continue
-                self.timeline.add_event(event)
-                accepted.append(event)
+                publish(event)
         return accepted
 
     def process_answer(self, t: float, answer: Mapping[str, Any]) -> list[SignalEvent]:
@@ -188,6 +224,7 @@ class FilterEngine:
 
     def finish(self, reason: str = "stream_ended") -> list[SignalEvent]:
         """Close any active states and record their :class:`StateEnded` events."""
+        self._generation += 1
         emitted: list[SignalEvent] = []
         for qid in self._order:
             for ev in self._signals[qid].finish(reason):

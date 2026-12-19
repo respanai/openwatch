@@ -32,7 +32,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test-python:
+    if: "!inputs.retry_run"
+    uses: ./.github/workflows/python.yml
+  test-js:
+    if: "!inputs.retry_run"
+    uses: ./.github/workflows/js.yml
+  test-native:
+    if: "!inputs.retry_run"
+    uses: ./.github/workflows/native.yml
+
   verify-versions:
+    needs: [test-python, test-js, test-native]
     if: "!inputs.retry_run"
     runs-on: ubuntu-latest
     outputs:
@@ -183,7 +194,7 @@ jobs:
           jq -e '.event == "push" and .path == ".github/workflows/release.yml"' <<< "$run"
           job=publish-npm
           if [ "$TARGET" = pypi ]; then job=publish-python; fi
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" |
             jq -e --arg job "$job" 'any(.jobs[]; .name == $job and .conclusion == "failure")'
           tag=$(jq -r .head_branch <<< "$run")
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]

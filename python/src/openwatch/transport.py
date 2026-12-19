@@ -5,13 +5,14 @@ import contextlib
 import math
 import time
 from collections.abc import Mapping
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import unquote, urlencode, urlsplit, urlunsplit
 
 from ._websocket import (
     WebSocketConnection,
     WebSocketConnector,
 )
 from .errors import OpenWatchError
+from .protocol import HTTP_RETRY_STATUSES as HTTP_RETRY_STATUSES
 from .protocol import validate_server_message
 
 # Canonical timeouts and limits per spec/protocol/state_machine.json
@@ -25,7 +26,6 @@ MAX_RESULT_QUEUE = 1024
 MAX_EVENT_QUEUE = 1024
 MAX_OUTBOUND_QUEUE = 1024
 
-HTTP_RETRY_STATUSES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
 POST_CREATE_RETRY_STATUSES: frozenset[int] = frozenset({429, 503})
 
 
@@ -34,17 +34,21 @@ def build_ws_attach_url(
 ) -> str:
     parts = urlsplit(ws_url)
     if parts.scheme not in ("ws", "wss"):
-        raise OpenWatchError(f"invalid ws_url {ws_url!r}", code="invalid_config")
-    # replace any existing token/ack query params rather than duplicating them.
-    existing = [
-        (k, v)
-        for k, v in parse_qsl(parts.query, keep_blank_values=True)
-        if k not in ("token", "ack", "image_base", "image_elapsed_ms")
+        raise OpenWatchError("invalid ws_url: expected ws:// or wss://", code="invalid_config")
+    # Routing values may be opaque bytes. Decode only the names we replace.
+    reserved = ("token", "ack", "image_base", "image_elapsed_ms")
+    routing = [
+        part
+        for part in parts.query.split("&")
+        if part and unquote(part.partition("=")[0]) not in reserved
     ]
-    query = [*existing, ("token", token), ("ack", str(ack))]
+    session = [("token", token), ("ack", str(ack))]
     if image_base:
-        query.extend([("image_base", str(image_base)), ("image_elapsed_ms", str(image_elapsed_ms))])
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+        session.extend(
+            [("image_base", str(image_base)), ("image_elapsed_ms", str(image_elapsed_ms))]
+        )
+    query = "&".join([*routing, urlencode(session)])
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
 
 
 async def connect_and_await_ack(
@@ -72,7 +76,8 @@ async def connect_and_await_ack(
                 return ws, int(message["seq"])
     except BaseException:
         with contextlib.suppress(Exception):
-            await ws.close()
+            async with asyncio.timeout(2):
+                await ws.close()
         raise
 
 
@@ -81,19 +86,31 @@ class ReconnectController:
 
     def __init__(self, hold: float) -> None:
         self._hold = max(0.05, hold)
-        self._attached = time.monotonic()
+        self._attached: float | None = time.monotonic()
         self._deadline: float | None = None
+        self._dropped_at: float | None = None
         self._client = self._server = 0
 
     def begin(self, client: int, server: int) -> float:
-        now = time.monotonic()
-        if self._deadline is None or now - self._attached >= self._hold:
-            self._deadline = now + self._hold
+        if self._dropped_at is None:
+            self._dropped_at = time.monotonic()
+        if self._deadline is None or (
+            self._attached is not None and self._dropped_at - self._attached >= self._hold
+        ):
+            self._deadline = self._dropped_at + self._hold
+            self._delay = 0.2
             self._client, self._server = client, server
+        self._attached = None
         return self._deadline
+
+    def next_delay(self) -> float:
+        delay = self._delay
+        self._delay = min(2 * delay, 3.0)
+        return delay
 
     def attached(self, server: int) -> None:
         self._attached = time.monotonic()
+        self._dropped_at = None
         self.progress(self._client, server)
 
     def progress(self, client: int, server: int) -> None:

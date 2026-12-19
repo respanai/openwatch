@@ -15,6 +15,7 @@ const EPSILON: f64 = 1e-6;
 
 /// Per-question client-side filter configuration.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FilterOptions {
     #[serde(default)]
     pub debounce: Option<DebounceSpec>,
@@ -32,6 +33,38 @@ pub struct FilterOptions {
     pub integer: Option<bool>,
     #[serde(default, alias = "minConf")]
     pub min_conf: Option<f64>,
+}
+
+impl FilterOptions {
+    fn validate(&self, kind: &Kind) -> Result<()> {
+        let state = self.debounce.is_some() || self.hysteresis.is_some() || self.timeout.is_some();
+        let count = self.window.is_some() || self.deadband.is_some() || self.integer.is_some();
+        if (state && !matches!(kind, Kind::YesNo | Kind::Choice(_)))
+            || (count && !matches!(kind, Kind::Count))
+            || (self.throttle.is_some() && !matches!(kind, Kind::Moment))
+        {
+            return Err(OpenWatchError::InvalidConfig(
+                "incompatible filter for question type".into(),
+            ));
+        }
+        if [
+            self.throttle,
+            self.timeout,
+            self.window,
+            self.deadband,
+            self.min_conf,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|v| !v.is_finite() || v < 0.0)
+            || self.min_conf.is_some_and(|c| c > 1.0)
+        {
+            return Err(OpenWatchError::InvalidConfig(
+                "invalid filter bounds".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Scalar or asymmetric `(on, off)` debounce duration in video seconds.
@@ -398,7 +431,6 @@ impl EventMachine {
         fired: bool,
         conf: f64,
         location: Option<&WhereLoc>,
-        apply_throttle: bool,
     ) -> Vec<StreamEvent> {
         if !fired {
             return Vec::new();
@@ -412,7 +444,7 @@ impl EventMachine {
 
         self.last_fired = Some(onset);
         self.count += 1;
-        if apply_throttle && !self.admit(onset) {
+        if !self.admit(onset) {
             return Vec::new();
         }
         vec![StreamEvent::EventFired {
@@ -424,7 +456,7 @@ impl EventMachine {
         }]
     }
 
-    pub fn admit(&mut self, t: f64) -> bool {
+    fn admit(&mut self, t: f64) -> bool {
         if self.throttle <= 0.0 {
             return true;
         }
@@ -492,7 +524,13 @@ impl CountMachine {
         let smoothed = if vals.len() % 2 == 1 {
             vals[mid]
         } else {
-            (vals[mid - 1] + vals[mid]) / 2.0
+            let (a, b) = (vals[mid - 1], vals[mid]);
+            let sum = a + b;
+            if sum.is_finite() {
+                sum / 2.0
+            } else {
+                a / 2.0 + b / 2.0
+            }
         };
 
         if let Some(prev) = self.level {
@@ -526,8 +564,6 @@ pub struct LocationMachine {
     min_conf: Option<f64>,
     points: Vec<Point>,
     boxes: Vec<Rect>,
-    pub last_box: Option<[f64; 4]>,
-    pub last_point: Option<[f64; 2]>,
 }
 
 impl LocationMachine {
@@ -537,8 +573,6 @@ impl LocationMachine {
             min_conf: opts.min_conf,
             points: Vec::new(),
             boxes: Vec::new(),
-            last_box: None,
-            last_point: None,
         }
     }
 
@@ -549,24 +583,8 @@ impl LocationMachine {
             }
         }
         match value {
-            Value::Points(pts) => {
-                self.points = pts.clone();
-                self.last_point = pts.first().map(|p| [f64::from(p.x), f64::from(p.y)]);
-            }
-            Value::Boxes(bxs) => {
-                self.boxes = bxs.clone();
-                self.last_box = bxs.first().map(|b| {
-                    [
-                        f64::from(b.x0),
-                        f64::from(b.y0),
-                        f64::from(b.x1),
-                        f64::from(b.y1),
-                    ]
-                });
-                self.last_point = self
-                    .last_box
-                    .map(|[x0, y0, x1, y1]| [(x0 + x1) / 2.0, (y0 + y1) / 2.0]);
-            }
+            Value::Points(pts) => self.points.clone_from(pts),
+            Value::Boxes(bxs) => self.boxes.clone_from(bxs),
             _ => {}
         }
     }
@@ -607,15 +625,7 @@ impl FilterEngine {
         }
     }
     pub fn new(questions: &[Question], filters: &BTreeMap<String, FilterOptions>) -> Result<Self> {
-        let mut known = std::collections::HashSet::new();
-        for q in questions {
-            if !known.insert(q.id.as_str()) {
-                return Err(OpenWatchError::InvalidConfig(format!(
-                    "duplicate question id '{}'",
-                    q.id
-                )));
-            }
-        }
+        let known = crate::protocol::validate_questions(questions)?;
         for key in filters.keys() {
             if !known.contains(key.as_str()) {
                 return Err(OpenWatchError::InvalidConfig(format!(
@@ -628,22 +638,7 @@ impl FilterEngine {
         let mut machines = BTreeMap::new();
         for q in questions {
             let opts = filters.get(&q.id).cloned().unwrap_or_default();
-            if [
-                opts.throttle,
-                opts.timeout,
-                opts.window,
-                opts.deadband,
-                opts.min_conf,
-            ]
-            .into_iter()
-            .flatten()
-            .any(|v| !v.is_finite() || v < 0.0)
-                || opts.min_conf.is_some_and(|c| c > 1.0)
-            {
-                return Err(OpenWatchError::InvalidConfig(
-                    "invalid filter bounds".into(),
-                ));
-            }
+            opts.validate(&q.kind)?;
             let m = match q.kind {
                 Kind::YesNo => Machine::State(StateMachine::new(q.id.clone(), true, &opts)?),
                 Kind::Choice(_) => Machine::State(StateMachine::new(q.id.clone(), false, &opts)?),
@@ -665,6 +660,9 @@ impl FilterEngine {
 
     /// Process one [`FrameResult`] and return any newly emitted semantic events.
     pub fn process_frame(&mut self, frame: &FrameResult) -> Vec<StreamEvent> {
+        if self.machines.is_empty() {
+            return Vec::new();
+        }
         let mut emitted = Vec::new();
         for ans in &frame.answers {
             emitted.extend(self.process_answer(frame.t, ans));
@@ -678,7 +676,7 @@ impl FilterEngine {
         let Some(machine) = self.machines.get_mut(&ans.question) else {
             return Vec::new();
         };
-        let conf = f64::from(ans.confidence);
+        let conf = ans.confidence;
         match (machine, &ans.value) {
             (Machine::State(sm), Value::YesNo(b)) if sm.is_yes_no => sm.update(
                 t,
@@ -695,7 +693,7 @@ impl FilterEngine {
                 None,
             ),
             (Machine::Event(em), Value::Moment(fired)) => {
-                em.update_moment(t, crate::protocol::DEFAULT_MODEL, *fired, conf, None, true)
+                em.update_moment(t, crate::protocol::DEFAULT_MODEL, *fired, conf, None)
             }
             (Machine::Count(cm), Value::Count(v)) => {
                 cm.update_count(t, crate::protocol::DEFAULT_MODEL, *v, conf)

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   AskVerifier,
+  CountChanged,
   CountSignal,
   EventFired,
   EventSignal,
+  FilterEngine,
   LocationSignal,
   StateSignal,
   StateStarted,
@@ -148,6 +150,22 @@ describe("verify", () => {
     expect((await s.verifier!(event, ctx(false))).passed).toBe(false);
   });
 
+  it("rejects invalid verifier thresholds", () => {
+    for (const minConf of [-0.1, 1.1, NaN, Infinity]) {
+      expect(
+        () => new AskVerifier({ id: "check", text: "is it real", type: "yes_no" }, { minConf }),
+      ).toThrow(/minConf/);
+    }
+  });
+
+  it("rejects invalid verifier confidence", async () => {
+    const verifier = new AskVerifier(
+      { id: "check", text: "is it real", type: "yes_no" },
+      { minConf: 0.7 },
+    );
+    await expect(verifier.verify(event, ctx(true, NaN))).rejects.toThrow(/confidence/);
+  });
+
   it("applies accept and minConf to question checks", async () => {
     const s = new StateSignal({ id: "x", text: "x", type: "yes_no" }).verify(
       { id: "check", text: "who", type: { choice: ["visitor", "staff"] } },
@@ -180,4 +198,122 @@ describe("verify", () => {
       ),
     ).toThrow(/question checks only/);
   });
+});
+
+it("preserves count digits in timeline labels", () => {
+  for (const value of [1234567, 1.23456789]) {
+    const event = new CountChanged({ name: "crowd", value, previous: null, t: 0, source: "test" });
+    expect(event.format()).toBe("crowd = " + value);
+  }
+});
+
+it("keeps the median of large finite counts finite", () => {
+  const s = new CountSignal({ id: "n", text: "people?", type: "count" });
+  s.update(obs(0, 1e308, { kind: "count", name: "n" }));
+  s.update(obs(1, 1.5e308, { kind: "count", name: "n" }));
+  expect(s.value).toBe(1.25e308);
+});
+
+it("retains the active segment after the start event expires", () => {
+  const f = new FilterEngine([{ id: "door", text: "open?", type: "yes_no" }], {
+    door: { debounce: 0, timeout: 7200 },
+  });
+  const feed = (t: number) =>
+    f.processResult({
+      type: "result",
+      seq: t,
+      t,
+      answers: [{ question: "door", value: { yes_no: true }, confidence: 1 }],
+    });
+  feed(0);
+  feed(3601);
+  expect(f.timeline.events()).toEqual([]);
+  expect(f.timeline.segments("door")).toEqual([{ start: 0, end: null, value: true }]);
+  f.finish();
+  expect(f.timeline.segments("door")).toEqual([{ start: 0, end: 3601, value: true }]);
+  feed(7202);
+  expect(f.timeline.segments("door")).toEqual([{ start: 7202, end: null, value: true }]);
+  f.getSignal("door")!.reset();
+  expect(f.timeline.segments("door")).toEqual([]);
+  feed(7203);
+  f.getSignal("door")!.finish();
+  expect(f.timeline.segments("door")).toEqual([]);
+  f.finish();
+  expect(f.timeline.segments("door")).toEqual([]);
+});
+
+it("limits timeline text even when the event budget is zero", () => {
+  const { timeline } = new FilterEngine([{ id: "door", text: "open?", type: "moment" }]);
+  for (const t of [0, 1]) {
+    timeline.addEvent(new EventFired({ t, name: "door", source: "test", conf: 1 }));
+  }
+  expect(timeline.toText({ maxLines: 0 })).toBe("... 2 earlier lines omitted");
+  expect(timeline.toText({ maxLines: 1 }).split("\n")).toEqual([
+    "... 1 earlier lines omitted",
+    timeline.toText().split("\n").at(-1),
+  ]);
+  for (let t = 2; t < 65; t++) {
+    timeline.addEvent(new EventFired({ t, name: "door", source: "test", conf: 1 }));
+  }
+  expect(timeline.toText({ since: NaN })).toBe(timeline.toText());
+  expect(timeline.toText({ maxLines: NaN })).toBe(timeline.toText());
+  expect(timeline.toText()).toContain("5 earlier lines omitted");
+});
+
+it("keeps the submitted choice options when the caller reuses the array", () => {
+  const choice = ["on", "off"];
+  const engine = new FilterEngine([{ id: "lamp", text: "On?", type: { choice } }]);
+  choice[0] = "other";
+  expect(engine.getSignal("lamp")?.question.type).toEqual({ choice: ["on", "off"] });
+});
+
+it.each(["points", "boxes"] as const)(
+  "isolates %s from submitted and returned coordinates",
+  (kind) => {
+    const type = kind === "points" ? { points: { heatmap: false } } : { boxes: { heatmap: false } };
+    const engine = new FilterEngine([{ id: "p", text: "Where?", type }]);
+    const row =
+      kind === "points"
+        ? { x: 0.1, y: 0.2, score: 0.7 }
+        : { x0: 0, y0: 0, x1: 0.2, y1: 0.4, score: 0.7 };
+    const expected = [{ ...row }];
+    const value = row.x !== undefined ? { points: [row] } : { boxes: [row] };
+    engine.processResult({
+      type: "result",
+      seq: 0,
+      t: 0,
+      answers: [{ question: "p", value, confidence: 1 }],
+    });
+    row.score = 0;
+    expect(engine.values.p).toEqual(expected);
+    const snapshot = engine.values.p as { score: number }[];
+    snapshot[0]!.score = 0.2;
+    snapshot.length = 0;
+    const signal = engine.getSignal("p") as LocationSignal;
+    const point = signal.point!;
+    point[0] = 0.9;
+    const box = signal.box;
+    if (box) box[0] = 0.7;
+    expect(signal.point).toEqual([0.1, 0.2]);
+    expect(engine.values.p).toEqual(expected);
+    expect(engine.timeline.latest("p")!.value).toEqual(expected);
+  },
+);
+
+it("keeps locations submitted through processObservation independent of the caller", () => {
+  const engine = new FilterEngine([
+    { id: "p", text: "Where?", type: { points: { heatmap: false } } },
+  ]);
+  const points = [{ x: 0.1, y: 0.2 }];
+  const sample = obs(0, points, {
+    name: "p",
+    kind: "points",
+    where: { point: [0.1, 0.2], box: null },
+  });
+  engine.processObservation(sample);
+  points[0]!.x = 1;
+  sample.where!.point![0] = 1;
+  sample.t = 5;
+  expect(engine.values.p).toEqual([{ x: 0.1, y: 0.2 }]);
+  expect(engine.timeline.latest("p")).toMatchObject({ t: 0, where: { point: [0.1, 0.2] } });
 });

@@ -10,7 +10,7 @@ The application owns capture. A [local source](../guides/vp9-source.md) can enco
 
 ## Receiving
 
-The SDK validates result messages, suppresses duplicate sequence numbers and associates answers with questions. The filter engine converts answers into observations and derives state changes and events. Required verifiers run before event publication. Applications can read raw answers or consume the filtered [event stream](../concepts/events.md).
+The SDK validates result messages, suppresses duplicate sequence numbers and associates answers with questions. Live streams deliver raw results by default. Only question IDs listed in `filters` produce observations, current values and events. Required verifiers run before event publication. Applications can read raw answers or consume the filtered [event stream](../concepts/events.md).
 
 ### Receive deadlines and end of stream
 

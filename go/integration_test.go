@@ -373,7 +373,8 @@ func TestIntegrationFullStreamLifecycle(t *testing.T) {
 		openwatch.Question{ID: "boxes", Text: "where are the boxes?", Kind: openwatch.KindBoxes(true)},
 	)
 	filters := map[string]openwatch.FilterOptions{
-		"door": {Debounce: openwatch.DebounceScalar(0.2)},
+		"door":  {Debounce: openwatch.DebounceScalar(0.2)},
+		"spill": {},
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -456,6 +457,9 @@ func TestIntegrationFullStreamLifecycle(t *testing.T) {
 
 	// Verify Values, Events, and TimelineText.
 	vals := stream.Values()
+	if len(vals) != 2 {
+		t.Fatalf("unexpected values for unconfigured questions: %v", vals)
+	}
 	if vals["door"] != true {
 		t.Fatalf("Values()[door] = %v, want true", vals["door"])
 	}

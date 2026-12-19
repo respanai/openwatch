@@ -40,19 +40,19 @@ func (d DebounceSpec) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON accepts either a single JSON number or a 2-element [on, off] array.
 func (d *DebounceSpec) UnmarshalJSON(data []byte) error {
-	var scalar float64
-	if err := json.Unmarshal(data, &scalar); err == nil {
-		d.On = scalar
-		d.Off = scalar
+	var scalar *float64
+	if err := json.Unmarshal(data, &scalar); err == nil && scalar != nil {
+		d.On = *scalar
+		d.Off = *scalar
 		return nil
 	}
-	var arr []float64
+	var arr []*float64
 	if err := json.Unmarshal(data, &arr); err == nil {
-		if len(arr) != 2 {
-			return fmt.Errorf("%w: debounce takes 1 or 2 values, got %d", ErrInvalidConfig, len(arr))
+		if len(arr) != 2 || arr[0] == nil || arr[1] == nil {
+			return fmt.Errorf("%w: debounce requires one or two numbers", ErrInvalidConfig)
 		}
-		d.On = arr[0]
-		d.Off = arr[1]
+		d.On = *arr[0]
+		d.Off = *arr[1]
 		return nil
 	}
 	return fmt.Errorf("%w: invalid debounce specification", ErrInvalidConfig)
@@ -76,15 +76,15 @@ func (h Hysteresis) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON accepts a 2-element [upper, lower] JSON array.
 func (h *Hysteresis) UnmarshalJSON(data []byte) error {
-	var arr []float64
+	var arr []*float64
 	if err := json.Unmarshal(data, &arr); err != nil {
 		return fmt.Errorf("%w: hysteresis needs two values", ErrInvalidConfig)
 	}
-	if len(arr) != 2 {
-		return fmt.Errorf("%w: hysteresis needs two values, got %d", ErrInvalidConfig, len(arr))
+	if len(arr) != 2 || arr[0] == nil || arr[1] == nil {
+		return fmt.Errorf("%w: hysteresis needs two numbers", ErrInvalidConfig)
 	}
-	h.Upper = arr[0]
-	h.Lower = arr[1]
+	h.Upper = *arr[0]
+	h.Lower = *arr[1]
 	return nil
 }
 
@@ -98,6 +98,35 @@ type FilterOptions struct {
 	Deadband   *float64      `json:"deadband,omitempty"`
 	Integer    *bool         `json:"integer,omitempty"`
 	MinConf    *float64      `json:"min_conf,omitempty"`
+}
+
+// UnmarshalJSON rejects misspelled options instead of silently disabling a filter.
+func (o *FilterOptions) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
+		return fmt.Errorf("%w: filter options must be an object", ErrInvalidConfig)
+	}
+	if raw["minConf"] != nil && raw["min_conf"] != nil {
+		return fmt.Errorf("%w: duplicate min_conf", ErrInvalidConfig)
+	}
+	var next FilterOptions
+	fields := map[string]any{
+		"debounce": &next.Debounce, "hysteresis": &next.Hysteresis,
+		"throttle": &next.Throttle, "timeout": &next.Timeout,
+		"window": &next.Window, "deadband": &next.Deadband, "integer": &next.Integer,
+		"min_conf": &next.MinConf, "minConf": &next.MinConf,
+	}
+	for key, value := range raw {
+		field, ok := fields[key]
+		if !ok {
+			return fmt.Errorf("%w: unknown filter option %q", ErrInvalidConfig, key)
+		}
+		if err := json.Unmarshal(value, field); err != nil {
+			return fmt.Errorf("%w: %s: %v", ErrInvalidConfig, key, err)
+		}
+	}
+	*o = next
+	return nil
 }
 
 func (o FilterOptions) validate(kind KindType) error {
@@ -303,9 +332,7 @@ func newEventMachine(name string, opts FilterOptions) (*eventMachine, error) {
 	}, nil
 }
 
-// UpdateObs processes one moment observation. When applyThrottle is true, Admit is
-// consulted before emitting the EventFired event.
-func (em *eventMachine) UpdateObs(obs observation, applyThrottle bool) []StreamEvent {
+func (em *eventMachine) UpdateObs(obs observation) []StreamEvent {
 	if obs.Fired == nil || !*obs.Fired {
 		return nil
 	}
@@ -319,7 +346,7 @@ func (em *eventMachine) UpdateObs(obs observation, applyThrottle bool) []StreamE
 	}
 	em.LastFired = floatPtr(onset)
 	em.Count++
-	if applyThrottle && !em.Admit(onset) {
+	if !em.admit(onset) {
 		return nil
 	}
 	var whereCopy *WhereLoc
@@ -339,8 +366,8 @@ func (em *eventMachine) UpdateObs(obs observation, applyThrottle bool) []StreamE
 	}
 }
 
-// Admit checks and updates the throttle gate for timestamp t.
-func (em *eventMachine) Admit(t float64) bool {
+// admit checks and updates the throttle gate for timestamp t.
+func (em *eventMachine) admit(t float64) bool {
 	if em.throttle <= 0 {
 		return true
 	}
@@ -476,7 +503,11 @@ func (cm *countMachine) UpdateObs(obs observation) []StreamEvent {
 	if len(vals)%2 == 1 {
 		smoothed = vals[mid]
 	} else {
-		smoothed = (vals[mid-1] + vals[mid]) / 2.0
+		a, b := vals[mid-1], vals[mid]
+		smoothed = (a + b) / 2
+		if math.IsInf(smoothed, 0) {
+			smoothed = a/2 + b/2
+		}
 	}
 
 	if cm.Level != nil && math.Abs(smoothed-*cm.Level) < cm.deadband {
@@ -508,12 +539,10 @@ func (cm *countMachine) UpdateObs(obs observation) []StreamEvent {
 
 // locationMachine tracks the latest confident point(s) or box(es).
 type locationMachine struct {
-	isPoints  bool
-	minConf   *float64
-	points    []Point
-	boxes     []Rect
-	LastBox   *[4]float64
-	LastPoint *[2]float64
+	isPoints bool
+	minConf  *float64
+	points   []Point
+	boxes    []Rect
 }
 
 // newLocationMachine creates a locationMachine for a points or boxes question.
@@ -540,24 +569,11 @@ func (lm *locationMachine) updateV2(value Value, conf float64) {
 		pts := make([]Point, len(value.Points))
 		copy(pts, value.Points)
 		lm.points = pts
-		if len(pts) > 0 {
-			p := [2]float64{float64(pts[0].X), float64(pts[0].Y)}
-			lm.LastPoint = &p
-		} else {
-			lm.LastPoint = nil
-		}
 	case KindTypeBoxes:
 		bxs := make([]Rect, len(value.Boxes))
 		copy(bxs, value.Boxes)
 		lm.boxes = bxs
-		if len(bxs) > 0 {
-			b := [4]float64{float64(bxs[0].X0), float64(bxs[0].Y0), float64(bxs[0].X1), float64(bxs[0].Y1)}
-			lm.LastBox = &b
-			lm.LastPoint = &[2]float64{(b[0] + b[2]) / 2, (b[1] + b[3]) / 2}
-		} else {
-			lm.LastBox = nil
-			lm.LastPoint = nil
-		}
+
 	}
 }
 
@@ -588,7 +604,7 @@ func (sm *stateMachine) answer(t float64, v Value, conf float64) []StreamEvent {
 func (sm *stateMachine) currentValue() any { return sm.CurrentValue() }
 
 func (em *eventMachine) answer(t float64, v Value, conf float64) []StreamEvent {
-	return em.UpdateObs(observation{T: t, Source: DefaultModel, Conf: &conf, Fired: &v.Bool}, true)
+	return em.UpdateObs(observation{T: t, Source: DefaultModel, Conf: &conf, Fired: &v.Bool})
 }
 
 func (em *eventMachine) currentValue() any {
@@ -625,16 +641,14 @@ type FilterEngine struct {
 	order    []string
 	machines map[string]registeredFilter
 	events   []StreamEvent
+	oldest   int
 }
 
 // NewFilterEngine constructs a FilterEngine for the declared stream questions and per-question filters.
 func NewFilterEngine(questions []Question, filters map[string]FilterOptions) (*FilterEngine, error) {
-	known := make(map[string]struct{}, len(questions))
-	for _, q := range questions {
-		if _, exists := known[q.ID]; exists {
-			return nil, fmt.Errorf("%w: duplicate question id %q", ErrInvalidConfig, q.ID)
-		}
-		known[q.ID] = struct{}{}
+	known, err := validateQuestions(questions)
+	if err != nil {
+		return nil, err
 	}
 	for key := range filters {
 		if _, ok := known[key]; !ok {
@@ -693,21 +707,22 @@ func NewFilterEngine(questions []Question, filters map[string]FilterOptions) (*F
 }
 
 func (fe *FilterEngine) recordEvents(emitted []StreamEvent) {
-	if len(emitted) == 0 {
-		return
-	}
-	fe.events = append(fe.events, emitted...)
-	if len(fe.events) > maxTimelineEvents {
-		excess := len(fe.events) - maxTimelineEvents
-		trimmed := make([]StreamEvent, maxTimelineEvents)
-		copy(trimmed, fe.events[excess:])
-		fe.events = trimmed
+	for _, event := range emitted {
+		if len(fe.events) < maxTimelineEvents {
+			fe.events = append(fe.events, event)
+			continue
+		}
+		fe.events[fe.oldest] = event
+		fe.oldest = (fe.oldest + 1) % maxTimelineEvents
 	}
 }
 
 // ProcessFrame feeds all answers in a FrameResult through the engine and returns
 // any newly emitted semantic events.
 func (fe *FilterEngine) ProcessFrame(frame *FrameResult) []StreamEvent {
+	if len(fe.order) == 0 {
+		return nil
+	}
 	var emitted []StreamEvent
 	for _, ans := range frame.Answers {
 		emitted = append(emitted, fe.processAnswer(frame.T, ans)...)
@@ -722,21 +737,7 @@ func (fe *FilterEngine) processAnswer(t float64, ans Answer) []StreamEvent {
 	if !ok || slot.kind != ans.Value.Type {
 		return nil
 	}
-	return slot.answer(t, ans.Value, float64(ans.Confidence))
-}
-
-// validateAnswerKind checks that an Answer's Value.Type matches the declared Question Kind
-// if the question is registered in this FilterEngine.
-func (fe *FilterEngine) validateAnswerKind(ans Answer) error {
-	slot, ok := fe.machines[ans.Question]
-	if !ok {
-		return nil
-	}
-	if ans.Value.Type != slot.kind {
-		return fmt.Errorf("%w: answer for %q has value type %q, expected %q",
-			ErrProtocol, ans.Question, ans.Value.Type, slot.kind)
-	}
-	return nil
+	return slot.answer(t, ans.Value, ans.Confidence)
 }
 
 // Finish closes all active state machines when a stream finishes.
@@ -751,7 +752,7 @@ func (fe *FilterEngine) Finish(reason string) []StreamEvent {
 	return emitted
 }
 
-// Values returns a snapshot of the current filtered value for each declared question.
+// Values returns a snapshot of the current value for each filtered question.
 func (fe *FilterEngine) Values() map[string]any {
 	out := make(map[string]any, len(fe.order))
 	for _, name := range fe.order {
@@ -763,14 +764,16 @@ func (fe *FilterEngine) Values() map[string]any {
 // Events returns a copy of all emitted events recorded in timeline order (bounded at 10,000).
 func (fe *FilterEngine) Events() []StreamEvent {
 	out := make([]StreamEvent, len(fe.events))
-	copy(out, fe.events)
+	n := copy(out, fe.events[fe.oldest:])
+	copy(out[n:], fe.events[:fe.oldest])
 	return out
 }
 
 // TimelineText renders a human- and LLM-readable timeline summary of recorded events.
 func (fe *FilterEngine) TimelineText() string {
 	lines := make([]string, 0, len(fe.events))
-	for _, ev := range fe.events {
+	for i := range fe.events {
+		ev := fe.events[(i+fe.oldest)%len(fe.events)]
 		switch ev.Type {
 		case EventStateStarted:
 			valBytes, _ := json.Marshal(ev.Value)

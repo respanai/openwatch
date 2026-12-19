@@ -3,7 +3,7 @@
 import time
 
 from .errors import OpenWatchError
-from .vp9 import DEFAULT_MAX_BUFFER_FRAMES, ReplayBuffer, pack_frame
+from .vp9 import DEFAULT_MAX_BUFFER_FRAMES, BufferedFrame, ReplayBuffer
 
 
 class SendLog:
@@ -22,7 +22,7 @@ class SendLog:
         self._timestamps[seq] = t_ms
         self._timestamps.pop(seq - DEFAULT_MAX_BUFFER_FRAMES, None)
 
-    def vp9(self, vp9_bytes: bytes, t_ms: int | None) -> tuple[int, bytes]:
+    def vp9(self, vp9_bytes: bytes, t_ms: int | None) -> BufferedFrame:
         if self._next_image_seq:
             raise OpenWatchError("cannot mix images and VP9 on one stream", code="invalid_config")
         if t_ms is None:
@@ -31,10 +31,12 @@ class SendLog:
             raise OpenWatchError(
                 "t_ms must strictly increase and fit in uint64", code="invalid_config"
             )
-        seq = self.replay.push(vp9_bytes, t_ms)
-        self._record_time(seq, t_ms)
-        encoded = pack_frame(seq, vp9_bytes, t_ms)
-        return seq, encoded
+        frame = self.replay.reserve(vp9_bytes, t_ms)
+        self._record_time(frame.seq, t_ms)
+        return frame
+
+    def has_pending(self, attempted_images: int) -> bool:
+        return self._next_image_seq > attempted_images or self.replay.has_pending
 
     def image(self) -> int:
         if not self._next_image_seq and self._timestamps:
@@ -44,5 +46,12 @@ class SendLog:
         self._record_time(seq, self.elapsed_ms())
         return seq
 
+    def finish(self) -> None:
+        self.replay.clear_frames()
+        self._timestamps.clear()
+
     def result_time(self, seq: int) -> float:
-        return self._timestamps.get(seq, self.elapsed_ms()) / 1000
+        timestamp = self._timestamps.get(seq)
+        if timestamp is None:
+            timestamp = self.replay.retained_timestamp(seq)
+        return (timestamp if timestamp is not None else self.elapsed_ms()) / 1000

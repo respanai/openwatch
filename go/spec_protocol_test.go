@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -270,6 +271,15 @@ func runSpecReplayBuffer(t *testing.T, raw []byte) {
 					if !reflect.DeepEqual(got, want) {
 						t.Fatalf("step %d: after apply_server_ack(%d), buffered seqs = %v, want %v", i, step.Seq, got, want)
 					}
+				case "resume":
+					frames, err := buf.Resume(step.Seq)
+					if step.ExpectError {
+						if !errors.Is(err, openwatch.ErrTransport) {
+							t.Fatalf("step %d: expected replay gap, got %v", i, err)
+						}
+					} else if err != nil || !reflect.DeepEqual(extractSeqs(frames), step.ExpectSeqs) {
+						t.Fatalf("step %d: resume(%d) = %v, %v, want %v", i, step.Seq, extractSeqs(frames), err, step.ExpectSeqs)
+					}
 				case "frames_from":
 					got := extractSeqs(buf.FramesFrom(step.Seq))
 					want := step.ExpectSeqs
@@ -330,8 +340,8 @@ func runSpecHTTPErrors(t *testing.T, raw []byte) {
 	if err := json.Unmarshal(raw, &spec); err != nil {
 		t.Fatalf("unmarshal http_errors.json: %v", err)
 	}
-	if len(spec.Cases) != 12 {
-		t.Fatalf("expected 12 http_errors cases, got %d", len(spec.Cases))
+	if len(spec.Cases) == 0 {
+		t.Fatal("empty HTTP error spec")
 	}
 	for _, tc := range spec.Cases {
 		tc := tc

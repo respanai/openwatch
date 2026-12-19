@@ -54,7 +54,11 @@ export function toFloat(value: unknown): number | null {
 export function median(values: readonly number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+  if (sorted.length % 2) return sorted[mid]!;
+  const a = sorted[mid - 1]!;
+  const b = sorted[mid]!;
+  const sum = a + b;
+  return Number.isFinite(sum) ? sum / 2 : a / 2 + b / 2;
 }
 
 /** Python's `repr` for the values signals carry (used in timeline text). */
@@ -67,21 +71,6 @@ export function repr(value: unknown): string {
   if (typeof value === "number") return formatFloat(value);
   if (Array.isArray(value)) return `[${value.map(repr).join(", ")}]`;
   return JSON.stringify(value);
-}
-
-/** Python's `format(x, "g")`. */
-export function formatG(value: number): string {
-  if (!Number.isFinite(value)) return Number.isNaN(value) ? "nan" : value > 0 ? "inf" : "-inf";
-  if (value === 0) return "0";
-  const exponent = Math.floor(Math.log10(Math.abs(value)));
-  if (exponent < -4 || exponent >= 6) {
-    const [mantissa, exp] = value.toExponential(5).split("e") as [string, string];
-    const trimmed = mantissa.includes(".") ? mantissa.replace(/\.?0+$/, "") : mantissa;
-    const sign = exp.startsWith("-") ? "-" : "+";
-    return `${trimmed}e${sign}${exp.replace(/^[+-]/, "").padStart(2, "0")}`;
-  }
-  const fixed = value.toFixed(Math.max(0, 5 - exponent));
-  return fixed.includes(".") ? fixed.replace(/\.?0+$/, "") : fixed;
 }
 
 function formatFloat(value: number): string {

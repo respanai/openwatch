@@ -74,7 +74,13 @@ interface Vp9Spec {
 }
 
 interface ReplayStep {
-  op: "push_keyframe" | "push_delta" | "apply_server_ack" | "frames_from" | "record_result";
+  op:
+    | "push_keyframe"
+    | "push_delta"
+    | "apply_server_ack"
+    | "resume"
+    | "frames_from"
+    | "record_result";
   seq?: number;
   expect_error?: boolean;
   expect_seq?: number;
@@ -201,6 +207,24 @@ for (const file of discoveredFiles) {
       const kf = syntheticVp9Keyframe(640, 480, new Uint8Array([0xaa, 0xbb]));
       const delta = syntheticVp9Delta(new Uint8Array([0xde, 0xad]));
 
+      it("retains buffered VP9 until sent, including when a previous live GOP was evicted", () => {
+        const buf = new Vp9ReplayBuffer({ maxBytes: kf.length + delta.length });
+        buf.push(kf);
+        buf.push(delta, 1, "buffered");
+        expect(() => buf.push(delta, 2, "buffered")).toThrow(/backpressure/);
+        expect(buf.framesFrom(0).map((frame) => frame.seq)).toEqual([0, 1]);
+        expect(buf.push(delta, 2)).toBe(2);
+        expect(() => buf.push(delta, 3, "buffered")).toThrow(/backpressure/);
+        expect(buf.push(kf, 3, "buffered")).toBe(3);
+      });
+
+      it("evicts an oversized keyframe and its deltas", () => {
+        const buf = new Vp9ReplayBuffer({ maxBytes: 65536 });
+        buf.push(syntheticVp9Keyframe(640, 480, new Uint8Array(65536)));
+        buf.push(delta);
+        expect(buf.framesFrom(0)).toEqual([]);
+      });
+
       for (const c of replaySpec.cases) {
         it(c.description, () => {
           const buf = new Vp9ReplayBuffer({ maxBytes: c.max_bytes, maxFrames: c.max_frames });
@@ -215,6 +239,14 @@ for (const file of discoveredFiles) {
             } else if (step.op === "apply_server_ack") {
               buf.applyServerAck(step.seq!);
               expect(buf.framesFrom(0).map((f) => f.seq)).toEqual(step.expect_seqs);
+            } else if (step.op === "resume") {
+              if (step.expect_error) {
+                expect(() => buf.resume(step.seq!)).toThrow(
+                  expect.objectContaining({ code: "transport_error" }),
+                );
+              } else {
+                expect(buf.resume(step.seq!).map((f) => f.seq)).toEqual(step.expect_seqs);
+              }
             } else if (step.op === "frames_from") {
               expect(buf.framesFrom(step.seq!).map((f) => f.seq)).toEqual(step.expect_seqs);
             } else if (step.op === "record_result") {

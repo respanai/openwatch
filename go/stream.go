@@ -14,6 +14,7 @@ import (
 // and an integrated 8-Filter Engine.
 type Stream struct {
 	drainDeadline time.Time
+	drainCanceled <-chan struct{}
 	droppedFrames map[string]uint64
 	client        *Client
 	id            string
@@ -22,6 +23,7 @@ type Stream struct {
 	log           sendLog
 	engineMu      sync.RWMutex
 	engine        *FilterEngine
+	questionKinds map[string]KindType
 	maxFPS        *float64
 	lastPaced     time.Time
 	hasLastPaced  bool
@@ -39,6 +41,10 @@ type Stream struct {
 	closeDone  chan struct{}
 	closeErr   error
 }
+
+// Only the immutable ID is safe to read while the worker is running.
+func (s *Stream) String() string   { return fmt.Sprintf("openwatch.Stream{ID:%q}", s.id) }
+func (s *Stream) GoString() string { return s.String() }
 
 // ID returns the stream identifier assigned by the server.
 func (s *Stream) ID() string { return s.id }
@@ -139,16 +145,15 @@ func (s *Stream) sendVP9(vp9 []byte, timestamp *uint64) (uint64, error) {
 	if len(s.outbound) == cap(s.outbound) {
 		return 0, fmt.Errorf("%w: outbound queue reached capacity (%d)", ErrQueueFull, maxOutboundQueueSize)
 	}
-	seq, encoded, err := s.log.vp9(vp9, timestamp)
+	frame, err := s.log.vp9(vp9, timestamp)
 	if err != nil {
 		return 0, err
 	}
 	s.lastPaced = time.Now()
 	s.hasLastPaced = true
 
-	seqCopy := seq
-	s.outbound <- outboundCmd{seq: &seqCopy, encoded: encoded}
-	return seq, nil
+	s.outbound <- outboundCmd{vp9: &frame}
+	return frame.Seq, nil
 }
 
 // SendImage queues a raw JPEG/PNG/WebP image frame for an ingress edge transcoder
@@ -181,13 +186,14 @@ func (s *Stream) SendImage(img []byte) (uint64, error) {
 	s.lastPaced = time.Now()
 	s.hasLastPaced = true
 
-	s.outbound <- outboundCmd{seq: nil, encoded: payload}
+	s.outbound <- outboundCmd{image: payload}
 	return seq, nil
 }
 
 // ReceiveResult waits for the next raw FrameResult from the stream.
 // Returns (nil, io.EOF) once the stream has ended cleanly and all results have been read,
 // (nil, ctx.Err()) if ctx expires, or (nil, err) on fatal stream error (preserved across calls).
+// After ErrResultOverflow, read again for the retained results.
 func (s *Stream) ReceiveResult(ctx context.Context) (*FrameResult, error) {
 	return s.results.recv(ctx)
 }
@@ -265,6 +271,7 @@ func (s *Stream) Close(ctx context.Context) error {
 		if !s.endReqClosed {
 			s.endReqClosed = true
 			s.drainDeadline = time.Now().Add(defaultEndDrainTimeout)
+			s.drainCanceled = ctx.Done()
 			if deadline, ok := ctx.Deadline(); ok && deadline.Before(s.drainDeadline) {
 				s.drainDeadline = deadline
 			}
@@ -289,19 +296,14 @@ func (s *Stream) Close(ctx context.Context) error {
 	case <-s.workerDone:
 	case <-ctx.Done():
 		waitErr = ctx.Err()
+		// watchDrain interrupts the socket. Finish publishing terminal events
+		// and release the connection before deleting the remote stream.
+		<-s.workerDone
 	}
 
 	// Always attempt a single fast best-effort DELETE (<= 5s, no retry loop)
 	// even if the caller's drain ctx expired.
-	var (
-		delCtx    context.Context
-		cancelDel context.CancelFunc
-	)
-	if ctx.Err() != nil {
-		delCtx, cancelDel = context.WithTimeout(context.Background(), defaultEndDrainTimeout)
-	} else {
-		delCtx, cancelDel = context.WithTimeout(ctx, defaultEndDrainTimeout)
-	}
+	delCtx, cancelDel := context.WithTimeout(context.WithoutCancel(ctx), defaultEndDrainTimeout)
 	defer cancelDel()
 	delErr := s.client.deleteStreamOnce(delCtx, s.id)
 	var drainErr error

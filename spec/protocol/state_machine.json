@@ -27,18 +27,23 @@
     { "from": "reconnecting", "event": "ws_close_fatal", "to": "failed" },
     { "from": "reconnecting", "event": "hold_deadline_expired", "to": "failed" },
     { "from": "reconnecting", "event": "client_close", "to": "closing" },
-    { "from": "closing", "event": "server_ended_or_timeout", "to": "closed" }
+    { "from": "closing", "event": "server_ended", "to": "closed" },
+    { "from": "closing", "event": "drain_timeout", "to": "failed" },
+    { "from": "closing", "event": "undelivered_frames", "to": "failed" },
+    { "from": "closing", "event": "terminal_error", "to": "failed" }
   ],
   "invariants": [
     "Once in 'closed' or 'failed', send_vp9() and send_image() MUST fail immediately (never silently succeed).",
     "Once in 'closed' or 'failed', receive() and events() MUST terminate cleanly without hanging, and a state/error accessor MUST distinguish clean end from failure.",
     "A malformed server message MUST transition the stream to 'failed' with a protocol error (never crash the process, never silently drop while advancing client_ack, never look like a clean end); unknown server message types (e.g. future 'stats' or 'status' frames) MUST be ignored cleanly for forward compatibility.",
+    "An explicit server error message terminates the session even before attach ack. Retryable HTTP responses and temporary socket closes have separate policies.",
     "During 'reconnecting', a single persistent deadline (first_drop_time + hold_seconds) governs retries; it MUST NOT reset on immediate ack-then-drop flaps, and resets once forward progress is made or the connection stays healthy for at least hold_seconds.",
     "Span-03 v2 delivers frame results strictly in order; results with seq < client_ack MUST be dropped before delivery and before filter evaluation (zero duplicate results or backward time after replay).",
     "Server ack is exclusive (frames strictly below server_ack may be deleted); emptying a caught-up replay buffer MUST NOT stop buffering subsequent delta frames (only capacity eviction sets awaiting_keyframe).",
     "connect() MUST NOT return until ws_initial_ack is received; if the attach fails before initial ack, connect() MUST fail and DELETE the created stream.",
     "POST /v1/streams sends an Idempotency-Key and retries only explicit non-creation responses (HTTP 429 and 503); DELETE /v1/streams/{id} during close() is single-attempt best-effort with a short timeout (<= 5s).",
-    "On 'ws_reattach_ack', frames are replayed from the keyframe at or before server_ack, and any queued outbound command with seq <= replayed_max_seq MUST be skipped (zero duplicate frames on the wire).",
+    "If an attempted VP9 frame was evicted and is still covered by neither server_ack nor client_ack after reattachment, fail the stream instead of silently skipping the gap.",
+    "On 'ws_reattach_ack', replay retained VP9 frames from the keyframe at or before server_ack, then send pending frames in sequence order. Pending frames MUST NOT displace replay history or be sent twice on the new socket.",
     "A permanent close code (4001, 4004, 4009, 4400, 4402) during 'reconnecting' MUST transition immediately to 'failed'."
   ]
 }

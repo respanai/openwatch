@@ -57,13 +57,62 @@ impl StreamState {
     }
 }
 
-/// One question declared in `POST /v1/streams`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Question {
-    pub id: String,
-    pub text: String,
-    #[serde(rename = "type")]
-    pub kind: Kind,
+// Derived structs accept both maps and positional arrays. Require a map
+// first, then let Serde check fields, defaults and duplicates in one pass.
+struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for ObjectVisitor<T> {
+    type Value = T;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON object")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> std::result::Result<T, A::Error> {
+        T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+    }
+}
+
+// Keep one field declaration for the public record and its private decoder.
+macro_rules! wire_object {
+    ($(#[$attr:meta])* pub struct $name:ident {
+        $($(#[$field_attr:meta])* pub $field:ident: $ty:ty),+ $(,)?
+    }) => {
+        $(#[$attr])*
+        pub struct $name {
+            $($(#[$field_attr])* pub $field: $ty,)+
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(decoder: D) -> std::result::Result<Self, D::Error> {
+                #[derive(Deserialize)]
+                struct Fields {
+                    $($(#[$field_attr])* $field: $ty,)+
+                }
+                let Fields { $($field,)+ } = decoder.deserialize_map(ObjectVisitor(std::marker::PhantomData))?;
+                Ok(Self { $($field,)+ })
+            }
+        }
+    };
+}
+
+fn finite_coordinate<'de, D: Deserializer<'de>>(decoder: D) -> std::result::Result<f32, D::Error> {
+    let value = f32::deserialize(decoder)?;
+    if !value.is_finite() {
+        return Err(serde::de::Error::custom("expected finite location field"));
+    }
+    Ok(value)
+}
+
+wire_object! {
+    /// One question declared in `POST /v1/streams`.
+    #[derive(Debug, Clone, PartialEq, Serialize)]
+    pub struct Question {
+        pub id: String,
+        pub text: String,
+        #[serde(rename = "type")]
+        pub kind: Kind,
+    }
 }
 
 /// Answer shape requested for a [`Question`] (externally-tagged enum matching `span03-protocol`).
@@ -73,15 +122,25 @@ pub enum Kind {
     YesNo,
     Count,
     Choice(Vec<String>),
+    #[serde(deserialize_with = "location_options")]
     Points {
-        #[serde(default)]
         heatmap: bool,
     },
+    #[serde(deserialize_with = "location_options")]
     Boxes {
-        #[serde(default)]
         heatmap: bool,
     },
     Moment,
+}
+
+fn location_options<'de, D: Deserializer<'de>>(decoder: D) -> std::result::Result<bool, D::Error> {
+    #[derive(Deserialize)]
+    struct Options {
+        #[serde(default)]
+        heatmap: bool,
+    }
+    let Options { heatmap } = decoder.deserialize_map(ObjectVisitor(std::marker::PhantomData))?;
+    Ok(heatmap)
 }
 
 impl Question {
@@ -121,19 +180,21 @@ impl Question {
     }
 }
 
-/// `POST /v1/streams` request payload.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct StreamConfig {
-    #[serde(default = "default_model")]
-    pub model: String,
-    #[serde(default = "default_res")]
-    pub res: u16,
-    pub questions: Vec<Question>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    #[doc(hidden)]
-    pub answers_per_s: BTreeMap<String, u8>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub metadata: BTreeMap<String, serde_json::Value>,
+wire_object! {
+    /// `POST /v1/streams` request payload.
+    #[derive(Debug, Clone, PartialEq, Serialize)]
+    pub struct StreamConfig {
+        #[serde(default = "default_model")]
+        pub model: String,
+        #[serde(default = "default_res")]
+        pub res: u16,
+        pub questions: Vec<Question>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        #[doc(hidden)]
+        pub answers_per_s: BTreeMap<String, u8>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        pub metadata: BTreeMap<String, serde_json::Value>,
+    }
 }
 
 fn default_model() -> String {
@@ -179,78 +240,109 @@ impl StreamConfig {
                 "at least one question is required".to_string(),
             ));
         }
-        let mut seen = std::collections::HashSet::new();
-        for q in &self.questions {
-            q.validate()?;
-            if !seen.insert(q.id.as_str()) {
-                return Err(OpenWatchError::InvalidConfig(format!(
-                    "duplicate question id '{}'",
-                    q.id
-                )));
-            }
-        }
+        validate_questions(&self.questions)?;
         Ok(())
     }
 }
 
-/// `POST /v1/streams` HTTP 201 response.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CreateStreamResponse {
-    pub id: String,
-    pub ws_url: String,
-    pub token: String,
-    #[serde(default = "default_hold_seconds")]
-    pub hold_seconds: u64,
+pub(crate) fn validate_questions(
+    questions: &[Question],
+) -> Result<std::collections::HashSet<&str>> {
+    let mut seen = std::collections::HashSet::new();
+    for q in questions {
+        q.validate()?;
+        if !seen.insert(q.id.as_str()) {
+            return Err(OpenWatchError::InvalidConfig(format!(
+                "duplicate question id '{}'",
+                q.id
+            )));
+        }
+    }
+    Ok(seen)
+}
+
+wire_object! {
+    /// `POST /v1/streams` HTTP 201 response.
+    #[derive(Clone, PartialEq, Serialize)]
+    pub struct CreateStreamResponse {
+        pub id: String,
+        pub ws_url: String,
+        pub token: String,
+        #[serde(default = "default_hold_seconds")]
+        pub hold_seconds: u64,
+    }
+}
+
+impl std::fmt::Debug for CreateStreamResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateStreamResponse")
+            .field("id", &self.id)
+            .field("hold_seconds", &self.hold_seconds)
+            .finish_non_exhaustive()
+    }
 }
 
 fn default_hold_seconds() -> u64 {
     DEFAULT_HOLD_SECONDS
 }
 
-/// `GET /v1/streams/{id}` response.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct StreamStatus {
-    pub id: String,
-    #[serde(default)]
-    pub status: Option<String>,
-    #[serde(default)]
-    pub last_seq_in: Option<u64>,
-    #[serde(default)]
-    pub last_result_out: Option<u64>,
-    #[serde(default)]
-    pub delay_ms: Option<f64>,
-    #[serde(default)]
-    pub elapsed_s: Option<f64>,
+wire_object! {
+    /// `GET /v1/streams/{id}` response.
+    #[derive(Debug, Clone, PartialEq, Serialize)]
+    pub struct StreamStatus {
+        pub id: String,
+        #[serde(default)]
+        pub status: Option<String>,
+        #[serde(default)]
+        pub last_seq_in: Option<u64>,
+        #[serde(default)]
+        pub last_result_out: Option<u64>,
+        #[serde(default)]
+        pub delay_ms: Option<f64>,
+        #[serde(default)]
+        pub elapsed_s: Option<f64>,
+    }
 }
 
-/// Normalized `[0..1]` 2D point with confidence score.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Point {
-    pub x: f32,
-    pub y: f32,
-    pub score: f32,
+wire_object! {
+    /// Normalized `[0..1]` 2D point with confidence score.
+    #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+    pub struct Point {
+        #[serde(deserialize_with = "finite_coordinate")]
+        pub x: f32,
+        #[serde(deserialize_with = "finite_coordinate")]
+        pub y: f32,
+        #[serde(deserialize_with = "finite_coordinate")]
+        pub score: f32,
+    }
 }
 
-/// Normalized `[0..1]` bounding box with confidence score.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Rect {
-    pub x0: f32,
-    pub y0: f32,
-    pub x1: f32,
-    pub y1: f32,
-    pub score: f32,
+wire_object! {
+    /// Normalized `[0..1]` bounding box with confidence score.
+    #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+    pub struct Rect {
+        #[serde(deserialize_with = "finite_coordinate")]
+        pub x0: f32,
+        #[serde(deserialize_with = "finite_coordinate")]
+        pub y0: f32,
+        #[serde(deserialize_with = "finite_coordinate")]
+        pub x1: f32,
+        #[serde(deserialize_with = "finite_coordinate")]
+        pub y1: f32,
+        #[serde(deserialize_with = "finite_coordinate")]
+        pub score: f32,
+    }
 }
 
-/// Patch heatmap grid (`w * h` bytes, row-major, base64-encoded on the JSON wire).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Heatmap {
-    pub w: u16,
-    pub h: u16,
-    #[serde(
-        serialize_with = "serialize_base64",
-        deserialize_with = "deserialize_base64"
-    )]
-    pub cells: Vec<u8>,
+wire_object! {
+    /// Patch heatmap grid (`w * h` bytes, row-major, base64-encoded on the JSON wire).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    pub struct Heatmap {
+        pub w: u16,
+        pub h: u16,
+        #[serde(serialize_with = "serialize_base64", deserialize_with = "deserialize_base64")]
+        pub cells: Vec<u8>,
+    }
 }
 
 fn serialize_base64<S: Serializer>(
@@ -262,11 +354,10 @@ fn serialize_base64<S: Serializer>(
 }
 
 fn deserialize_base64<'de, D: Deserializer<'de>>(
-    deserializer: D,
+    decoder: D,
 ) -> std::result::Result<Vec<u8>, D::Error> {
-    let s = String::deserialize(deserializer)?;
     base64::engine::general_purpose::STANDARD
-        .decode(s.as_bytes())
+        .decode(String::deserialize(decoder)?)
         .map_err(serde::de::Error::custom)
 }
 
@@ -297,28 +388,46 @@ impl Value {
     }
 }
 
-/// One question's answer on a single frame.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Answer {
-    pub question: String,
-    pub value: Value,
-    pub confidence: f32,
-    #[serde(default)]
-    pub heatmap: Option<Heatmap>,
+wire_object! {
+    /// One question's answer on a single frame.
+    #[derive(Debug, Clone, PartialEq, Serialize)]
+    pub struct Answer {
+        pub question: String,
+        pub value: Value,
+        pub confidence: f64,
+        pub heatmap: Option<Heatmap>,
+    }
 }
 
 /// Client-to-server JSON WebSocket control message.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum ClientMsg {
+pub(crate) enum ClientMsg {
     Ack { seq: u64 },
     End,
 }
 
+pub(crate) fn response_object<T: serde::de::DeserializeOwned>(
+    text: &str,
+    operation: &str,
+) -> Result<T> {
+    // HTTP and WebSocket envelopes must be objects. Serde structs also accept arrays.
+    if !text.trim_start().starts_with('{') {
+        return Err(OpenWatchError::Protocol("expected JSON object".into()));
+    }
+    serde_json::from_str(text).map_err(|e| {
+        OpenWatchError::Protocol(format!(
+            "invalid {operation} JSON at line {}, column {}",
+            e.line(),
+            e.column()
+        ))
+    })
+}
+
 /// Server-to-client JSON WebSocket message.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ServerMsg {
+#[derive(Debug, PartialEq)]
+pub(crate) enum ServerMsg {
     Error {
         code: String,
         message: String,
@@ -327,34 +436,59 @@ pub enum ServerMsg {
         seq: u64,
     },
     Dropped {
+        seq: Option<u64>,
         count: u64,
         reason: String,
     },
     Result {
         seq: u64,
-        #[serde(skip_serializing_if = "Option::is_none")]
         client_seq: Option<u64>,
-        #[serde(default)]
         answers: Option<Vec<Answer>>,
-        #[serde(default)]
         error: Option<serde_json::Value>,
-        #[serde(default)]
         latency_ms: f64,
     },
     Ended {
         reason: String,
-        #[serde(default)]
         duration_s: f64,
     },
     /// Forward-compatible catch-all for unrecognized server message types (e.g. `"stats"`, `"status"`).
     Unknown {
-        #[serde(rename = "unknown_type")]
         msg_type: String,
     },
 }
 
-impl<'de> Deserialize<'de> for ServerMsg {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+fn client_sequence<'de, D: Deserializer<'de>>(
+    decoder: D,
+) -> std::result::Result<Option<u64>, D::Error> {
+    u64::deserialize(decoder).map(Some)
+}
+
+impl ServerMsg {
+    pub(crate) fn parse(text: &str) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct Tag {
+            #[serde(rename = "type")]
+            name: String,
+        }
+        #[derive(Deserialize)]
+        struct ErrorPayload {
+            #[serde(default)]
+            code: serde_json::Value,
+            #[serde(default)]
+            message: serde_json::Value,
+        }
+        fn present_seq<'de, D: Deserializer<'de>>(
+            d: D,
+        ) -> std::result::Result<Option<u64>, D::Error> {
+            u64::deserialize(d).map(Some)
+        }
+        #[derive(Deserialize)]
+        struct DroppedPayload {
+            #[serde(default, deserialize_with = "present_seq")]
+            seq: Option<u64>,
+            count: std::num::NonZeroU64,
+            reason: String,
+        }
         #[derive(Deserialize)]
         struct AckPayload {
             seq: u64,
@@ -362,6 +496,7 @@ impl<'de> Deserialize<'de> for ServerMsg {
         #[derive(Deserialize)]
         struct ResultPayload {
             seq: u64,
+            #[serde(default, deserialize_with = "client_sequence")]
             client_seq: Option<u64>,
             #[serde(default)]
             answers: Option<Vec<Answer>>,
@@ -372,60 +507,41 @@ impl<'de> Deserialize<'de> for ServerMsg {
         }
         #[derive(Deserialize)]
         struct EndedPayload {
+            #[serde(default)]
             reason: String,
             #[serde(default)]
             duration_s: f64,
         }
 
-        let value = serde_json::Value::deserialize(deserializer)?;
-        let Some(obj) = value.as_object() else {
-            return Err(serde::de::Error::custom(
-                "expected JSON object for server message",
-            ));
-        };
-        let Some(msg_type) = obj.get("type").and_then(serde_json::Value::as_str) else {
-            return Err(serde::de::Error::custom(
-                "server message missing string 'type' field",
-            ));
-        };
-        if msg_type.is_empty() {
-            return Err(serde::de::Error::custom(
-                "server message 'type' field must not be empty",
-            ));
-        }
-
-        match msg_type {
-            "error" => Ok(Self::Error {
-                code: obj
-                    .get("code")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("protocol_error")
-                    .to_owned(),
-                message: obj
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("server error")
-                    .to_owned(),
-            }),
+        // Decode the typed fields from the original text to catch duplicate keys.
+        // An extension message may use unrelated shapes for known field names.
+        let tag: Tag = response_object(text, "server message")?;
+        match tag.name.as_str() {
+            "" => Err(OpenWatchError::Protocol("empty server message type".into())),
+            "error" => {
+                let p: ErrorPayload = response_object(text, "error")?;
+                Ok(Self::Error {
+                    code: p.code.as_str().unwrap_or("protocol_error").to_owned(),
+                    message: p.message.as_str().unwrap_or("server error").to_owned(),
+                })
+            }
             "ack" => {
-                let p: AckPayload =
-                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                let p: AckPayload = response_object(text, "ack")?;
                 Ok(Self::Ack { seq: p.seq })
             }
             "dropped" => {
-                let count = obj.get("count").and_then(|n| n.as_u64()).filter(|&n| n > 0);
-                let reason = obj.get("reason").and_then(|r| r.as_str());
-                match (count, reason) {
-                    (Some(count), Some(reason)) => Ok(Self::Dropped {
-                        count,
-                        reason: reason.to_owned(),
-                    }),
-                    _ => Err(serde::de::Error::custom("invalid dropped notification")),
+                let p: DroppedPayload = response_object(text, "dropped")?;
+                if p.seq.is_some() && (p.count.get() != 1 || p.seq == Some(u64::MAX)) {
+                    return Err(OpenWatchError::Protocol("invalid sequenced drop".into()));
                 }
+                Ok(Self::Dropped {
+                    seq: p.seq,
+                    count: p.count.get(),
+                    reason: p.reason,
+                })
             }
             "result" => {
-                let p: ResultPayload =
-                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                let p: ResultPayload = response_object(text, "result")?;
                 Ok(Self::Result {
                     seq: p.seq,
                     client_seq: p.client_seq,
@@ -435,30 +551,38 @@ impl<'de> Deserialize<'de> for ServerMsg {
                 })
             }
             "ended" => {
-                let p: EndedPayload =
-                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                let p: EndedPayload = response_object(text, "ended")?;
+                if matches!(
+                    p.reason.as_str(),
+                    "out_of_credits" | "invalid" | "model_error" | "server_error" | "buffer_full"
+                ) {
+                    return Err(OpenWatchError::from_server(
+                        &p.reason,
+                        format!("stream ended: {}", p.reason),
+                    ));
+                }
                 Ok(Self::Ended {
                     reason: p.reason,
                     duration_s: p.duration_s,
                 })
             }
-            other => Ok(Self::Unknown {
-                msg_type: other.to_string(),
-            }),
+            _ => Ok(Self::Unknown { msg_type: tag.name }),
         }
     }
 }
 
-/// One received frame result exposed to callers.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FrameResult {
-    pub seq: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_seq: Option<u64>,
-    pub t: f64,
-    pub answers: Vec<Answer>,
-    pub error: Option<String>,
-    pub latency_ms: f64,
+wire_object! {
+    /// One received frame result exposed to callers.
+    #[derive(Debug, Clone, PartialEq, Serialize)]
+    pub struct FrameResult {
+        pub seq: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub client_seq: Option<u64>,
+        pub t: f64,
+        pub answers: Vec<Answer>,
+        pub error: Option<String>,
+        pub latency_ms: f64,
+    }
 }
 
 /// Canonical Span-03 protocol v2 WebSocket close code policy shared across all six OpenWatch SDKs.

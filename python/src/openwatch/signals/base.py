@@ -5,16 +5,19 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, Literal, Self, TypeVar
 
 from ..events import SignalEvent
 from ..observations import Observation
-from ..questions import question_kind
+from ..protocol import is_finite_number
+from ..questions import snapshot_question
 
 if TYPE_CHECKING:
     from .verify import Verifier
 
 __all__ = ["EventSelector", "Signal"]
+
+Settlement = Callable[[Literal["commit", "abort"]], list[SignalEvent] | None]
 
 S = TypeVar("S", bound=SignalEvent)
 
@@ -47,9 +50,9 @@ class EventSelector(Generic[S]):
         return f"<{self.kind.__name__} from {self.name!r}{suffix}>"
 
 
-def checked_confidence(value: float | None) -> float | None:
-    if value is not None and not 0 <= value <= 1:
-        raise ValueError("min_conf must be between 0 and 1")
+def checked_confidence(value: float | None, name: str = "min_conf") -> float | None:
+    if value is not None and (not is_finite_number(value) or not 0 <= value <= 1):
+        raise ValueError(f"{name} must be between 0 and 1")
     return value
 
 
@@ -61,9 +64,8 @@ class Signal(ABC):
     """
 
     def __init__(self, question: Mapping[str, Any]) -> None:
-        self.question = dict(question)
-        self.kind = question_kind(question)
-        self._name = str(question["id"]).strip()
+        self.kind, self.question = snapshot_question(question)
+        self._name: str = self.question["id"]
         self.last: Observation | None = None
         self.verifier: Verifier | None = None
         self.require_verification = False
@@ -107,6 +109,10 @@ class Signal(ABC):
     @abstractmethod
     def current_value(self) -> Any:
         """Snapshot of the current filtered value."""
+
+    def begin_verification(self, event: SignalEvent) -> Settlement:
+        """Capture this onset. Settlement returns None if the check became obsolete."""
+        return lambda action: []
 
     def can_deliver(self, t: float) -> bool:
         """Check delivery eligibility without consuming a rate-limit slot."""

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Hashable, Mapping, Sequence
-from typing import Any
+from typing import Any, Literal, cast
 
 from ..events import SignalEvent, StateEnded, StateStarted
 from ..observations import Observation
-from .base import EventSelector, Signal, checked_confidence
+from ..protocol import is_finite_number
+from .base import EventSelector, Settlement, Signal, checked_confidence
 
 __all__ = ["StateSignal"]
 
@@ -20,13 +20,16 @@ def _pair(
 ) -> tuple[float, float]:
     """Accept ``x`` (when allowed) or ``(a, b)`` or a JSON list of two values."""
     if isinstance(value, int | float):
+        if not is_finite_number(value):
+            raise ValueError(f"{name} requires finite numbers")
         if not allow_scalar:
             raise ValueError(f"{name} needs two values, e.g. (0.7, 0.4)")
         return float(value), float(value)
-    items = list(value)
-    if len(items) != 2:
-        raise ValueError(f"{name} needs one value or two values, got {value!r}")
-    return float(items[0]), float(items[1])
+    if not isinstance(cast(object, value), Sequence) or isinstance(value, (str, bytes, bytearray)):
+        raise ValueError(f"{name} needs a numeric pair")
+    if len(value) != 2 or not all(is_finite_number(x) for x in value):
+        raise ValueError(f"{name} needs a pair of finite numbers")
+    return float(value[0]), float(value[1])
 
 
 class _Unknown:
@@ -73,9 +76,9 @@ class StateSignal(Signal):
         if self.kind not in ("yes_no", "choice"):
             raise TypeError(f"{type(self).__name__} cannot handle {self.kind!r} questions")
         on_delay, off_delay = _pair(debounce, "debounce")
-        if not math.isfinite(timeout) or timeout < 0:
+        if not is_finite_number(timeout) or timeout < 0:
             raise ValueError("timeout must be finite and >= 0")
-        if not all(math.isfinite(x) and x >= 0 for x in (on_delay, off_delay)):
+        if on_delay < 0 or off_delay < 0:
             raise ValueError("debounce times must be >= 0")
         bounds: tuple[float, float] | None = None
         if hysteresis is not None:
@@ -111,12 +114,12 @@ class StateSignal(Signal):
     @property
     def value(self) -> Any:
         """Current confirmed value, or ``None`` if unknown."""
-        return None if self._unverified or self._current is UNKNOWN else self._current
+        return None if self._current is UNKNOWN else self._current
 
     @property
     def active(self) -> bool:
         """Whether a tracked state is in progress (for yes/no: currently "yes")."""
-        return not self._unverified and self._tracked(self._current)
+        return self._tracked(self._current)
 
     @property
     def since(self) -> float | None:
@@ -127,8 +130,7 @@ class StateSignal(Signal):
 
     def reset(self) -> None:
         self.last = None
-        self._unverified = False
-        self._proposed: Any = UNKNOWN
+        self._proposed: StateStarted | None = None
         self._current: Any = UNKNOWN
         self._state_id: str | None = None
         self._start_t = 0.0
@@ -154,9 +156,13 @@ class StateSignal(Signal):
         upper, lower = self.hysteresis
         p_yes = observation.probs.get("yes")
         if p_yes is None:
+            if observation.conf is None or observation.value is None:
+                return UNKNOWN
             p_yes = conf if observation.value else 1.0 - conf
-        if self.active and self._current is True:
-            return not p_yes <= lower
+        if (self._proposed is not None and self._proposed.value is True) or (
+            self.active and self._current is True
+        ):
+            return p_yes > lower
         return p_yes >= upper
 
     def _delay_for(self, value: Any) -> float:
@@ -200,70 +206,72 @@ class StateSignal(Signal):
         if value is UNKNOWN:
             return events
         conf = observation.conf or 0.0
-        if value == self._proposed:
-            return events
-        self._proposed = UNKNOWN
-        if value == self._current:
+        if self._proposed is not None and value == self._proposed.value:
             self._candidate = UNKNOWN
-            if self.active:
-                self._peak = max(self._peak, conf)
             return events
-        if value != self._candidate:
-            self._candidate, self._candidate_since, self._candidate_conf = value, t, conf
-        else:
-            self._candidate_conf = max(self._candidate_conf, conf)
-        if t - self._candidate_since < self._delay_for(value) - _EPSILON:
+        returning = value == self._current
+        if self._proposed is not None or not returning:
+            if value != self._candidate:
+                self._candidate, self._candidate_since, self._candidate_conf = value, t, conf
+            else:
+                self._candidate_conf = max(self._candidate_conf, conf)
+            # A debounced alternative supersedes a pending or rejected onset.
+            delay = (
+                self.debounce[1]
+                if self._proposed is not None and self.kind == "yes_no"
+                else self._delay_for(value)
+            )
+            if t - self._candidate_since < delay - _EPSILON:
+                return events
+        self._proposed = None
+        if returning:
+            if self.active:
+                self._peak = max(
+                    self._peak, self._candidate_conf if value == self._candidate else conf
+                )
+            self._candidate = UNKNOWN
             return events
 
         begin = self._candidate_since
-        if self.kind == "choice" and self.require_verification:
-            # Keep the admitted choice until its replacement passes verification.
-            self._proposed, self._candidate = value, UNKNOWN
-            self._count += 1
-            events.append(
-                StateStarted(
-                    t=begin,
-                    name=self.name,
-                    source=observation.source,
-                    id=f"{self.name}-{self._count}",
-                    value=value,
-                    previous=self.value,
-                    confirmed_t=t,
-                    conf=self._candidate_conf,
-                )
-            )
+        self._candidate = UNKNOWN
+        if not self._tracked(value):
+            events += self._end(begin, "changed", observation.source)
+            self._current = value
             return events
-        events += self._end(begin, "changed", observation.source)
-        previous = self.value
-        self._unverified = self.require_verification and self._tracked(value)
-        self._current, self._candidate = value, UNKNOWN
-        if self._tracked(value):
-            self._count += 1
-            self._state_id = f"{self.name}-{self._count}"
-            self._start_t, self._peak = begin, self._candidate_conf
-            events.append(
-                StateStarted(
-                    t=begin,
-                    name=self.name,
-                    source=observation.source,
-                    id=self._state_id,
-                    value=value,
-                    previous=previous,
-                    confirmed_t=t,
-                    conf=self._candidate_conf,
-                )
-            )
+        self._count += 1
+        started = StateStarted(
+            t=begin,
+            name=self.name,
+            source=observation.source,
+            id=f"{self.name}-{self._count}",
+            value=value,
+            previous=self.value,
+            confirmed_t=t,
+            conf=self._candidate_conf,
+        )
+        if self.verifier is not None:
+            self._proposed = started
+        else:
+            events += self.commit_start(started)
+        events.append(started)
         return events
 
-    def commit_choice(self, event: StateStarted) -> list[SignalEvent]:
+    def begin_verification(self, event: SignalEvent) -> Settlement:
+        def settle(action: Literal["commit", "abort"]) -> list[SignalEvent] | None:
+            if self._proposed is None or event is not self._proposed:
+                return None
+            if action == "abort":
+                self._proposed = None
+                return []
+            return self.commit_start(self._proposed)
+
+        return settle
+
+    def commit_start(self, event: StateStarted) -> list[SignalEvent]:
         ended = self._end(event.t, "changed", event.source)
-        self._current, self._proposed = event.value, UNKNOWN
+        self._current, self._proposed = event.value, None
         self._state_id, self._start_t, self._peak = event.id, event.t, event.conf
         return ended
-
-    def admit(self, t: float) -> bool:
-        self._unverified = False
-        return True
 
     def finish(self, reason: str = "session_ended") -> list[SignalEvent]:
         source = self.last.source if self.last else ""
@@ -273,8 +281,7 @@ class StateSignal(Signal):
         return events
 
     def _clear_state(self) -> None:
-        self._current, self._candidate, self._proposed = UNKNOWN, UNKNOWN, UNKNOWN
-        self._unverified = False
+        self._current, self._candidate, self._proposed = UNKNOWN, UNKNOWN, None
         self._state_id = None
         self._last_t = None
 

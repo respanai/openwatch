@@ -2,7 +2,7 @@
 
 ## Verify an event
 
-Attach a verifier before sending frames. It runs on `StateStarted` and `EventFired`. This example checks the confidence of an arrival event. A verifier can also consult another service.
+Enable the `arrival` question with `filters={"arrival": {}}` in Python or `filters: { arrival: {} }` in TypeScript when connecting. Attach a verifier before sending frames. It runs on `StateStarted` and `EventFired`. This example checks the confidence of an arrival event. A verifier can also consult another service.
 
 ```python
 from openwatch import EventFired, Verification

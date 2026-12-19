@@ -7,10 +7,9 @@ pub(super) enum Action {
 }
 
 impl Session {
-    pub(super) async fn on_message(
+    pub(super) fn on_message(
         &self,
         incoming: Option<std::result::Result<Message, tokio_tungstenite::tungstenite::Error>>,
-        ws: &mut WsStream,
         reconnect: &mut ReconnectController,
         draining: bool,
     ) -> Result<Action> {
@@ -30,15 +29,6 @@ impl Session {
                     )),
                 }
             }
-            Some(Ok(Message::Ping(p))) => {
-                if send_message(ws, Message::Pong(p)).await {
-                    return Ok(Action::Continue);
-                }
-                if draining {
-                    return Err(OpenWatchError::Transport("pong failed during drain".into()));
-                }
-                Ok(Action::Reconnect)
-            }
             Some(Ok(_)) => Ok(Action::Continue),
             _ if draining => Err(OpenWatchError::Transport(
                 "connection lost during drain".into(),
@@ -47,20 +37,53 @@ impl Session {
         }
     }
 
+    // A send failure can race a buffered result and a fatal peer close.
+    // Read only until the close or a fixed deadline, without sending more pongs.
+    pub(super) async fn after_write_failure(
+        &self,
+        ws: &mut WsStream,
+        reconnect: &mut ReconnectController,
+        draining: bool,
+    ) -> Result<bool> {
+        let deadline = tokio::time::Instant::now() + FAILED_WRITE_GRACE;
+        while tokio::time::Instant::now() < deadline {
+            let Ok(incoming) = tokio::time::timeout_at(deadline, ws.next()).await else {
+                break;
+            };
+            match self.on_message(incoming, reconnect, draining)? {
+                Action::End => return Ok(false),
+                Action::Reconnect => return Ok(true),
+                Action::Continue => {}
+            }
+        }
+        if draining {
+            return Err(OpenWatchError::Transport(
+                "write failed during drain".into(),
+            ));
+        }
+        Ok(true)
+    }
+
     pub(super) fn dispatch(
         &self,
         text: &str,
         reconnect: &mut ReconnectController,
     ) -> Result<Action> {
-        let message = serde_json::from_str::<ServerMsg>(text)
-            .map_err(|err| OpenWatchError::Protocol(format!("malformed server message: {err}")))?;
+        let message = ServerMsg::parse(text)?;
         match message {
             ServerMsg::Ack { seq } => {
                 self.shared.lock().unwrap().log.replay.apply_server_ack(seq);
                 reconnect.server_progress(seq);
             }
-            ServerMsg::Dropped { count, reason } => {
+            ServerMsg::Dropped { seq, count, reason } => {
                 let mut st = self.shared.lock().unwrap();
+                if let Some(seq) = seq {
+                    if seq < st.log.replay.client_ack() {
+                        return Ok(Action::Continue);
+                    }
+                    st.log.replay.record_result_received(seq);
+                    reconnect.client_progress(st.log.replay.client_ack());
+                }
                 let total = st.dropped_frames.entry(reason).or_default();
                 *total = total.saturating_add(count);
             }
@@ -100,7 +123,7 @@ impl Session {
                     self.events
                         .push_preserving(ev, |e| matches!(e, StreamEvent::StateEnded { .. }));
                 }
-                self.results.push_preserving(frame, |_| false);
+                self.results.push(frame);
             }
             ServerMsg::Error { code, message } => {
                 return Err(OpenWatchError::from_server(&code, message))

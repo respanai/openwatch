@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 )
@@ -181,23 +182,18 @@ func (k *Kind) UnmarshalJSON(data []byte) error {
 			}
 			*k = Kind{Type: KindTypeChoice, Choices: opts}
 			return nil
-		case KindTypePoints:
+		case KindTypePoints, KindTypeBoxes:
 			var cfg struct {
-				Heatmap bool `json:"heatmap"`
+				Heatmap *bool `json:"heatmap"`
 			}
-			if err := json.Unmarshal(raw, &cfg); err != nil {
-				return fmt.Errorf("invalid points config: %w", err)
+			if err := json.Unmarshal(raw, &cfg); err != nil || cfg.Heatmap == nil {
+				return fmt.Errorf("%w: %s requires a boolean heatmap", ErrInvalidConfig, key)
 			}
-			*k = KindPoints(cfg.Heatmap)
-			return nil
-		case KindTypeBoxes:
-			var cfg struct {
-				Heatmap bool `json:"heatmap"`
+			if KindType(key) == KindTypePoints {
+				*k = KindPoints(*cfg.Heatmap)
+			} else {
+				*k = KindBoxes(*cfg.Heatmap)
 			}
-			if err := json.Unmarshal(raw, &cfg); err != nil {
-				return fmt.Errorf("invalid boxes config: %w", err)
-			}
-			*k = KindBoxes(cfg.Heatmap)
 			return nil
 		default:
 			return fmt.Errorf("unknown question kind %q", key)
@@ -265,6 +261,16 @@ func NewStreamConfig(questions ...Question) StreamConfig {
 
 // UnmarshalJSON decodes StreamConfig applying Span-03 defaults for omitted model/res.
 func (c *StreamConfig) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
+		return fmt.Errorf("%w: stream config must be an object", ErrInvalidConfig)
+	}
+	for key, val := range fields {
+		// Match encoding/json's case folding for struct fields.
+		if isJSONNull(val) && (strings.EqualFold(key, "model") || strings.EqualFold(key, "res") || strings.EqualFold(key, "metadata")) {
+			return fmt.Errorf("%w: %s cannot be null", ErrInvalidConfig, key)
+		}
+	}
 	type alias StreamConfig
 	aux := alias{
 		Model: DefaultModel,
@@ -295,15 +301,28 @@ func (c StreamConfig) Validate() error {
 	if len(c.Questions) == 0 {
 		return fmt.Errorf("%w: at least one question is required", ErrInvalidConfig)
 	}
-	seen := make(map[string]struct{}, len(c.Questions))
-	for _, q := range c.Questions {
+	_, err := validateQuestions(c.Questions)
+	return err
+}
+
+func validateQuestions(questions []Question) (map[string]KindType, error) {
+	seen := make(map[string]KindType, len(questions))
+	for _, q := range questions {
 		if err := q.Validate(); err != nil {
-			return err
+			return nil, err
 		}
 		if _, dup := seen[q.ID]; dup {
-			return fmt.Errorf("%w: duplicate question id %q", ErrInvalidConfig, q.ID)
+			return nil, fmt.Errorf("%w: duplicate question id %q", ErrInvalidConfig, q.ID)
 		}
-		seen[q.ID] = struct{}{}
+		seen[q.ID] = q.Kind.Type
+	}
+	return seen, nil
+}
+
+func validateAnswerKind(expected KindType, ans Answer) error {
+	if expected != "" && ans.Value.Type != expected {
+		return fmt.Errorf("%w: answer for %q has value type %q, expected %q",
+			ErrProtocol, ans.Question, ans.Value.Type, expected)
 	}
 	return nil
 }
@@ -314,6 +333,16 @@ type CreateStreamResponse struct {
 	WSURL       string `json:"ws_url"`
 	Token       string `json:"token"`
 	HoldSeconds uint64 `json:"hold_seconds"`
+}
+
+// Keep the token and signed URL out of diagnostic output without changing wire JSON.
+func (r CreateStreamResponse) String() string {
+	return fmt.Sprintf("openwatch.CreateStreamResponse{ID:%q, HoldSeconds:%d}", r.ID, r.HoldSeconds)
+}
+
+func (r CreateStreamResponse) GoString() string { return r.String() }
+func (r CreateStreamResponse) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("id", r.ID), slog.Uint64("hold_seconds", r.HoldSeconds))
 }
 
 // UnmarshalJSON decodes CreateStreamResponse defaulting HoldSeconds to 60 if omitted.
@@ -494,16 +523,40 @@ func (v *Value) UnmarshalJSON(data []byte) error {
 			*v = ValueChoice(s)
 			return nil
 		case KindTypePoints:
-			var pts []Point
-			if err := json.Unmarshal(rawTrimmed, &pts); err != nil {
+			var locations []struct {
+				X     *float32 `json:"x"`
+				Y     *float32 `json:"y"`
+				Score float32  `json:"score"`
+			}
+			if err := json.Unmarshal(rawTrimmed, &locations); err != nil {
 				return fmt.Errorf("invalid points value: %w", err)
+			}
+			pts := make([]Point, len(locations))
+			for i, p := range locations {
+				if p.X == nil || p.Y == nil {
+					return fmt.Errorf("point %d requires x and y", i)
+				}
+				pts[i] = Point{X: *p.X, Y: *p.Y, Score: p.Score}
 			}
 			*v = ValuePoints(pts)
 			return nil
 		case KindTypeBoxes:
-			var bxs []Rect
-			if err := json.Unmarshal(rawTrimmed, &bxs); err != nil {
+			var locations []struct {
+				X0    *float32 `json:"x0"`
+				Y0    *float32 `json:"y0"`
+				X1    *float32 `json:"x1"`
+				Y1    *float32 `json:"y1"`
+				Score float32  `json:"score"`
+			}
+			if err := json.Unmarshal(rawTrimmed, &locations); err != nil {
 				return fmt.Errorf("invalid boxes value: %w", err)
+			}
+			bxs := make([]Rect, len(locations))
+			for i, b := range locations {
+				if b.X0 == nil || b.Y0 == nil || b.X1 == nil || b.Y1 == nil {
+					return fmt.Errorf("box %d requires x0, y0, x1 and y1", i)
+				}
+				bxs[i] = Rect{X0: *b.X0, Y0: *b.Y0, X1: *b.X1, Y1: *b.Y1, Score: b.Score}
 			}
 			*v = ValueBoxes(bxs)
 			return nil
@@ -525,7 +578,7 @@ func (v *Value) UnmarshalJSON(data []byte) error {
 type Answer struct {
 	Question   string   `json:"question"`
 	Value      Value    `json:"value"`
-	Confidence float32  `json:"confidence"`
+	Confidence float64  `json:"confidence"`
 	Heatmap    *Heatmap `json:"heatmap,omitempty"`
 }
 
@@ -551,15 +604,16 @@ const serverMsgTypeUnknown = "unknown"
 
 // serverMsg represents a server-to-client JSON WebSocket message.
 type serverMsg struct {
-	ClientSeq *uint64         `json:"client_seq,omitempty"`
-	Count     uint64          `json:"count,omitempty"`
-	Type      string          `json:"type"`
-	Seq       uint64          `json:"seq"`
-	Answers   []Answer        `json:"answers,omitempty"`
-	Error     json.RawMessage `json:"error,omitempty"`
-	LatencyMS float64         `json:"latency_ms,omitempty"`
-	Reason    string          `json:"reason,omitempty"`
-	DurationS float64         `json:"duration_s,omitempty"`
+	HasDropSeq bool            `json:"-"`
+	ClientSeq  *uint64         `json:"client_seq,omitempty"`
+	Count      uint64          `json:"count,omitempty"`
+	Type       string          `json:"type"`
+	Seq        uint64          `json:"seq"`
+	Answers    []Answer        `json:"answers,omitempty"`
+	Error      json.RawMessage `json:"error,omitempty"`
+	LatencyMS  float64         `json:"latency_ms,omitempty"`
+	Reason     string          `json:"reason,omitempty"`
+	DurationS  float64         `json:"duration_s,omitempty"`
 }
 
 // FrameResult is one received frame result exposed to callers.
@@ -599,9 +653,18 @@ func parseStrictUint64(raw json.RawMessage, field string) (uint64, error) {
 	}
 	var v uint64
 	if err := json.Unmarshal(raw, &v); err != nil {
-		return 0, fmt.Errorf("%w: invalid %s: %w", ErrProtocol, field, err)
+		return 0, fmt.Errorf("%w: invalid %s", ErrProtocol, field)
 	}
 	return v, nil
+}
+
+// UnmarshalJSON uses the same required fields for recorded and live answers.
+func (a *Answer) UnmarshalJSON(data []byte) error {
+	parsed, err := parseStrictAnswer(data)
+	if err == nil {
+		*a = parsed
+	}
+	return err
 }
 
 func parseStrictAnswer(raw json.RawMessage) (Answer, error) {
@@ -610,7 +673,7 @@ func parseStrictAnswer(raw json.RawMessage) (Answer, error) {
 	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
-		return Answer{}, fmt.Errorf("%w: answer must be a JSON object: %w", ErrProtocol, err)
+		return Answer{}, fmt.Errorf("%w: answer must be a JSON object", ErrProtocol)
 	}
 	qRaw, ok := obj["question"]
 	if !ok || isJSONNull(qRaw) {
@@ -623,25 +686,23 @@ func parseStrictAnswer(raw json.RawMessage) (Answer, error) {
 
 	vRaw, ok := obj["value"]
 	if !ok || isJSONNull(vRaw) {
-		return Answer{}, fmt.Errorf("%w: answer for %q missing or null value", ErrProtocol, qID)
+		return Answer{}, fmt.Errorf("%w: answer missing or null value", ErrProtocol)
 	}
 	var val Value
 	if err := json.Unmarshal(vRaw, &val); err != nil {
-		return Answer{}, fmt.Errorf("%w: invalid answer value for %q: %w", ErrProtocol, qID, err)
+		return Answer{}, fmt.Errorf("%w: invalid answer value", ErrProtocol)
 	}
 
-	var conf float32
-	if cRaw, ok := obj["confidence"]; ok && !isJSONNull(cRaw) {
-		if err := json.Unmarshal(cRaw, &conf); err != nil {
-			return Answer{}, fmt.Errorf("%w: invalid confidence for %q: %w", ErrProtocol, qID, err)
-		}
+	var conf float64
+	if cRaw := obj["confidence"]; isJSONNull(cRaw) || json.Unmarshal(cRaw, &conf) != nil {
+		return Answer{}, fmt.Errorf("%w: missing or invalid confidence", ErrProtocol)
 	}
 
 	var hm *Heatmap
 	if hRaw, ok := obj["heatmap"]; ok && !isJSONNull(hRaw) {
 		var parsed Heatmap
 		if err := json.Unmarshal(hRaw, &parsed); err != nil {
-			return Answer{}, fmt.Errorf("%w: invalid heatmap for %q: %w", ErrProtocol, qID, err)
+			return Answer{}, fmt.Errorf("%w: invalid heatmap", ErrProtocol)
 		}
 		hm = &parsed
 	}
@@ -663,7 +724,7 @@ func parseServerMsg(data []byte) (*serverMsg, error) {
 	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &obj); err != nil {
-		return nil, fmt.Errorf("%w: invalid server JSON object: %w", ErrProtocol, err)
+		return nil, fmt.Errorf("%w: invalid server JSON object", ErrProtocol)
 	}
 	typeRaw, ok := obj["type"]
 	if !ok || isJSONNull(typeRaw) {
@@ -695,6 +756,7 @@ func parseServerMsg(data []byte) (*serverMsg, error) {
 		}
 		var code string
 		if json.Unmarshal(obj["code"], &code) == nil && code != "" && code != "protocol_error" {
+			// A WS error message terminates the session even for transient HTTP categories.
 			kind, _ := classifyHTTPError(0, code)
 			return nil, &APIError{Code: errorCodeFromAPICode(code, 0), Type: kind, Message: message}
 		}
@@ -703,6 +765,13 @@ func parseServerMsg(data []byte) (*serverMsg, error) {
 		n, err := parseStrictUint64(obj["count"], "count")
 		if err != nil || n == 0 || json.Unmarshal(obj["reason"], &msg.Reason) != nil || msg.Reason == "" {
 			return nil, fmt.Errorf("%w: invalid dropped notification", ErrProtocol)
+		}
+		if raw, ok := obj["seq"]; ok {
+			seq, err := parseStrictUint64(raw, "seq")
+			if err != nil || seq == ^uint64(0) || n != 1 {
+				return nil, fmt.Errorf("%w: invalid sequenced drop", ErrProtocol)
+			}
+			msg.Seq, msg.HasDropSeq = seq, true
 		}
 		msg.Count = n
 		return msg, nil
@@ -727,7 +796,7 @@ func parseServerMsg(data []byte) (*serverMsg, error) {
 		if ansRaw, ok := obj["answers"]; ok && !isJSONNull(ansRaw) {
 			var rawAnswers []json.RawMessage
 			if err := json.Unmarshal(ansRaw, &rawAnswers); err != nil {
-				return nil, fmt.Errorf("%w: result answers must be an array: %w", ErrProtocol, err)
+				return nil, fmt.Errorf("%w: result answers must be an array", ErrProtocol)
 			}
 			answers := make([]Answer, 0, len(rawAnswers))
 			for _, ra := range rawAnswers {
@@ -747,7 +816,7 @@ func parseServerMsg(data []byte) (*serverMsg, error) {
 		if latRaw, ok := obj["latency_ms"]; ok && !isJSONNull(latRaw) {
 			var lat float64
 			if err := json.Unmarshal(latRaw, &lat); err != nil {
-				return nil, fmt.Errorf("%w: invalid latency_ms: %w", ErrProtocol, err)
+				return nil, fmt.Errorf("%w: invalid latency_ms", ErrProtocol)
 			}
 			msg.LatencyMS = lat
 		}
@@ -757,14 +826,19 @@ func parseServerMsg(data []byte) (*serverMsg, error) {
 		if rRaw, ok := obj["reason"]; ok && !isJSONNull(rRaw) {
 			var reason string
 			if err := json.Unmarshal(rRaw, &reason); err != nil {
-				return nil, fmt.Errorf("%w: invalid ended reason: %w", ErrProtocol, err)
+				return nil, fmt.Errorf("%w: invalid ended reason", ErrProtocol)
+			}
+			switch reason {
+			case "out_of_credits", "invalid", "model_error", "server_error", "buffer_full":
+				kind, _ := classifyHTTPError(0, reason)
+				return nil, &APIError{Code: ErrorCode(reason), Type: kind, Message: "stream ended: " + reason}
 			}
 			msg.Reason = reason
 		}
 		if dRaw, ok := obj["duration_s"]; ok && !isJSONNull(dRaw) {
 			var dur float64
 			if err := json.Unmarshal(dRaw, &dur); err != nil {
-				return nil, fmt.Errorf("%w: invalid ended duration_s: %w", ErrProtocol, err)
+				return nil, fmt.Errorf("%w: invalid ended duration_s", ErrProtocol)
 			}
 			msg.DurationS = dur
 		}

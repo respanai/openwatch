@@ -27,7 +27,7 @@ import (
 func main() {
 	ctx := context.Background()
 
-	client, err := openwatch.NewClient(os.Getenv("OPENWATCH_API_KEY"), "")
+	client, err := openwatch.NewClient(os.Getenv("RESPAN_API_KEY"), "")
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -3,13 +3,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
+#include <string_view>
 #include <cmath>
 #include <set>
 
 namespace openwatch {
 namespace detail {
 
-std::string url_encode_param(const std::string& value) {
+static std::string url_encode_param(const std::string& value) {
     static const char* hex = "0123456789ABCDEF";
     std::string out;
     out.reserve(value.size());
@@ -26,6 +28,53 @@ std::string url_encode_param(const std::string& value) {
     return out;
 }
 
+// Decode only names for comparison. Preserve routing parameters byte for byte.
+static bool session_key(std::string_view key) {
+    std::string name;
+    while (!key.empty()) {
+        if (key.front() == '%') {
+            if (key.size() < 3) return false;
+            unsigned value = 0;
+            const auto end = key.data() + 3;
+            if (std::from_chars(key.data() + 1, end, value, 16).ptr != end) return false;
+            name += static_cast<char>(value);
+            key.remove_prefix(3);
+        } else {
+            name += key.front();
+            key.remove_prefix(1);
+        }
+    }
+    return name == "token" || name == "ack" || name == "image_base" || name == "image_elapsed_ms";
+}
+
+std::string build_ws_attach_url(const std::string& ws_url, const std::string& token, uint64_t ack,
+                                uint64_t image_base, uint64_t elapsed_ms) {
+    if (ws_url.rfind("ws://", 0) != 0 && ws_url.rfind("wss://", 0) != 0) {
+        throw OpenWatchError(ErrorCode::InvalidConfig, "invalid ws_url: must start with ws:// or wss://");
+    }
+    const auto target = std::string_view(ws_url).substr(0, ws_url.find('#'));
+    const auto start = target.find('?');
+    std::string url(target.substr(0, start));
+    url += '?';
+    if (start != target.npos) {
+        auto query = target.substr(start + 1);
+        while (!query.empty()) {
+            const auto sep = query.find('&');
+            const auto part = query.substr(0, sep);
+            if (!part.empty() && !session_key(part.substr(0, part.find('=')))) {
+                url.append(part).push_back('&');
+            }
+            if (sep == query.npos) break;
+            query.remove_prefix(sep + 1);
+        }
+    }
+    url += "token=" + url_encode_param(token) + "&ack=" + std::to_string(ack);
+    if (image_base > 0) {
+        url += "&image_base=" + std::to_string(image_base) + "&image_elapsed_ms=" + std::to_string(elapsed_ms);
+    }
+    return url;
+}
+
 ServerMessage parse_message(const std::string& text) {
     auto fields = nlohmann::json::parse(text);
     if (!fields.is_object() || !fields.contains("type") || !fields["type"].is_string()) {
@@ -38,10 +87,30 @@ ServerMessage parse_message(const std::string& text) {
     if (type == "ack" && (!fields.contains("seq") || !fields["seq"].is_number_unsigned())) {
         throw OpenWatchError(ErrorCode::Protocol, "malformed server ack: missing non-negative integer 'seq'");
     }
+    if (type == "dropped" &&
+        (!fields["count"].is_number_unsigned() || fields["count"] == 0 || !fields["reason"].is_string())) {
+        throw OpenWatchError(ErrorCode::Protocol, "invalid dropped notification");
+    }
+    if (type == "dropped" && fields.contains("seq") &&
+        (!fields["seq"].is_number_unsigned() || fields["seq"] == UINT64_MAX || fields["count"] != 1)) {
+        throw OpenWatchError(ErrorCode::Protocol, "invalid sequenced drop");
+    }
+    if (type == "error") {
+        const auto code = fields["code"].is_string() ? fields["code"].get<std::string>() : "protocol_error";
+        const auto message = fields["message"].is_string() ? fields["message"].get<std::string>() : code;
+        throw OpenWatchError(error_code_from_api(code), message, std::nullopt, std::nullopt, code, false);
+    }
     if (type == "ended" &&
         ((fields.contains("reason") && !fields["reason"].is_null() && !fields["reason"].is_string()) ||
          (fields.contains("duration_s") && !fields["duration_s"].is_null() && !is_finite_number(fields["duration_s"])))) {
         throw OpenWatchError(ErrorCode::Protocol, "malformed server ended message");
+    }
+    if (type == "ended" && fields.contains("reason") && fields["reason"].is_string()) {
+        const auto reason = fields["reason"].get<std::string>();
+        if (reason == "out_of_credits" || reason == "invalid" || reason == "model_error" ||
+            reason == "server_error" || reason == "buffer_full") {
+            throw OpenWatchError(error_code_from_api(reason), "stream ended: " + reason, std::nullopt, std::nullopt, reason, false);
+        }
     }
     return {std::move(type), std::move(fields)};
 }
@@ -54,17 +123,26 @@ bool is_finite_number(const nlohmann::json& v) {
     return std::isfinite(d);
 }
 
+bool valid_location(const nlohmann::json& item, bool points) {
+    auto finite = [&](const char* key) { return item.contains(key) && is_finite_number(item[key]); };
+    return points ? finite("x") && finite("y")
+                  : finite("x0") && finite("y0") && finite("x1") && finite("y1");
+}
+
 static Answer parse_answer(const nlohmann::json& item) {
     if (!item.is_object() || !item.contains("question") || !item["question"].is_string() ||
         item["question"].get_ref<const std::string&>().empty() || !item.contains("value") || !item["value"].is_object()) {
         throw OpenWatchError(ErrorCode::Protocol, "answer needs a question and value");
     }
+    if (item.contains("heatmap") && !item["heatmap"].is_null() && !item["heatmap"].is_object()) {
+        throw OpenWatchError(ErrorCode::Protocol, "heatmap must be an object");
+    }
     const auto& wrapped = item["value"];
     Answer answer{item["question"], "", nullptr, std::nullopt};
-    if (item.contains("confidence") && !item["confidence"].is_null()) {
-        if (!is_finite_number(item["confidence"])) throw OpenWatchError(ErrorCode::Protocol, "invalid confidence");
-        answer.confidence = item["confidence"].get<double>();
+    if (!item.contains("confidence") || !is_finite_number(item["confidence"])) {
+        throw OpenWatchError(ErrorCode::Protocol, "missing or invalid confidence");
     }
+    answer.confidence = item["confidence"].get<double>();
     for (const char* key : {"yes_no", "count", "moment", "choice", "points", "boxes"}) {
         if (!wrapped.contains(key)) continue;
         if (!answer.kind.empty()) throw OpenWatchError(ErrorCode::Protocol, "ambiguous answer kind");
@@ -77,13 +155,10 @@ static Answer parse_answer(const nlohmann::json& item) {
         std::vector<Location> locations;
         locations.reserve(v.size());
         for (const auto& p : v) {
-            auto coord = [&](const char* key) {
-                if (!p.contains(key) || !is_finite_number(p[key]))
-                    throw OpenWatchError(ErrorCode::Protocol, "invalid location coordinate");
-                return p[key].get<double>();
-            };
-            if (answer.kind == "points") locations.emplace_back(Point{coord("x"), coord("y")});
-            else locations.emplace_back(Box{coord("x0"), coord("y0"), coord("x1"), coord("y1")});
+            bool points = answer.kind == "points";
+            if (!valid_location(p, points))
+                throw OpenWatchError(ErrorCode::Protocol, "invalid location coordinate");
+            locations.push_back(read_location(p, points));
         }
         answer.value = std::move(locations);
     } else if (answer.kind == "count" && is_finite_number(v)) {
@@ -149,14 +224,35 @@ bool is_blank(const std::string& s) {
 // CreateStreamResponse & StreamStatus
 // ============================================================================
 
+static bool valid_stream_id(const std::string& id) {
+    return !is_blank(id) && id != "." && id != "..";
+}
+
+std::string detail::stream_path(const std::string& id) {
+    if (!valid_stream_id(id)) throw OpenWatchError(ErrorCode::InvalidConfig, "invalid stream id");
+    return "/v1/streams/" + url_encode_param(id);
+}
+
+std::string detail::created_id(const nlohmann::json& fields) {
+    auto it = fields.find("id");
+    if (it == fields.end() || !it->is_string()) return {};
+    const auto& id = it->get_ref<const std::string&>();
+    if (!valid_stream_id(id)) return {};
+    return id;
+}
+
 CreateStreamResponse detail::parse_created(const nlohmann::json& j) {
-    if (!j.is_object() || !j.contains("id") || !j.contains("ws_url") || !j.contains("token")
-        || !j["id"].is_string() || !j["ws_url"].is_string() || !j["token"].is_string()) {
-        throw OpenWatchError(ErrorCode::Transport, "invalid create_stream response JSON");
-    }
     CreateStreamResponse out;
-    out.id = j.at("id").get<std::string>();
+    out.id = created_id(j);
+    if (out.id.empty() || !j.contains("ws_url") || !j["ws_url"].is_string()
+        || !j.contains("token") || !j["token"].is_string() || is_blank(j["token"].get_ref<const std::string&>())) {
+        throw OpenWatchError(ErrorCode::Transport, "invalid create_stream response JSON",
+                             std::nullopt, std::nullopt, {}, false);
+    }
     out.ws_url = j.at("ws_url").get<std::string>();
+    if (is_blank(out.ws_url)) {
+        throw OpenWatchError(ErrorCode::InvalidConfig, "invalid ws_url");
+    }
     out.token = j.at("token").get<std::string>();
     if (j.contains("hold_seconds") && j["hold_seconds"].is_number_unsigned()) {
         out.hold_seconds = j["hold_seconds"].get<uint64_t>();
@@ -217,6 +313,9 @@ static void validate_fields(const nlohmann::json& config) {
     if (!config.is_object()) {
         throw OpenWatchError(ErrorCode::InvalidConfig, "stream config must be a JSON object");
     }
+    if (config.contains("metadata") && !config["metadata"].is_object()) {
+        throw OpenWatchError(ErrorCode::InvalidConfig, "metadata must be an object");
+    }
     if (config.contains("model") && !config["model"].is_string()) {
         throw OpenWatchError(ErrorCode::InvalidConfig, "model must be a string");
     }
@@ -236,23 +335,28 @@ static void validate_fields(const nlohmann::json& config) {
             }
         }
     }
-    if (config.contains("res") && !config["res"].is_number_integer()) {
-        throw OpenWatchError(ErrorCode::InvalidConfig, "res must be an integer > 0");
+    if (auto res = config.find("res"); res != config.end()) {
+        if (!res->is_number_integer() || *res <= 0 || *res > 65535) {
+            throw OpenWatchError(ErrorCode::InvalidConfig, "res must be an integer in 1..65535");
+        }
     }
-    if (config.contains("res") && (config["res"] <= 0 || config["res"] > 65535)) {
-        throw OpenWatchError(ErrorCode::InvalidConfig, "res must be > 0");
-    }
-    if (!config.contains("questions") || !config["questions"].is_array() || config["questions"].empty()) {
+    if (!config.contains("questions") || detail::validate_questions(config.at("questions")).empty()) {
         throw OpenWatchError(ErrorCode::InvalidConfig, "at least one question is required");
+    }
+}
+
+std::set<std::string> detail::validate_questions(const nlohmann::json& questions) {
+    if (!questions.is_array()) {
+        throw OpenWatchError(ErrorCode::InvalidConfig, "questions must be an array");
     }
 
     std::set<std::string> seen;
-    for (const auto& q : config["questions"]) {
+    for (const auto& q : questions) {
         if (!q.is_object()) {
             throw OpenWatchError(ErrorCode::InvalidConfig, "each question must be an object");
         }
         if (!q.contains("id") || !q["id"].is_string() || is_blank(q["id"].get<std::string>())) {
-            throw OpenWatchError(ErrorCode::InvalidConfig, "question id must not be empty");
+            throw OpenWatchError(ErrorCode::InvalidConfig, "question id must be a non-empty string");
         }
         std::string id = q["id"].get<std::string>();
         if (!seen.insert(id).second) {
@@ -261,7 +365,7 @@ static void validate_fields(const nlohmann::json& config) {
         if (!q.contains("text") || !q["text"].is_string() || is_blank(q["text"].get<std::string>())) {
             throw OpenWatchError(
                 ErrorCode::InvalidConfig,
-                "question '" + id + "' text must not be empty"
+                "question '" + id + "' text must be a non-empty string"
             );
         }
         if (!q.contains("type")) {
@@ -270,10 +374,13 @@ static void validate_fields(const nlohmann::json& config) {
                 "question '" + id + "' missing type"
             );
         }
-        // Reject unknown question types and duplicate choices.
         const auto& kind = q["type"];
         if (kind.is_string()) {
-            std::string ks = kind.get<std::string>();
+            const auto& ks = kind.get_ref<const std::string&>();
+            if (ks == "choice") {
+                throw OpenWatchError(ErrorCode::InvalidConfig,
+                                     "choice question '" + id + "' requires a choice object with 2..32 options");
+            }
             if (ks != "yes_no" && ks != "count" && ks != "moment" && ks != "points" && ks != "boxes") {
                 throw OpenWatchError(
                     ErrorCode::InvalidConfig,
@@ -311,33 +418,26 @@ static void validate_fields(const nlohmann::json& config) {
                         );
                     }
                 }
-            } else if (kind.contains("points")) {
-                if (!kind["points"].is_object() && !kind["points"].is_null()) {
-                    throw OpenWatchError(
-                        ErrorCode::InvalidConfig,
-                        "points question '" + id + "' options must be an object"
-                    );
-                }
-            } else if (kind.contains("boxes")) {
-                if (!kind["boxes"].is_object() && !kind["boxes"].is_null()) {
-                    throw OpenWatchError(
-                        ErrorCode::InvalidConfig,
-                        "boxes question '" + id + "' options must be an object"
-                    );
+            } else if (kind.contains("points") || kind.contains("boxes")) {
+                const auto& options = kind.contains("points") ? kind["points"] : kind["boxes"];
+                if (!options.is_object() || !options.contains("heatmap") || !options["heatmap"].is_boolean()) {
+                    throw OpenWatchError(ErrorCode::InvalidConfig,
+                                         "location question '" + id + "' requires a boolean heatmap flag");
                 }
             } else {
                 throw OpenWatchError(
                     ErrorCode::InvalidConfig,
-                    "question '" + id + "' has unknown tagged type"
+                    "question '" + id + "' requires a choice, points or boxes type object"
                 );
             }
         } else {
             throw OpenWatchError(
                 ErrorCode::InvalidConfig,
-                "question '" + id + "' has invalid type"
+                "question '" + id + "' type must be a string or a tagged object"
             );
         }
     }
+    return seen;
 }
 
 OpenWatchError error_from_http(int status, const std::string& body) {
@@ -416,26 +516,9 @@ void OpenWatchClient::validate_config(const std::string& raw) {
     detail::parse_config(raw);
 }
 
-static Value typed_value(const nlohmann::json& value) {
-    if (value.is_boolean()) return value.get<bool>();
-    if (value.is_string()) return value.get<std::string>();
-    if (value.is_number()) return value.get<double>();
-    if (!value.is_array()) return nullptr;
-    std::vector<Location> locations;
-    for (const auto& item : value) {
-        if (item.contains("x")) {
-            locations.emplace_back(Point{item.at("x"), item.at("y")});
-        } else {
-            locations.emplace_back(Box{item.at("x0"), item.at("y0"), item.at("x1"), item.at("y1")});
-        }
-    }
-    return locations;
-}
-
-Values detail::typed_values(const nlohmann::json& fields) {
-    Values out;
-    for (const auto& item : fields.items()) out.emplace(item.key(), typed_value(item.value()));
-    return out;
+Location detail::read_location(const nlohmann::json& item, bool points) {
+    if (points) return Point{item.at("x"), item.at("y")};
+    return Box{item.at("x0"), item.at("y0"), item.at("x1"), item.at("y1")};
 }
 
 } // namespace openwatch

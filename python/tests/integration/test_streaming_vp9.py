@@ -44,6 +44,8 @@ class MockServerState:
     reconnect_ack_seq: int = 0
     reconnect_delay_s: float = 0.0
     close_code_on_seq: dict[int, int] = field(default_factory=dict)
+    third_frame_acks: int = 0
+    third_frame_notices: int = 0
     close_code_on_reconnect: int | None = None
     always_drop_with: int | None = None
     hold_seconds: float = 60.0
@@ -174,9 +176,16 @@ async def run_mock_v2_server(
                 conn_seqs.append(seq)
                 state.last_seq_in = max(state.last_seq_in, seq)
                 if seq == 2:
+                    for _ in range(state.third_frame_acks):
+                        await ws.send_json({"type": "ack", "seq": 0})
+                    for _ in range(state.third_frame_notices):
+                        await ws.send_json({"type": "dropped", "reason": "busy", "count": 1})
                     state.third_frame.set()
 
                 if seq in state.close_code_on_seq:
+                    if state.third_frame_acks or state.third_frame_notices:
+                        # Let a receiver under pressure reach its high-water mark before close.
+                        await asyncio.sleep(0.08)
                     code = state.close_code_on_seq[seq]
                     await ws.close(code=code, message=f"forced close {code}".encode())
                     break
@@ -541,7 +550,7 @@ async def test_v2_client_normal_vp9_stream_events_values_and_timeline() -> None:
                 },
             ],
         }
-        filters = {"door": {"debounce": 0.2}, "spill": {"throttle": 1.0}}
+        filters = {"door": {"debounce": 0.2}, "spill": {"throttle": 1.0}, "hands": {}}
 
         async with (
             OpenWatch(api_key="test-key", base_url=base_url) as client,
@@ -628,6 +637,112 @@ async def test_v2_stream_send_image_bypasses_vp9_check() -> None:
             assert r1 is not None
             assert r1["seq"] == 1
             assert state.received_images == [fake_jpeg, fake_jpeg]
+
+
+@pytest.mark.asyncio
+async def test_failed_end_preserves_inflight_result_and_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openwatch._websocket import WebSocketClosed, WebSocketConnection, default_ws_connect
+
+    failed = asyncio.Event()
+
+    async def connect(url: str) -> WebSocketConnection:
+        ws = await default_ws_connect(url)
+        recv = ws.recv
+        reads = 0
+
+        async def read() -> str | bytes:
+            nonlocal reads
+            reads += 1
+            if reads == 1:
+                return await recv()
+            await failed.wait()
+            if reads == 2:
+                return '{"type":"result","seq":0,"answers":[]}'
+            raise WebSocketClosed(4402, "empty")
+
+        async def fail_end(payload: str) -> None:
+            failed.set()
+            raise ConnectionError("write failed")
+
+        monkeypatch.setattr(ws, "recv", read)
+        monkeypatch.setattr(ws, "send_text", fail_end)
+        return ws
+
+    async with (
+        run_mock_v2_server(MockServerState()) as url,
+        OpenWatch(api_key="test-key", base_url=url, ws_connect=connect) as client,
+        await client.connect(
+            questions=[{"id": "door", "text": "open?", "type": "yes_no"}]
+        ) as stream,
+    ):
+        await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
+        await stream.close()
+        first = await stream.receive(wait_s=0)
+        assert first is not None
+        assert first["seq"] == 0
+        assert stream.error is not None
+        assert stream.error.code == "out_of_credits"
+
+
+@pytest.mark.asyncio
+async def test_failed_image_write_prevents_clean_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    from openwatch._websocket import WebSocketConnection, default_ws_connect
+
+    resume = asyncio.Event()
+    state = MockServerState(image_mode=True, resume_reconnect_event=resume)
+
+    async def fail_send(payload: bytes) -> None:
+        raise ConnectionError("write failed")
+
+    async def connect(url: str) -> WebSocketConnection:
+        ws = await default_ws_connect(url)
+        monkeypatch.setattr(ws, "send_bytes", fail_send)
+        return ws
+
+    async with (
+        run_mock_v2_server(state) as url,
+        OpenWatch(api_key="test-key", base_url=url, ws_connect=connect) as client,
+        await client.connect(
+            questions=[{"id": "door", "text": "open?", "type": "yes_no"}]
+        ) as stream,
+    ):
+        try:
+            await stream.send_image(b"first")
+            await asyncio.wait_for(state.reattach_event.wait(), timeout=3)
+            await stream.close()
+            assert stream.error is not None
+            assert "undelivered" in str(stream.error)
+        finally:
+            resume.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pending", [False, True])
+async def test_close_cancels_stalled_reattach(pending: bool) -> None:
+    resume = asyncio.Event()
+    state = MockServerState(image_mode=True, drop_once_after_seq=0, resume_reconnect_event=resume)
+    async with (
+        run_mock_v2_server(state) as base_url,
+        OpenWatch(api_key="test-key", base_url=base_url) as client,
+        await client.connect(
+            questions=[{"id": "door", "text": "open?", "type": "yes_no"}]
+        ) as stream,
+    ):
+        try:
+            await stream.send_image(b"first")
+            await asyncio.wait_for(state.reattach_event.wait(), timeout=3)
+            if pending:
+                await stream.send_image(b"second")
+            await asyncio.wait_for(stream.close(), timeout=2)
+            if pending:
+                assert stream.error is not None
+                assert "undelivered" in str(stream.error)
+            else:
+                assert stream.error is None
+        finally:
+            resume.set()
 
 
 @pytest.mark.asyncio
@@ -1173,3 +1288,278 @@ async def test_verification_does_not_block_writes_and_concurrent_close_waits() -
             await asyncio.gather(first, second)
             assert stream.client_ack == 3
             assert state.deleted_streams == [stream.stream_id]
+
+
+@pytest.mark.parametrize("required", [True, False])
+async def test_send_failure_during_verification_delivers_onset_once(
+    required: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openwatch._websocket import WebSocketConnection, default_ws_connect
+    from openwatch.events import Verification
+
+    state = MockServerState()
+    started, failed, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    checks = 0
+
+    async def connect(url: str) -> WebSocketConnection:
+        ws = await default_ws_connect(url)
+        send = ws.send_bytes
+
+        async def send_or_fail(payload: bytes) -> None:
+            if started.is_set() and not failed.is_set():
+                failed.set()
+                raise ConnectionError("write failed during verification")
+            await send(payload)
+
+        monkeypatch.setattr(ws, "send_bytes", send_or_fail)
+        return ws
+
+    async def verify(event: Any, context: Any) -> Verification:
+        nonlocal checks
+        checks += 1
+        started.set()
+        await release.wait()
+        return Verification(passed=True, source="test")
+
+    async with (
+        asyncio.timeout(5),
+        run_mock_v2_server(state) as url,
+        OpenWatch(api_key="test-key", base_url=url, ws_connect=connect) as client,
+        await client.connect(
+            questions=[{"id": "door", "text": "open?", "type": "yes_no"}],
+            filters={"door": {"debounce": 0}},
+        ) as stream,
+    ):
+        stream.signal("door").verify(verify, require=required)
+        await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
+        await stream.send_vp9(synthetic_vp9_delta())
+        await started.wait()
+        await stream.send_vp9(synthetic_vp9_delta())
+        await failed.wait()
+        await asyncio.sleep(0)
+        release.set()
+        await state.reattach_event.wait()
+        for seq in range(3):
+            frame = await stream.receive(wait_s=2)
+            assert frame is not None
+            assert frame["seq"] == seq
+        assert checks == 1
+        assert stream.values["door"] is True
+        assert isinstance(await stream.receive_event(wait_s=0), StateStarted)
+        with pytest.raises(TimeoutError):
+            await stream.receive_event(wait_s=0)
+
+
+@pytest.mark.asyncio
+async def test_first_answer_survives_second_verifier_failure() -> None:
+    async def fail(event: Any, context: Any) -> Any:
+        raise ValueError("provider failed")
+
+    async with (
+        run_mock_v2_server(MockServerState()) as url,
+        OpenWatch(api_key="test-key", base_url=url) as client,
+        await client.connect(
+            questions=[{"id": name, "text": "open?", "type": "yes_no"} for name in ("a", "b")],
+            filters={name: {"debounce": 0} for name in ("a", "b")},
+        ) as stream,
+    ):
+        stream.signal("b").verify(fail, require=True)
+        await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
+        await stream.send_vp9(synthetic_vp9_delta())
+        first = await stream.receive_event(wait_s=2)
+        assert isinstance(first, StateStarted)
+        assert first.name == "a"
+        assert isinstance(await stream.receive_event(wait_s=2), StateEnded)
+        with pytest.raises(OpenWatchError, match="provider failed"):
+            await stream.receive_event(wait_s=2)
+        assert stream.client_ack == 1
+
+
+@pytest.mark.asyncio
+async def test_stale_end_survives_failed_replacement() -> None:
+    from openwatch.events import Verification
+
+    async def check(event: Any, context: Any) -> Verification:
+        if event.t > 1:
+            raise ValueError("provider failed")
+        return Verification(passed=True, source="local")
+
+    async with (
+        run_mock_v2_server(MockServerState()) as url,
+        OpenWatch(api_key="test-key", base_url=url) as client,
+        await client.connect(
+            questions=[{"id": "door", "text": "open?", "type": "yes_no"}],
+            filters={"door": {"debounce": 0, "timeout": 2}},
+        ) as stream,
+    ):
+        stream.signal("door").verify(check, require=True)
+        await stream.send_vp9(synthetic_vp9_keyframe(640, 480), 0)
+        await stream.send_vp9(synthetic_vp9_delta(), 1000)
+        assert isinstance(await stream.receive_event(wait_s=2), StateStarted)
+        await stream.send_vp9(synthetic_vp9_delta(), 5000)
+        ended = await stream.receive_event(wait_s=2)
+        assert isinstance(ended, StateEnded)
+        assert ended.reason == "stale"
+        with pytest.raises(OpenWatchError, match="provider failed"):
+            await stream.receive_event(wait_s=2)
+        assert stream.client_ack == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "acks", "notices", "expected"),
+    [
+        (4402, 0, 0, "out_of_credits"),
+        (1011, 0, 0, "transport"),
+        (1011, 1026, 0, "transport"),
+        (4402, 1026, 0, "out_of_credits"),
+        (4402, 1100, 0, "out_of_credits"),
+        (4402, 0, 1024, "out_of_credits"),
+    ],
+)
+async def test_stalled_verifier_after_peer_close(
+    code: int, acks: int, notices: int, expected: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if notices:
+        # A custom connector can expose closure solely through recv().
+        def no_observer(ws: object) -> None:
+            return None
+
+        monkeypatch.setattr("openwatch.stream.observe_close", no_observer)
+    monkeypatch.setattr("openwatch.stream.END_DRAIN_TIMEOUT_S", 0.2)
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def verify(event: Any, context: Any) -> Any:
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    state = MockServerState(
+        close_code_on_seq={2: code},
+        hold_seconds=0.2,
+        third_frame_acks=acks,
+        third_frame_notices=notices,
+    )
+    async with (
+        run_mock_v2_server(state) as url,
+        OpenWatch(api_key="test-key", base_url=url) as client,
+        await client.connect(
+            questions=[{"id": "door", "text": "open?", "type": "yes_no"}],
+            filters={"door": {"debounce": 0}},
+        ) as stream,
+    ):
+        stream.signal("door").verify(verify)
+        await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
+        await stream.send_vp9(synthetic_vp9_delta())
+        assert await stream.receive(wait_s=2) is not None
+        await asyncio.wait_for(started.wait(), 2)
+        await stream.send_vp9(synthetic_vp9_delta())
+        with pytest.raises(OpenWatchError) as caught:
+            await stream.receive(wait_s=1)
+        assert caught.value.code == expected
+        assert cancelled.is_set()
+        assert stream.client_ack == 1
+        assert state.ws_connections == 1
+
+
+def test_ack_during_drain_renews_from_drop_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from openwatch.transport import ReconnectController
+
+    now = 0
+    monkeypatch.setattr("openwatch.transport.time", SimpleNamespace(monotonic=lambda: now))
+    retry = ReconnectController(5)
+    assert retry.begin(0, 0) == 5
+    now = 1
+    retry.attached(0)
+    now = 4
+    assert retry.begin(0, 0) == 5
+    retry.progress(1, 0)
+    now = 5
+    assert retry.begin(1, 0) == 9
+
+
+@pytest.mark.asyncio
+async def test_open_socket_backpressure_survives_drain_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openwatch.events import Verification
+
+    monkeypatch.setattr("openwatch.stream.END_DRAIN_TIMEOUT_S", 0.1)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def verify(event: Any, context: Any) -> Verification:
+        started.set()
+        await release.wait()
+        return Verification(passed=True, source="local")
+
+    state = MockServerState(third_frame_notices=1026)
+    async with (
+        run_mock_v2_server(state) as url,
+        OpenWatch(api_key="test-key", base_url=url) as client,
+        await client.connect(
+            questions=[{"id": "door", "text": "open?", "type": "yes_no"}],
+            filters={"door": {"debounce": 0}},
+        ) as stream,
+    ):
+        stream.signal("door").verify(verify)
+        await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
+        await stream.send_vp9(synthetic_vp9_delta())
+        await asyncio.wait_for(started.wait(), 2)
+        await stream.send_vp9(synthetic_vp9_delta())
+        await asyncio.wait_for(state.third_frame.wait(), 2)
+        await asyncio.sleep(0.3)
+        release.set()
+        for seq in range(3):
+            result = await stream.receive(wait_s=2)
+            assert result is not None
+            assert result["seq"] == seq
+        assert state.ws_connections == 1
+        assert stream.dropped_frames == {"busy": 1026}
+
+
+@pytest.mark.asyncio
+async def test_stalled_verifier_preserves_fatal_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    from openwatch._websocket import WebSocketClosed, WebSocketConnection, default_ws_connect
+
+    started = asyncio.Event()
+    monkeypatch.setattr("openwatch.stream.END_DRAIN_TIMEOUT_S", 0.2)
+
+    async def connect(url: str) -> WebSocketConnection:
+        ws = await default_ws_connect(url)
+        send = ws.send_bytes
+
+        async def fail_third(payload: bytes) -> None:
+            if started.is_set():
+                raise WebSocketClosed(4402, "empty")
+            await send(payload)
+
+        monkeypatch.setattr(ws, "send_bytes", fail_third)
+        return ws
+
+    async def stall(event: Any, context: Any) -> Any:
+        started.set()
+        await asyncio.Future()
+
+    async with (
+        asyncio.timeout(3),
+        run_mock_v2_server(MockServerState(hold_seconds=0.2)) as url,
+        OpenWatch(api_key="test-key", base_url=url, ws_connect=connect) as client,
+        await client.connect(
+            questions=[{"id": "door", "text": "open?", "type": "yes_no"}],
+            filters={"door": {"debounce": 0}},
+        ) as stream,
+    ):
+        stream.signal("door").verify(stall)
+        await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
+        await stream.send_vp9(synthetic_vp9_delta())
+        assert await stream.receive(wait_s=2) is not None
+        await started.wait()
+        await stream.send_vp9(synthetic_vp9_delta())
+        with pytest.raises(OpenWatchError) as caught:
+            await stream.receive(wait_s=1)
+        assert caught.value.code == "out_of_credits"

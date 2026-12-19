@@ -15,6 +15,48 @@ import { Stream } from "./stream.js";
 /** Safe retryable HTTP statuses for `POST /v1/streams` stream creation. */
 const POST_CREATE_RETRY_STATUSES: readonly number[] = [429, 503];
 
+function encodeStreamConfig(body: object): string {
+  try {
+    return JSON.stringify(body, (_, value: unknown) => {
+      if (typeof value === "number" && !Number.isFinite(value)) {
+        throw new TypeError("non-finite number");
+      }
+      return value;
+    });
+  } catch {
+    // Serialization errors may include private metadata.
+    throw new OpenWatchError("stream config must be valid JSON", "invalid_config");
+  }
+}
+
+function responseObject(text: string, operation: string): Record<string, unknown> {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    // SyntaxError may include a snippet of the response.
+    throw new OpenWatchError(`invalid ${operation} JSON`, "transport_error");
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new OpenWatchError(`invalid ${operation} response`, "transport_error");
+  }
+  return data as Record<string, unknown>;
+}
+
+function validStreamId(id: unknown): id is string {
+  return typeof id === "string" && !!id.trim() && id !== "." && id !== "..";
+}
+
+function validWebSocketUrl(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  try {
+    const url = new URL(value);
+    return (url.protocol === "ws:" || url.protocol === "wss:") && !url.hash;
+  } catch {
+    return false;
+  }
+}
+
 function parseRetryAfterMs(headerVal: string | null): number | null {
   if (!headerVal) return null;
   const sec = Number(headerVal);
@@ -39,8 +81,8 @@ export interface OpenWatchOptions {
 }
 
 export class OpenWatch {
-  private readonly apiKey: string;
-  private readonly baseUrl: string;
+  readonly #apiKey: string;
+  readonly #baseUrl: string;
   private readonly httpTimeoutMs: number;
   private readonly wsConnectTimeoutMs: number;
   private readonly endDrainTimeoutMs: number;
@@ -48,17 +90,17 @@ export class OpenWatch {
 
   constructor(opts?: OpenWatchOptions) {
     const gateway = resolveBaseUrl(opts?.baseUrl);
-    this.baseUrl = gateway.baseUrl;
-    this.apiKey = (
+    this.#baseUrl = gateway.baseUrl;
+    this.#apiKey = (
       opts?.apiKey ??
       (env("RESPAN_API_KEY")?.trim() ||
         env("OPENWATCH_API_KEY")?.trim() ||
         env("SPAN03_API_KEY")?.trim() ||
         "")
     ).trim();
-    if (this.apiKey.startsWith("op://"))
+    if (this.#apiKey.startsWith("op://"))
       throw new OpenWatchError("resolve the API key before connecting", "invalid_config");
-    if (!this.apiKey && !gateway.configured)
+    if (!this.#apiKey && !gateway.configured)
       throw new OpenWatchError(
         "set RESPAN_API_KEY or configure an authenticating proxy",
         "invalid_config",
@@ -71,8 +113,8 @@ export class OpenWatch {
 
   private headers(): Record<string, string> {
     const out: Record<string, string> = { "Content-Type": "application/json" };
-    if (this.apiKey) {
-      out.Authorization = `Bearer ${this.apiKey}`;
+    if (this.#apiKey) {
+      out.Authorization = `Bearer ${this.#apiKey}`;
     }
     return out;
   }
@@ -86,7 +128,7 @@ export class OpenWatch {
       retryTransportErrors?: boolean;
       timeoutMs?: number;
     },
-  ): Promise<{ status: number; ok: boolean; text: string }> {
+  ): Promise<string> {
     const allowRetry = opts?.allowRetry ?? true;
     const retryStatuses = opts?.retryStatuses ?? HTTP_RETRY_STATUSES;
     const retryTransportErrors = opts?.retryTransportErrors ?? true;
@@ -101,17 +143,18 @@ export class OpenWatch {
       let text: string;
       try {
         // keep AbortController timer active through both headers AND body read.
-        resp = await fetch(url, { ...init, signal: controller.signal });
+        resp = await fetch(url, { ...init, redirect: "manual", signal: controller.signal });
+        if (init.method === "DELETE" && (resp.ok || resp.status === 404)) {
+          // Never retry a confirmed deletion because its unused body stalled.
+          void resp.body?.cancel().catch(() => {});
+          return "";
+        }
         text = await resp.text();
       } catch (err) {
         const isAbort =
           err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError");
         lastErr = new OpenWatchError(
-          isAbort
-            ? `HTTP request timed out after ${timeoutMs}ms`
-            : err instanceof Error
-              ? err.message
-              : String(err),
+          isAbort ? `HTTP request timed out after ${timeoutMs}ms` : "HTTP request failed",
           "transport_error",
           undefined,
           true,
@@ -133,7 +176,12 @@ export class OpenWatch {
         continue;
       }
 
-      return { status: resp.status, ok: resp.ok, text };
+      // Browser fetch hides the HTTP status of a manual redirect.
+      if (resp.type === "opaqueredirect") {
+        throw new OpenWatchError("HTTP redirect blocked", "invalid_request");
+      }
+      raiseForHttpStatus(resp.status, resp.ok, text);
+      return text;
     }
 
     throw lastErr instanceof Error
@@ -155,15 +203,15 @@ export class OpenWatch {
       ...(config.metadata ? { metadata: config.metadata } : {}),
     };
     // attach UUID4 Idempotency-Key and only retry HTTP 429/503 (never 500/502/504 or timeouts).
-    const res = await this.fetchWithTimeoutAndRetry(
-      `${this.baseUrl}/v1/streams`,
+    const text = await this.fetchWithTimeoutAndRetry(
+      `${this.#baseUrl}/v1/streams`,
       {
         method: "POST",
         headers: {
           ...this.headers(),
           "Idempotency-Key": globalThis.crypto.randomUUID(),
         },
-        body: JSON.stringify(body),
+        body: encodeStreamConfig(body),
       },
       {
         allowRetry: true,
@@ -171,44 +219,44 @@ export class OpenWatch {
         retryTransportErrors: false,
       },
     );
-    raiseForHttpStatus(res.status, res.ok, res.text);
-    try {
-      return JSON.parse(res.text) as CreateStreamResponse;
-    } catch (err) {
-      throw new OpenWatchError(
-        `invalid createStream JSON: ${err instanceof Error ? err.message : String(err)}`,
-        "transport_error",
-      );
+    const created = responseObject(text, "createStream") as Partial<CreateStreamResponse>;
+    const { id, ws_url, token } = created;
+    if (!validStreamId(id)) {
+      throw new OpenWatchError("invalid createStream response id", "transport_error");
     }
+    if (!validWebSocketUrl(ws_url) || typeof token !== "string" || !token.trim()) {
+      await this.deleteStreamBestEffort(id).catch(() => {});
+      throw new OpenWatchError("invalid createStream ws_url or token", "transport_error");
+    }
+    // Node's default inspection would expose both the token and signed URL.
+    // The non-enumerable hook leaves JSON and object spread unchanged.
+    return Object.defineProperty(
+      { ...created, id, ws_url, token },
+      Symbol.for("nodejs.util.inspect.custom"),
+      {
+        value: () => ({ id, credentials: "[redacted]" }),
+      },
+    );
   }
 
   private streamUrl(id: string): string {
-    if (!id || id === "." || id === "..")
-      throw new OpenWatchError("invalid stream id", "invalid_config");
-    return `${this.baseUrl}/v1/streams/${encodeURIComponent(id)}`;
+    if (!validStreamId(id)) throw new OpenWatchError("invalid stream id", "invalid_config");
+    return `${this.#baseUrl}/v1/streams/${encodeURIComponent(id)}`;
   }
 
   async getStream(streamId: string): Promise<Record<string, unknown>> {
-    const res = await this.fetchWithTimeoutAndRetry(this.streamUrl(streamId), {
+    const text = await this.fetchWithTimeoutAndRetry(this.streamUrl(streamId), {
       method: "GET",
       headers: this.headers(),
     });
-    raiseForHttpStatus(res.status, res.ok, res.text);
-    try {
-      return JSON.parse(res.text) as Record<string, unknown>;
-    } catch (err) {
-      throw new OpenWatchError(
-        `invalid getStream JSON: ${err instanceof Error ? err.message : String(err)}`,
-        "transport_error",
-      );
-    }
+    return responseObject(text, "getStream");
   }
 
   async deleteStream(
     streamId: string,
     opts?: { allowRetry?: boolean; timeoutMs?: number },
   ): Promise<void> {
-    const res = await this.fetchWithTimeoutAndRetry(
+    await this.fetchWithTimeoutAndRetry(
       this.streamUrl(streamId),
       {
         method: "DELETE",
@@ -219,9 +267,6 @@ export class OpenWatch {
         timeoutMs: opts?.timeoutMs,
       },
     );
-    if (res.status !== 404) {
-      raiseForHttpStatus(res.status, res.ok, res.text);
-    }
   }
 
   /** single best-effort DELETE with short timeout (<= 5s) and no retry loop. */
@@ -232,7 +277,8 @@ export class OpenWatch {
 
   async connect(config: StreamConfig): Promise<Stream> {
     // validate config & questions eagerly BEFORE POST /v1/streams.
-    const engine = prepareFilters(config);
+    const { engine, questions } = prepareFilters(config);
+    const { model, verifierContext } = config;
     const created = await this.postStream(config);
     try {
       const url = attachWsUrl(created.ws_url, created.token, 0);
@@ -247,10 +293,10 @@ export class OpenWatch {
               wsUrl: created.ws_url,
               token: created.token,
               holdSeconds: created.hold_seconds ?? TIMEOUTS_S.default_hold_seconds,
-              questions: config.questions,
+              questions,
               engine,
-              verifierContext: config.verifierContext,
-              model: config.model,
+              verifierContext,
+              model,
               initialServerAck: initialAck,
               wsConnectTimeoutMs: this.wsConnectTimeoutMs,
               endDrainTimeoutMs: this.endDrainTimeoutMs,

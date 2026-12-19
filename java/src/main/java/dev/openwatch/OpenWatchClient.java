@@ -4,12 +4,17 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 
 /**
  * Pure-Java 17 HTTP and WebSocket client for the OpenWatch Span-03 v2 API ({@code /v1/streams}).
@@ -45,7 +50,7 @@ public final class OpenWatchClient implements AutoCloseable {
         }
         if (!rawBase.startsWith("http://") && !rawBase.startsWith("https://")) {
             throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
-                    "baseUrl must start with http:// or https://, got '" + rawBase + "'");
+                    "baseUrl must start with http:// or https://");
         }
         this.apiKey = apiKey != null ? apiKey : "";
         this.baseUrl = rawBase;
@@ -75,45 +80,33 @@ public final class OpenWatchClient implements AutoCloseable {
                 .header("Idempotency-Key", idempotencyKey)
                 .POST(HttpRequest.BodyPublishers.ofString(bodyJson, StandardCharsets.UTF_8));
 
-        HttpResponse<String> resp = sendWithRetry(req.build(), true);
-        if (resp.statusCode() >= 400) {
-            throw OpenWatchException.fromHttp(resp.statusCode(), resp.body());
+        var fields = Json.parseObject(sendWithRetry(req.build()));
+        try {
+            return Protocol.CreateStreamResponse.fromMap(fields);
+        } catch (OpenWatchException error) {
+            deleteStreamBestEffort(Json.asString(fields.get("id")));
+            throw error;
         }
-        return Protocol.CreateStreamResponse.fromJson(resp.body());
     }
 
     /**
      * {@code GET /v1/streams/{id}} — inspect stream status, last seq in/out, and delay.
      */
     public Protocol.StreamStatus getStream(String streamId) {
-        if (streamId == null || streamId.isBlank()) {
-            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "streamId must not be empty");
-        }
-        HttpRequest.Builder req = request("/v1/streams/" + encodePathSegment(streamId), HTTP_REQUEST_TIMEOUT)
+        HttpRequest.Builder req = request(streamPath(streamId), HTTP_REQUEST_TIMEOUT)
                 .GET();
 
-        HttpResponse<String> resp = sendWithRetry(req.build(), false);
-        if (resp.statusCode() >= 400) {
-            throw OpenWatchException.fromHttp(resp.statusCode(), resp.body());
-        }
-        return Protocol.StreamStatus.fromJson(resp.body());
+        return Protocol.StreamStatus.fromJson(sendWithRetry(req.build()));
     }
 
     /**
      * {@code DELETE /v1/streams/{id}} — end the stream (404 is treated as already ended).
      */
     public void deleteStream(String streamId) {
-        if (streamId == null || streamId.isBlank()) {
-            return;
-        }
-        HttpRequest.Builder req = request("/v1/streams/" + encodePathSegment(streamId), HTTP_REQUEST_TIMEOUT)
+        HttpRequest.Builder req = request(streamPath(streamId), HTTP_REQUEST_TIMEOUT)
                 .DELETE();
 
-        HttpResponse<String> resp = sendWithRetry(req.build(), false);
-        int status = resp.statusCode();
-        if (status >= 400 && status != 404) {
-            throw OpenWatchException.fromHttp(status, resp.body());
-        }
+        sendWithRetry(req.build());
     }
 
     /**
@@ -121,18 +114,20 @@ public final class OpenWatchClient implements AutoCloseable {
      * used during {@link OpenWatchStream#close()} and attach-failure cleanup.
      */
     void deleteStreamBestEffort(String streamId) {
-        if (streamId == null || streamId.isBlank()) {
-            return;
-        }
-        HttpRequest.Builder req = request("/v1/streams/" + encodePathSegment(streamId), CLOSE_DELETE_TIMEOUT)
-                .DELETE();
-
+        if (!Protocol.CreateStreamResponse.validId(streamId)) return;
+        // An interrupted handshake must still get its bounded DELETE attempt.
+        boolean interrupted = Thread.interrupted();
         try {
-            http.send(req.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpRequest.Builder req = request(streamPath(streamId), CLOSE_DELETE_TIMEOUT)
+                    .DELETE();
+            // Only the response headers matter. A stalled body must not delay teardown.
+            http.send(req.build(), HttpResponse.BodyHandlers.ofInputStream()).body().close();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } catch (IOException ignored) {
-            // Best-effort cleanup; never retry or block close().
+        } catch (IOException | RuntimeException ignored) {
+            // Cleanup must preserve the original create or attach failure.
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 
@@ -154,16 +149,14 @@ public final class OpenWatchClient implements AutoCloseable {
             throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "config must not be null");
         }
         config.validate();
-        FilterEngine engine = new FilterEngine(config.questions(), filters);
+        var configured = config.questions().stream()
+                .filter(q -> filters != null && filters.containsKey(q.id())).toList();
+        FilterEngine engine = new FilterEngine(configured, filters);
         Protocol.CreateStreamResponse created = createStream(config);
         try {
-            return OpenWatchStream.attach(this, http, created, engine);
-        } catch (RuntimeException err) {
-            try {
-                deleteStreamBestEffort(created.id());
-            } catch (RuntimeException ignored) {
-                // Best-effort cleanup on attach failure.
-            }
+            return OpenWatchStream.attach(this, http, created, config.questions(), engine);
+        } catch (RuntimeException | Error err) {
+            deleteStreamBestEffort(created.id());
             throw err;
         }
     }
@@ -190,28 +183,77 @@ public final class OpenWatchClient implements AutoCloseable {
     }
 
     private HttpRequest.Builder request(String path, Duration timeout) {
-        HttpRequest.Builder req = HttpRequest.newBuilder(URI.create(baseUrl + path)).timeout(timeout);
-        if (!apiKey.isEmpty()) {
-            req.header("Authorization", "Bearer " + apiKey);
+        try {
+            HttpRequest.Builder req = HttpRequest.newBuilder(URI.create(baseUrl + path)).timeout(timeout);
+            if (!apiKey.isEmpty()) {
+                req.header("Authorization", "Bearer " + apiKey);
+            }
+            return req;
+        } catch (IllegalArgumentException invalid) {
+            // JDK validation messages contain the raw URI or Authorization value.
+            throw new IllegalArgumentException("invalid HTTP request URL or headers");
         }
-        return req;
     }
 
     private static boolean isCreateRetryableStatus(int status) {
         return status == 429 || status == 503;
     }
 
-    private HttpResponse<String> sendWithRetry(HttpRequest request, boolean createMode) {
+    private record Reply(int statusCode, HttpHeaders headers, String body) {}
+
+    private Reply sendOnce(HttpRequest request) throws IOException, InterruptedException {
+        HttpResponse.BodyHandler<Supplier<String>> handler = info -> {
+            int status = info.statusCode();
+            if (request.method().equals("DELETE") && (status / 100 == 2 || status == 404)) {
+                // Close only after sendAsync completes. Closing inside the
+                // subscriber can fail the exchange and retry an accepted DELETE.
+                return HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.ofInputStream(), input -> () -> {
+                    try {
+                        input.close();
+                    } catch (IOException ignored) {
+                        // The server already confirmed deletion.
+                    }
+                    return "";
+                });
+            }
+            return HttpResponse.BodySubscribers.mapping(
+                    HttpResponse.BodySubscribers.ofString(StandardCharsets.UTF_8), text -> () -> text);
+        };
+        // On older JDKs request.timeout() can stop covering the body once headers arrive.
+        var response = http.sendAsync(request, handler);
+        // Even if the waiter is interrupted as headers arrive, any completed
+        // response still releases its stream exactly once.
+        var reply = response.thenApply(received ->
+                new Reply(received.statusCode(), received.headers(), received.body().get()));
+        try {
+            return reply.get(request.timeout().orElse(HTTP_REQUEST_TIMEOUT).toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            response.cancel(true);
+            throw e;
+        } catch (TimeoutException timeout) {
+            response.cancel(true);
+            throw new java.net.http.HttpTimeoutException("HTTP response timed out");
+        } catch (ExecutionException failure) {
+            if (failure.getCause() instanceof IOException io) throw io;
+            throw new IOException("HTTP request failed", failure.getCause());
+        }
+    }
+
+    private String sendWithRetry(HttpRequest request) {
+        boolean createMode = request.method().equals("POST");
         OpenWatchException lastTransportErr = null;
         for (int attempt = 1; attempt <= MAX_HTTP_ATTEMPTS; attempt++) {
             try {
-                HttpResponse<String> resp = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                Reply resp = sendOnce(request);
                 int status = resp.statusCode();
+                if (status / 100 == 2 || (request.method().equals("DELETE") && status == 404)) {
+                    return resp.body();
+                }
                 boolean retryableStatus = createMode
                         ? isCreateRetryableStatus(status)
                         : OpenWatchException.isRetryableHttpStatus(status);
                 if (!retryableStatus || attempt == MAX_HTTP_ATTEMPTS) {
-                    return resp;
+                    throw OpenWatchException.fromHttp(status, resp.body());
                 }
                 long delayMs = computeRetryDelayMs(resp, attempt);
                 sleepRetry(delayMs);
@@ -235,7 +277,7 @@ public final class OpenWatchClient implements AutoCloseable {
                 : new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "HTTP request failed");
     }
 
-    private static long computeRetryDelayMs(HttpResponse<String> resp, int attempt) {
+    private static long computeRetryDelayMs(Reply resp, int attempt) {
         String retryAfter = resp.headers().firstValue("Retry-After").orElse(null);
         if (retryAfter != null && !retryAfter.isBlank()) {
             try {
@@ -262,7 +304,10 @@ public final class OpenWatchClient implements AutoCloseable {
         }
     }
 
-    private static String encodePathSegment(String segment) {
-        return URLEncoder.encode(segment, StandardCharsets.UTF_8).replace("+", "%20");
+    private static String streamPath(String id) {
+        if (!Protocol.CreateStreamResponse.validId(id)) {
+            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "invalid stream id");
+        }
+        return "/v1/streams/" + URLEncoder.encode(id, StandardCharsets.UTF_8).replace("+", "%20");
     }
 }

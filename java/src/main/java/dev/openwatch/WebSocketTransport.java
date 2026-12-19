@@ -1,6 +1,7 @@
 package dev.openwatch;
 
 import java.net.URI;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
@@ -12,74 +13,102 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.ArrayList;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Predicate;
 
 final class WebSocketTransport {
     private WebSocketTransport() {}
 
-    sealed interface LoopEvent permits SendFrame, SendEnd, WsText, WsClosed, WsError {}
-    record SendFrame(Long seq, byte[] encoded) implements LoopEvent {}
+    sealed interface LoopEvent permits SendFrame, SendEnd, StreamListener {}
+    sealed interface Inbound permits WsText, WsClosed, WsError {}
+    sealed interface SendFrame extends LoopEvent permits SendVp9, SendImage {}
+    record SendVp9(ReplayBuffer.BufferedFrame frame) implements SendFrame {}
+    record SendImage(byte[] bytes) implements SendFrame {}
     record SendEnd(CountDownLatch done) implements LoopEvent {}
-    record WsText(WebSocket ws, String text) implements LoopEvent {}
-    record WsClosed(WebSocket ws, int code, String reason) implements LoopEvent {}
-    record WsError(WebSocket ws, Throwable error) implements LoopEvent {}
+    record WsText(String text) implements Inbound {}
+    record WsClosed(int code, String reason) implements Inbound {}
+    record WsError(Throwable error) implements Inbound {}
 
-    private static boolean send(java.util.function.Supplier<CompletableFuture<WebSocket>> action) {
-        try {
-            action.get().get(10, TimeUnit.SECONDS);
-            return true;
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            return false;
-        } catch (Exception failed) {
-            return false;
+    /** One write budget per live stream, including an in-flight write when close begins. */
+    static final class Writer {
+        private final CompletableFuture<Long> drainDeadline = new CompletableFuture<>();
+
+        void beginDrain(long deadlineNanos) {
+            drainDeadline.complete(deadlineNanos);
+        }
+
+        private boolean send(java.util.function.Supplier<CompletableFuture<WebSocket>> action) {
+            return send(action, System.nanoTime() + TimeUnit.SECONDS.toNanos(10));
+        }
+
+        private boolean send(java.util.function.Supplier<CompletableFuture<WebSocket>> action, long limit) {
+            long start = System.nanoTime();
+            long timeout = Math.min(TimeUnit.SECONDS.toNanos(10), limit - start);
+            if (timeout <= 0) return false;
+            Long deadline = drainDeadline.getNow(null);
+            if (deadline != null && deadline - start <= 0) return false;
+            try {
+                var sent = action.get();
+                if (!sent.isDone() && deadline == null) {
+                    CompletableFuture.anyOf(sent, drainDeadline).get(timeout, TimeUnit.NANOSECONDS);
+                }
+                long now = System.nanoTime();
+                long remaining = Math.min(timeout - (now - start), drainDeadline.getNow(start + timeout) - now);
+                sent.get(remaining, TimeUnit.NANOSECONDS);
+                return true;
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
+            } catch (Exception failed) {
+                return false;
+            }
+        }
+
+        boolean binary(WebSocket ws, byte[] data) {
+            return send(() -> ws.sendBinary(ByteBuffer.wrap(data), true));
+        }
+
+        boolean binary(WebSocket ws, byte[] data, long replayDeadline) {
+            return send(() -> ws.sendBinary(ByteBuffer.wrap(data), true), replayDeadline);
+        }
+
+        boolean text(WebSocket ws, String text) {
+            return send(() -> ws.sendText(text, true));
         }
     }
 
-    static boolean sendBinarySync(WebSocket ws, byte[] data) {
-        return send(() -> ws.sendBinary(ByteBuffer.wrap(data), true));
-    }
-
-    static boolean sendTextSync(WebSocket ws, String text) {
-        return send(() -> ws.sendText(text, true));
-    }
-
-    static void closeQuietly(WebSocket ws) {
-        if (ws == null) return;
+    private static void closeQuietly(WebSocket ws) {
         try {
             if (!ws.isOutputClosed()) {
                 ws.sendClose(WebSocket.NORMAL_CLOSURE, "").get(1, TimeUnit.SECONDS);
             }
+            if (ws.isInputClosed()) return;
         } catch (Exception ignored) {
             if (ignored instanceof InterruptedException) Thread.currentThread().interrupt();
-            try {
-                ws.abort();
-            } catch (Exception ignored2) {
-                // ignore
-            }
+        }
+        // Flushing a close frame only closes output. Do not leave a peer that
+        // ignores it holding the socket and callback graph indefinitely.
+        abortQuietly(ws);
+    }
+
+    private static void abortQuietly(WebSocket ws) {
+        try {
+            ws.abort();
+        } catch (RuntimeException ignored) {
+            // Best effort, including late completion of an abandoned upgrade.
         }
     }
 
-    static WebSocket connectWebSocket(
-            HttpClient http,
-            String url,
-            WebSocket.Listener listener,
-            Duration timeout
-    ) {
-        CompletableFuture<WebSocket> future = http.newWebSocketBuilder()
-                .connectTimeout(timeout)
-                .buildAsync(URI.create(url), listener);
-        return awaitWebSocketFuture(future, timeout.toMillis() + 2000L);
-    }
-
-    static WebSocket awaitWebSocketFuture(CompletableFuture<WebSocket> future, long timeoutMs) {
+    static WebSocket awaitWebSocketFuture(CompletableFuture<WebSocket> future, long timeoutNanos) {
         try {
-            return future.get(timeoutMs, TimeUnit.MILLISECONDS);
+            return future.get(timeoutNanos, TimeUnit.NANOSECONDS);
         } catch (InterruptedException | TimeoutException e) {
             // thenAccept also covers a successful completion racing the timeout.
-            future.thenAccept(WebSocketTransport::closeQuietly);
+            future.thenAccept(WebSocketTransport::abortQuietly);
             boolean interrupted = e instanceof InterruptedException;
             if (interrupted) Thread.currentThread().interrupt();
             throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
@@ -96,38 +125,82 @@ final class WebSocketTransport {
         }
     }
 
-    static String buildWsAttachUrl(String wsUrl, String token, long ack) {
+    static String buildWsAttachUrl(String wsUrl, String token, long ack, long imageBase, long elapsedMs) {
         if (wsUrl == null || (!wsUrl.startsWith("ws://") && !wsUrl.startsWith("wss://"))) {
             throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
-                    "invalid ws_url '" + wsUrl + "'");
+                    "invalid ws_url: expected ws:// or wss://");
         }
-        String encToken = URLEncoder.encode(token != null ? token : "", StandardCharsets.UTF_8).replace("+", "%20");
-        String sep = wsUrl.contains("?") ? "&" : "?";
-        return wsUrl + sep + "token=" + encToken + "&ack=" + ack;
+        // A fragment may otherwise be swallowed when stripping a stale token.
+        if (wsUrl.indexOf('#') >= 0) throw new IllegalArgumentException("invalid ws_url");
+        int start = wsUrl.indexOf('?');
+        StringBuilder url = new StringBuilder(start < 0 ? wsUrl : wsUrl.substring(0, start)).append('?');
+        if (start >= 0) {
+            for (String part : wsUrl.substring(start + 1).split("&")) {
+                if (part.isEmpty()) continue;
+                int equals = part.indexOf('=');
+                String key;
+                try {
+                    key = URLDecoder.decode(equals < 0 ? part : part.substring(0, equals), StandardCharsets.UTF_8);
+                } catch (IllegalArgumentException invalid) {
+                    throw new IllegalArgumentException("invalid ws_url");
+                }
+                switch (key) {
+                    case "token", "ack", "image_base", "image_elapsed_ms" -> { }
+                    default -> url.append(part).append('&');
+                }
+            }
+        }
+        url.append("token=").append(URLEncoder.encode(token != null ? token : "", StandardCharsets.UTF_8)
+                .replace("+", "%20")).append("&ack=").append(ack);
+        if (imageBase > 0) {
+            url.append("&image_base=").append(imageBase).append("&image_elapsed_ms=").append(elapsedMs);
+        }
+        return url.toString();
     }
 
-    record Attachment(WebSocket socket, long ack, StreamListener listener) {}
+    record Attachment(WebSocket socket, long ack, StreamListener listener) implements AutoCloseable {
+        // A failed transport must not spend the reconnect budget flushing a close frame.
+        void discard() {
+            listener.dispose();
+            abortQuietly(socket);
+        }
+
+        @Override
+        public void close() {
+            listener.dispose();
+            closeQuietly(socket);
+        }
+    }
 
     // Stage subsequent events until the worker has accepted the socket. An ack and
-    // the first result may both arrive before connectWebSocket returns.
+    // the first result may both arrive before the upgrade future completes.
     static Attachment connectAndAwaitAck(HttpClient http, String url, long deadline, boolean resume) {
         StreamListener listener = new StreamListener();
-        long budget = Math.min(OpenWatchClient.WS_CONNECT_TIMEOUT.toNanos(), deadline - System.nanoTime());
+        long now = System.nanoTime();
+        long budget = Math.min(OpenWatchClient.WS_CONNECT_TIMEOUT.toNanos(), deadline - now);
         if (budget <= 0) throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "attach timeout");
-        WebSocket ws = connectWebSocket(http, url, listener, Duration.ofNanos(budget));
+        long attachDeadline = now + budget;
+        CompletableFuture<WebSocket> future;
+        try {
+            future = http.newWebSocketBuilder()
+                    .connectTimeout(Duration.ofNanos(budget))
+                    .buildAsync(URI.create(url), listener);
+        } catch (IllegalArgumentException invalid) {
+            // URI exceptions include the entire signed URL, even in the cause.
+            throw new IllegalArgumentException("invalid ws_url");
+        }
+        WebSocket ws = null;
         boolean accepted = false;
         try {
+            ws = awaitWebSocketFuture(future, attachDeadline - System.nanoTime());
             while (true) {
-                long remaining = deadline - System.nanoTime();
-                LoopEvent first = remaining <= 0 ? null : listener.staging.poll(remaining, TimeUnit.NANOSECONDS);
+                long remaining = attachDeadline - System.nanoTime();
+                Inbound first = remaining <= 0 ? null : listener.poll(remaining);
                 if (first == null) {
                     throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
                             "timed out waiting for initial server ack");
                 }
                 if (first instanceof WsClosed close) {
-                    if (resume && CloseCodes.classify(close.code()) == CloseCodes.CloseAction.CLEAN_END) {
-                        return null;
-                    }
                     throw OpenWatchException.fromWsClose(close.code(), close.reason());
                 }
                 if (first instanceof WsError failure) {
@@ -147,7 +220,7 @@ final class WebSocketTransport {
                             throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
                                     "stream ended before initial ack");
                         }
-                        case "error", "result" -> throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                        case "result" -> throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
                                 "unexpected message before initial ack: " + message.type());
                         default -> { /* Ignore extensions during attach. */ }
                     }
@@ -158,90 +231,130 @@ final class WebSocketTransport {
             throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
                     "interrupted waiting for initial server ack", e);
         } finally {
-            if (!accepted) closeQuietly(ws);
+            if (!accepted) {
+                listener.dispose();
+                if (ws != null) abortQuietly(ws);
+            }
         }
     }
 
-    static final class StreamListener implements WebSocket.Listener {
+    static final class StreamListener implements WebSocket.Listener, LoopEvent {
         // Listener callbacks update read activity even when the delivery queue is busy.
         private volatile long lastRead = System.nanoTime();
         private long lastPing = lastRead;
 
-        boolean heartbeat(WebSocket socket, long now) {
+        boolean heartbeat(WebSocket socket, long now, Writer writer) {
             if (now - lastRead >= TimeUnit.SECONDS.toNanos(30)) return false;
             if (now - lastPing < TimeUnit.SECONDS.toNanos(15)) return true;
             lastPing = now;
-            return send(() -> socket.sendPing(ByteBuffer.allocate(0)));
+            return writer.send(() -> socket.sendPing(ByteBuffer.allocate(0)));
         }
 
-        private final StringBuilder textBuf = new StringBuilder();
-        private final LinkedBlockingQueue<LoopEvent> staging = new LinkedBlockingQueue<>();
-        private LinkedBlockingQueue<LoopEvent> target = staging;
+        private StringBuilder textBuf = new StringBuilder();
+        private volatile boolean disposed;
+        // Each attachment owns its input. One wake-up in the command queue is
+        // enough regardless of how many messages are waiting for this socket.
+        private final LinkedBlockingQueue<Inbound> inbox = new LinkedBlockingQueue<>();
+        private BlockingQueue<LoopEvent> target;
 
-        void bindTarget(LinkedBlockingQueue<LoopEvent> realTarget) {
-            synchronized (this) {
-                this.target = realTarget;
-                LoopEvent drained;
-                while ((drained = staging.poll()) != null) {
-                    realTarget.offer(drained);
-                }
+        synchronized void dispose() {
+            disposed = true;
+            target = null;
+            inbox.clear();
+            textBuf = null;
+        }
+
+        synchronized void bindTarget(BlockingQueue<LoopEvent> target) {
+            if (disposed) return;
+            this.target = target;
+            if (!inbox.isEmpty()) target.offer(this);
+        }
+
+        private synchronized void emit(Inbound event) {
+            if (disposed) return;
+            boolean wake = inbox.isEmpty();
+            inbox.offer(event);
+            if (wake && target != null) target.offer(this);
+        }
+
+        synchronized Inbound next() {
+            Inbound event = inbox.poll();
+            if (!inbox.isEmpty()) target.offer(this);
+            return event;
+        }
+
+        // A failed write may race the last result and close callback. At the deadline
+        // consume a finite snapshot so a busy peer cannot extend the wait.
+        void drainAfterFailure(long deadline, Predicate<Inbound> dispatch) throws InterruptedException {
+            while (true) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) break;
+                Inbound event = poll(remaining);
+                if (event == null) break;
+                if (!dispatch.test(event)) return;
+            }
+            var pending = new ArrayList<Inbound>();
+            inbox.drainTo(pending);
+            for (Inbound event : pending) {
+                if (!dispatch.test(event)) return;
             }
         }
 
-        private void emit(LoopEvent ev) {
-            synchronized (this) {
-                target.offer(ev);
-            }
+        private Inbound poll(long timeoutNanos) throws InterruptedException {
+            return inbox.poll(timeoutNanos, TimeUnit.NANOSECONDS);
         }
 
         @Override
         public void onOpen(WebSocket webSocket) {
-            webSocket.request(1);
+            requestNext(webSocket);
         }
 
         @Override
         public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
-            lastRead = System.nanoTime();
-            textBuf.append(data);
-            if (last) {
-                String complete = textBuf.toString();
-                textBuf.setLength(0);
-                emit(new WsText(webSocket, complete));
+            synchronized (this) {
+                if (disposed) return null;
+                textBuf.append(data);
+                if (last) {
+                    emit(new WsText(textBuf.toString()));
+                    textBuf.setLength(0);
+                }
             }
-            webSocket.request(1);
+            requestNext(webSocket);
             return null;
+        }
+
+        private void requestNext(WebSocket socket) {
+            lastRead = System.nanoTime();
+            if (!disposed) socket.request(1);
         }
 
         @Override
         public CompletionStage<?> onBinary(WebSocket webSocket, ByteBuffer data, boolean last) {
-            lastRead = System.nanoTime();
-            webSocket.request(1);
+            requestNext(webSocket);
             return null;
         }
 
         @Override
         public CompletionStage<?> onPing(WebSocket webSocket, ByteBuffer message) {
-            lastRead = System.nanoTime();
-            webSocket.request(1);
+            requestNext(webSocket);
             return null;
         }
 
         @Override
         public CompletionStage<?> onPong(WebSocket webSocket, ByteBuffer message) {
-            lastRead = System.nanoTime();
-            webSocket.request(1);
+            requestNext(webSocket);
             return null;
         }
 
         @Override
         public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-            emit(new WsClosed(webSocket, statusCode, reason));
+            emit(new WsClosed(statusCode, reason));
             return null;
         }
 
         @Override
         public void onError(WebSocket webSocket, Throwable error) {
-            emit(new WsError(webSocket, error));
+            emit(new WsError(error));
         }
     }
 }

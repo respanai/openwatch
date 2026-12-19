@@ -13,6 +13,9 @@ func TestBoundedQueueDrainsAndBroadcasts(t *testing.T) {
 		q.push(&i)
 	}
 	q.close(nil)
+	if v, err := q.recv(context.Background()); err != ErrResultOverflow || v != nil {
+		t.Fatalf("expected overflow before retained results, got %v %v", v, err)
+	}
 	for i := 1; i <= 2; i++ {
 		v, err := q.recv(context.Background())
 		if err != nil || *v != i {

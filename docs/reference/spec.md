@@ -62,6 +62,21 @@ lack `client_seq`. Image input is not replayed.
 After sending `end`, read through all queued results. An abnormal WebSocket
 closure before `ended` surfaces as a terminal transport error after those results.
 
+## Failures and retries
+
+All six SDKs use the [HTTP error categories](../../spec/protocol/http_errors.json)
+and [WebSocket close actions](../../spec/protocol/close_codes.json). Native exception
+and enum names vary across SDKs. HTTP 429, 500, 502, 503 and 504 are retryable.
+Other 5xx statuses, including 520, report a server error without automatic retry.
+Stream creation retries only 429 and 503 with the same idempotency key.
+Stream deletion makes one best-effort attempt.
+
+A server error before the initial acknowledgement or during reattachment
+preserves its cause, including exhausted credits. Closing during reconnect
+with unsent frames or a failed image write reports a transport failure.
+Closing a socket does not confirm that the gateway processed an image.
+A drain timeout leaves the stream in the failed state.
+
 ## Reading results and events
 
 A receive deadline only limits the current read. Zero checks for an immediately

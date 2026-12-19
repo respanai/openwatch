@@ -485,7 +485,7 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
     }
   });
 
-  it("keeps AbortController active across body read and enforces answer schema + default confidence 0.0", async () => {
+  it("keeps AbortController active across body read and enforces answer schema + explicit zero confidence", async () => {
     // Part 1: stalled HTTP response body times out cleanly.
     const stallSrv = http.createServer((_req, res) => {
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -514,7 +514,7 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
       stallSrv.close();
     }
 
-    // Part 2: missing confidence defaults to 0.0 (does not bypass min_conf) & wrong answer shape fails with fatal_protocol.
+    // Part 2: zero confidence is preserved (does not bypass min_conf) & wrong answer shape fails with fatal_protocol.
     let frameCount = 0;
     const srv = http.createServer((req, res) => {
       if (req.method === "POST" && req.url === "/v1/streams") {
@@ -555,14 +555,14 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
         const { seq } = decodeFrame(new Uint8Array(msg));
         frameCount += 1;
         if (frameCount === 1) {
-          // Missing confidence -> must default to 0.0 and be gated by min_conf: 0.5.
+          // Explicit zero confidence must be preserved and be gated by min_conf: 0.5.
           sendWsFrame(
             socket,
             0x1,
             JSON.stringify({
               type: "result",
               seq,
-              answers: [{ question: "door", value: { yes_no: true } }],
+              answers: [{ question: "door", value: { yes_no: true }, confidence: 0 }],
             }),
           );
         } else {
@@ -592,7 +592,7 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
       stream.sendVp9(syntheticVp9Keyframe(320, 240));
       const r0 = await stream.receive(3000);
       expect(r0?.answers?.[0]?.confidence).toBe(0.0);
-      // Because confidence defaulted to 0.0 < min_conf (0.5), state did NOT activate.
+      // Because confidence is 0.0 < min_conf (0.5), state did NOT activate.
       expect(stream.values.door).toBeNull();
 
       stream.sendVp9(syntheticVp9Delta());

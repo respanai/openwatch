@@ -58,6 +58,7 @@ describe("createOpenWatchProxy", () => {
       }),
     );
     expect(response.status).toBe(200);
+    expect(upstream[0]!.redirect).toBe("manual");
     expect(await upstream[0]!.text()).toBe(body);
     expect(upstream[0]!.headers.get("idempotency-key")).toBe("create-1");
     expect(upstream[0]!.headers.get("authorization")).toBe("Bearer " + API_KEY);
@@ -168,6 +169,30 @@ describe("createOpenWatchProxy", () => {
     );
     expect(res.status).toBe(413);
     expect(upstream).toHaveLength(0);
+  });
+
+  it.each([200, 404])("forwards DELETE %i headers before a stalled body", async (status) => {
+    const cancel = vi.fn();
+    const { proxy } = setup({
+      timeout: 0.2,
+      fetch: async (_input, init) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("{"));
+              init?.signal?.addEventListener("abort", () => controller.error(init.signal?.reason));
+            },
+            cancel,
+          }),
+          { status },
+        ),
+    });
+    const response = await proxy.DELETE(
+      new Request(APP + "/api/span03/v1/streams/s", { method: "DELETE" }),
+    );
+    expect(response.status).toBe(status);
+    await response.body?.cancel();
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   it("reports an unreachable upstream", async () => {

@@ -208,6 +208,7 @@ class ReplayBuffer:
         self._max_bytes = max(1, int(max_bytes))
         self._max_frames = max(1, int(max_frames))
         self._next_seq = 0
+        self._attempted = 0
         self._server_ack = 0
         self._client_ack = 0
         self._awaiting_keyframe = False
@@ -219,6 +220,29 @@ class ReplayBuffer:
     @property
     def client_ack(self) -> int:
         return self._client_ack
+
+    @property
+    def has_pending(self) -> bool:
+        return self._next_seq > max(self._server_ack, self._client_ack)
+
+    def retained_timestamp(self, seq: int) -> int | None:
+        """An oversized replay window can outlive the recent timestamp cache."""
+        if not self._frames:
+            return None
+        index = seq - self._frames[0].seq
+        if 0 <= index < len(self._frames):
+            frame = self._frames[index]
+            if frame.seq == seq:
+                return frame.t_ms
+        return None
+
+    def resume(self, ack: int) -> list[BufferedFrame]:
+        """Apply the attachment ACK and reject gaps before selecting a replay batch."""
+        self.apply_server_ack(ack)
+        first = self._frames[0].seq if self._frames else self._attempted
+        if first > max(self._server_ack, self._client_ack):
+            raise OpenWatchError("VP9 replay history exhausted", code="transport")
+        return self.frames_from(ack)
 
     @property
     def total_bytes(self) -> int:
@@ -233,24 +257,32 @@ class ReplayBuffer:
 
     def push(self, vp9: bytes, t_ms: int = 0) -> int:
         """Validate and buffer one VP9 frame, returning its assigned ``seq``."""
+        frame = self.reserve(vp9, t_ms)
+        self.retain(frame)
+        return frame.seq
+
+    def reserve(self, vp9: bytes, t_ms: int) -> BufferedFrame:
+        """Assign a position without evicting frames needed for a pending reconnect."""
         info = parse_vp9_header(vp9)
         if self._next_seq == 0 and not info.is_keyframe:
             raise OpenWatchError(
                 "the first VP9 frame (seq=0) must be a keyframe",
                 code="invalid_vp9",
             )
-        seq = self._next_seq
+        frame = BufferedFrame(self._next_seq, info.is_keyframe, bytes(vp9), t_ms)
         self._next_seq += 1
-        if info.is_keyframe:
+        return frame
+
+    def retain(self, frame: BufferedFrame) -> None:
+        """Transfer a dequeued frame to replay before attempting its first write."""
+        self._attempted = frame.seq + 1
+        if frame.is_keyframe:
             self._awaiting_keyframe = False
         elif self._awaiting_keyframe:
-            return seq
-        self._total_bytes += len(vp9)
-        self._frames.append(
-            BufferedFrame(seq=seq, is_keyframe=info.is_keyframe, vp9=vp9, t_ms=t_ms)
-        )
+            return
+        self._total_bytes += len(frame.vp9)
+        self._frames.append(frame)
         self._enforce_caps()
-        return seq
 
     def record_result_received(self, seq: int) -> None:
         """Advance ``client_ack`` monotonically to ``max(client_ack, seq + 1)``."""
@@ -298,10 +330,14 @@ class ReplayBuffer:
                     break
         return list(self._frames)[start_idx:]
 
+    def clear_frames(self) -> None:
+        self._frames.clear()
+        self._total_bytes = 0
+
     def _enforce_caps(self) -> None:
-        while (self._total_bytes > self._max_bytes or len(self._frames) > self._max_frames) and len(
-            self._frames
-        ) > 1:
+        while self._frames and (
+            self._total_bytes > self._max_bytes or len(self._frames) > self._max_frames
+        ):
             next_kf_idx: int | None = None
             for idx in range(1, len(self._frames)):
                 if self._frames[idx].is_keyframe:
@@ -315,8 +351,7 @@ class ReplayBuffer:
                 # A single GOP exceeded the buffer cap. Evicting only its head keyframe
                 # would leave undecodable delta frames at the head, so clear the GOP and wait
                 # for the next keyframe before buffering again.
-                self._frames.clear()
-                self._total_bytes = 0
+                self.clear_frames()
                 self._awaiting_keyframe = True
                 break
 
