@@ -10,7 +10,7 @@ namespace openwatch {
 
 class ReconnectWindow {
     using Clock = std::chrono::steady_clock;
-    std::chrono::seconds hold_;
+    Clock::duration hold_;
     std::chrono::milliseconds delay_{};
     std::optional<Clock::time_point> attached_ = Clock::now();
     std::optional<Clock::time_point> deadline_;
@@ -18,9 +18,10 @@ class ReconnectWindow {
     uint64_t server_ = 0;
 
 public:
-    explicit ReconnectWindow(uint64_t seconds) {
+    explicit ReconnectWindow(double seconds) {
         const auto max_seconds = std::chrono::duration_cast<std::chrono::seconds>(Clock::duration::max());
-        hold_ = std::chrono::seconds(std::clamp<uint64_t>(seconds, 1, max_seconds.count()));
+        const auto bounded = std::clamp(seconds == 0 ? 1.0 : seconds, 0.0, static_cast<double>(max_seconds.count()));
+        hold_ = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(bounded));
     }
 
     void begin(const ReplayBuffer& replay) {

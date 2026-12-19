@@ -29,7 +29,7 @@ func TestDroppedFramesDoNotWrap(t *testing.T) {
 
 func TestLargeReconnectWindow(t *testing.T) {
 	for _, seconds := range []uint64{10_000_000_000, ^uint64(0)} {
-		w := newReconnectWindow(seconds)
+		w := newReconnectWindow(float64(seconds))
 		replay := newReplayBuffer(1048576, 1)
 		w.begin(replay)
 		if time.Until(w.deadline) < time.Hour {

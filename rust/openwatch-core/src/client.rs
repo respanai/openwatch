@@ -899,7 +899,7 @@ mod tests {
             id: "test".into(),
             token: "secret-token".into(),
             ws_url: "wss://example.com/?token=secret-query".into(),
-            hold_seconds: 60,
+            hold_seconds: 60.0,
         };
         assert!(!format!("{client:?} {response:?}").contains("secret-"));
     }

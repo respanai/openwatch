@@ -9,14 +9,15 @@ import (
 
 // Sentinel errors returned by the OpenWatch SDK.
 var (
-	ErrClosed         = errors.New("openwatch: stream closed")
-	ErrInvalidVP9     = errors.New("openwatch: invalid VP9 frame")
-	ErrInvalidConfig  = errors.New("openwatch: invalid configuration")
-	ErrTransport      = errors.New("openwatch: transport error")
-	ErrProtocol       = errors.New("openwatch: protocol error")
-	ErrResultOverflow = errors.New("openwatch: unread results were evicted")
-	ErrQueueFull      = errors.New("openwatch: outbound queue full")
-	ErrFrameSkipped   = errors.New("openwatch: frame skipped by max_fps pacing")
+	ErrClosed          = errors.New("openwatch: stream closed")
+	ErrInvalidVP9      = errors.New("openwatch: invalid VP9 frame")
+	ErrInvalidConfig   = errors.New("openwatch: invalid configuration")
+	ErrTransport       = errors.New("openwatch: transport error")
+	ErrProtocol        = errors.New("openwatch: protocol error")
+	ErrReplayExhausted = fmt.Errorf("%w: VP9 replay history exhausted", ErrTransport)
+	ErrResultOverflow  = errors.New("openwatch: unread results were evicted")
+	ErrQueueFull       = errors.New("openwatch: outbound queue full")
+	ErrFrameSkipped    = errors.New("openwatch: frame skipped by max_fps pacing")
 )
 
 // ErrorType is the canonical cross-SDK error category defined in spec/protocol/http_errors.json.

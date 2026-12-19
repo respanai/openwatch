@@ -88,6 +88,7 @@ impl ErrorCode {
 }
 
 #[derive(Debug, Clone, Error)]
+#[non_exhaustive]
 pub enum OpenWatchError {
     #[error("[{status:?} {code:?}] {message}")]
     Api {

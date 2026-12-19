@@ -184,7 +184,7 @@ ReceivedFrame parse_result(nlohmann::json fields) {
     }
     auto& error = fields["error"];
     if (!error.is_null() && !error.is_string()) error = error.dump();
-    if (!fields.contains("answers") && !error.is_null()) fields["answers"] = nlohmann::json::array();
+    if (fields["answers"].is_null() && !error.is_null()) fields["answers"] = nlohmann::json::array();
     if (!fields["answers"].is_array()) throw OpenWatchError(ErrorCode::Protocol, "expected answers array");
     FrameResult frame{};
     frame.seq = fields.at("seq");
@@ -254,17 +254,10 @@ CreateStreamResponse detail::parse_created(const nlohmann::json& j) {
         throw OpenWatchError(ErrorCode::InvalidConfig, "invalid ws_url");
     }
     out.token = j.at("token").get<std::string>();
-    if (j.contains("hold_seconds") && j["hold_seconds"].is_number_unsigned()) {
-        out.hold_seconds = j["hold_seconds"].get<uint64_t>();
-    } else if (j.contains("hold_seconds") && j["hold_seconds"].is_number_float()) {
-        const auto seconds = j["hold_seconds"].get<double>();
-        out.hold_seconds = seconds >= 0 && seconds < static_cast<double>(UINT64_MAX)
-            ? static_cast<uint64_t>(seconds) : DEFAULT_HOLD_SECONDS;
-    } else if (j.contains("hold_seconds") && j["hold_seconds"].is_number_integer()) {
-        int64_t v = j["hold_seconds"].get<int64_t>();
-        out.hold_seconds = v > 0 ? static_cast<uint64_t>(v) : DEFAULT_HOLD_SECONDS;
-    } else {
-        out.hold_seconds = DEFAULT_HOLD_SECONDS;
+    if (const auto hold = j.find("hold_seconds"); hold != j.end()) {
+        if (!hold->is_number() || hold->get<double>() < 0)
+            throw OpenWatchError(ErrorCode::Protocol, "invalid hold_seconds");
+        out.hold_seconds = hold->get<double>();
     }
     return out;
 }

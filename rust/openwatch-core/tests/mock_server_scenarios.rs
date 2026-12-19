@@ -550,6 +550,7 @@ async fn mock_scenario_malformed_message_fails_with_protocol_error_p2() {
         "invalid_ack_seq",
         "malformed_message",
         "wrong_answer_kind",
+        "missing_payload",
         "missing_confidence",
         "ambiguous_answer",
         "server_error",

@@ -749,7 +749,7 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		}
 	})
 
-	for _, scenario := range []string{"invalid_ack_seq", "malformed_message", "wrong_answer_kind", "ambiguous_answer", "server_error", "missing_confidence"} {
+	for _, scenario := range []string{"invalid_ack_seq", "malformed_message", "wrong_answer_kind", "ambiguous_answer", "server_error", "missing_payload", "missing_confidence"} {
 		t.Run(scenario, func(t *testing.T) {
 			ms.reset(t)
 			client := newClient(t)

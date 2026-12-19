@@ -329,37 +329,32 @@ func validateAnswerKind(expected KindType, ans Answer) error {
 
 // CreateStreamResponse is the HTTP 201 response from POST /v1/streams.
 type CreateStreamResponse struct {
-	ID          string `json:"id"`
-	WSURL       string `json:"ws_url"`
-	Token       string `json:"token"`
-	HoldSeconds uint64 `json:"hold_seconds"`
+	ID          string  `json:"id"`
+	WSURL       string  `json:"ws_url"`
+	Token       string  `json:"token"`
+	HoldSeconds float64 `json:"hold_seconds"`
 }
 
 // Keep the token and signed URL out of diagnostic output without changing wire JSON.
 func (r CreateStreamResponse) String() string {
-	return fmt.Sprintf("openwatch.CreateStreamResponse{ID:%q, HoldSeconds:%d}", r.ID, r.HoldSeconds)
+	return fmt.Sprintf("openwatch.CreateStreamResponse{ID:%q, HoldSeconds:%g}", r.ID, r.HoldSeconds)
 }
 
 func (r CreateStreamResponse) GoString() string { return r.String() }
 func (r CreateStreamResponse) LogValue() slog.Value {
-	return slog.GroupValue(slog.String("id", r.ID), slog.Uint64("hold_seconds", r.HoldSeconds))
+	return slog.GroupValue(slog.String("id", r.ID), slog.Float64("hold_seconds", r.HoldSeconds))
 }
 
 // UnmarshalJSON decodes CreateStreamResponse defaulting HoldSeconds to 60 if omitted.
 func (r *CreateStreamResponse) UnmarshalJSON(data []byte) error {
 	type alias CreateStreamResponse
-	var decoded alias
-	aux := struct {
-		*alias
-		Hold float64 `json:"hold_seconds"`
-	}{&decoded, float64(defaultHoldSeconds)}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	decoded := alias{HoldSeconds: float64(defaultHoldSeconds)}
+	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
-	if aux.Hold < 0 || aux.Hold >= 1<<64 {
+	if decoded.HoldSeconds < 0 {
 		return fmt.Errorf("invalid hold_seconds")
 	}
-	decoded.HoldSeconds = uint64(aux.Hold)
 	*r = CreateStreamResponse(decoded)
 	return nil
 }
@@ -815,6 +810,8 @@ func parseServerMsg(data []byte) (*serverMsg, error) {
 				answers = append(answers, ans)
 			}
 			msg.Answers = answers
+		} else if isJSONNull(obj["error"]) {
+			return nil, fmt.Errorf("%w: result requires answers or error", ErrProtocol)
 		}
 
 		if errRaw, ok := obj["error"]; ok {

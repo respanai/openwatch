@@ -197,6 +197,24 @@ async def test_malformed_create(mock_server_url: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_closing_pending_results_does_not_consume_next_frame(mock_server_url: str) -> None:
+    async with (
+        OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
+        await client.connect(questions=_default_questions()) as stream,
+    ):
+        results = stream.results()
+        pending = asyncio.create_task(results.__anext__())
+        await asyncio.sleep(0)
+        await results.aclose()
+        with pytest.raises(StopAsyncIteration):
+            await pending
+        await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
+        result = await stream.receive(wait_s=3)
+        assert result is not None
+        assert result["seq"] == 0
+
+
+@pytest.mark.asyncio
 async def test_received_results_do_not_replace_a_missing_replay_keyframe(
     mock_server_url: str,
 ) -> None:
@@ -649,6 +667,7 @@ async def test_mock_scenario_bad_answer_p2(mock_server_url: str) -> None:
         "wrong_answer_kind",
         "ambiguous_answer",
         "server_error",
+        "missing_payload",
         "missing_confidence",
     ],
 )

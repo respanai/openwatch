@@ -632,6 +632,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   it.each([
     ["malformed_message", "fatal_protocol"],
     ["wrong_answer_kind", "fatal_protocol"],
+    ["missing_payload", "fatal_protocol"],
     ["missing_confidence", "fatal_protocol"],
     ["ambiguous_answer", "fatal_protocol"],
     ["server_error", "protocol_error"],

@@ -498,7 +498,7 @@ public final class Protocol {
     /**
      * {@code POST /v1/streams} HTTP 201 response.
      */
-    public record CreateStreamResponse(String id, String wsUrl, String token, long holdSeconds) {
+    public record CreateStreamResponse(String id, String wsUrl, String token, double holdSeconds) {
         @Override
         public String toString() {
             return "CreateStreamResponse[id=" + id + ", holdSeconds=" + holdSeconds + "]";
@@ -517,6 +517,9 @@ public final class Protocol {
             String wsUrl = Json.asString(map.get("ws_url"));
             String token = Json.asString(map.get("token"));
             Double hold = Json.asDouble(map.get("hold_seconds"));
+            if (map.containsKey("hold_seconds") && (hold == null || hold < 0)) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL, "invalid hold_seconds");
+            }
             if (!validId(id) || wsUrl == null || token == null || token.isBlank()) {
                 throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
                         "invalid create_stream response: missing id, ws_url, or token");
@@ -524,7 +527,7 @@ public final class Protocol {
             if (wsUrl.isBlank()) {
                 throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "invalid ws_url");
             }
-            return new CreateStreamResponse(id, wsUrl, token, hold != null && hold >= 0 ? hold.longValue() : DEFAULT_HOLD_SECONDS);
+            return new CreateStreamResponse(id, wsUrl, token, hold != null ? hold : DEFAULT_HOLD_SECONDS);
         }
     }
 
@@ -807,7 +810,10 @@ public final class Protocol {
             Object errObj = map.get("error");
             String err = errObj == null ? null : (errObj instanceof String s ? s : Json.stringify(errObj));
             List<Answer> answers = new ArrayList<>();
-            if (map.containsKey("answers") && map.get("answers") != null) {
+            if (map.get("answers") == null && err == null) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL, "result requires answers or error");
+            }
+            if (map.get("answers") != null) {
                 List<Object> rawAnswers = Json.asList(map.get("answers"));
                 if (rawAnswers == null) {
                     throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,

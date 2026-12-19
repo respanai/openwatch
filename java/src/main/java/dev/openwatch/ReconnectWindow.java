@@ -10,8 +10,8 @@ final class ReconnectWindow {
     private long client;
     private long delayMs;
 
-    ReconnectWindow(long seconds) {
-        hold = TimeUnit.SECONDS.toNanos(Math.max(1, seconds));
+    ReconnectWindow(double seconds) {
+        hold = (long) ((seconds == 0 ? 1 : seconds) * TimeUnit.SECONDS.toNanos(1));
     }
 
     long begin(ReplayBuffer replay) {

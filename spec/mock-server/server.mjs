@@ -800,6 +800,10 @@ server.on("upgrade", (req, socket) => {
             sendWsText(socket, conn, { type: "ended", reason: "out_of_credits", duration_s: 1 });
             return;
           }
+          if (rec.scenario === "missing_payload") {
+            sendWsText(socket, conn, { type: "result", seq, latency_ms: 1 });
+            return;
+          }
           if (rec.scenario === "frame_error") {
             sendWsText(socket, conn, { type: "result", seq, error: "decode failed", latency_ms: 1 });
             return;

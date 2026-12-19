@@ -1620,7 +1620,7 @@ void test_shared_mock_server_scenarios() {
         stream.close();
     }
 
-    for (const auto* scenario : {"malformed_message", "wrong_answer_kind", "ambiguous_answer", "server_error", "missing_confidence"}) {
+    for (const auto* scenario : {"malformed_message", "wrong_answer_kind", "ambiguous_answer", "server_error", "missing_payload", "missing_confidence"}) {
         auto questions = json::array({
             {{"id", "entry"}, {"text", "someone enters"}, {"type", "moment"}},
             {{"id", "door"}, {"text", "is the door open?"}, {"type", "yes_no"}}

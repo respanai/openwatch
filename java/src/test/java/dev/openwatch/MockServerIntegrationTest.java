@@ -791,7 +791,7 @@ class MockServerIntegrationTest {
 
     @Test
     void scenarioMalformedMessageFailsStreamWithProtocolErrorP2() throws Exception {
-        for (String scenario : List.of("malformed_message", "wrong_answer_kind", "ambiguous_answer", "server_error", "missing_confidence")) {
+        for (String scenario : List.of("malformed_message", "wrong_answer_kind", "ambiguous_answer", "server_error", "missing_payload", "missing_confidence")) {
             Protocol.StreamConfig config = Protocol.StreamConfig.of(
                     Protocol.Question.moment("entry", "someone enters"),
                     Protocol.Question.yesNo("door", "is the door open?")

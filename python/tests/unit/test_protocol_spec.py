@@ -7,6 +7,7 @@ Auto-discovers and executes EVERY JSON vector file in ``spec/protocol/``:
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import MappingProxyType
@@ -15,7 +16,7 @@ from typing import Any, get_args
 import pytest
 
 from fakes.vp9 import decode_frame, synthetic_vp9_delta, synthetic_vp9_keyframe
-from openwatch._delivery import DeliveryQueue, SocketInbox
+from openwatch._delivery import DeliveryIterator, DeliveryQueue, SocketInbox
 from openwatch._websocket import handshake_error
 from openwatch.api import OpenWatch
 from openwatch.errors import OpenWatchError
@@ -632,6 +633,19 @@ def test_unknown_filter_name_is_rejected() -> None:
 
 
 @pytest.mark.asyncio
+async def test_cancelled_iterator_does_not_remove_a_queued_result() -> None:
+    queue = DeliveryQueue[int](2)
+    reader = DeliveryIterator(queue)
+    task = asyncio.create_task(reader.__anext__())
+    await asyncio.sleep(0)
+    queue.push(7)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await queue.receive(0) == 7
+
+
+@pytest.mark.asyncio
 async def test_result_overflow_reports_once_before_retained_results() -> None:
     queue = DeliveryQueue[int](2)
     for i in range(4):
@@ -661,8 +675,6 @@ async def test_inbox_coalesces_only_adjacent_acks_and_preserves_close() -> None:
 
 @pytest.mark.asyncio
 async def test_inbox_keeps_last_read_on_write_failure() -> None:
-    import asyncio
-
     inbox = SocketInbox(1)
     await inbox.put(("result", {"seq": 0}))
     blocked = asyncio.create_task(inbox.put(("result", {"seq": 1})))

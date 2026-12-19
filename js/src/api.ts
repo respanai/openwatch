@@ -228,6 +228,11 @@ export class OpenWatch {
       await this.deleteStreamBestEffort(id).catch(() => {});
       throw new OpenWatchError("invalid createStream ws_url or token", "transport_error");
     }
+    const hold = created.hold_seconds;
+    if (hold !== undefined && (!Number.isFinite(hold) || hold < 0)) {
+      await this.deleteStreamBestEffort(id).catch(() => {});
+      throw new OpenWatchError("invalid hold_seconds", "fatal_protocol");
+    }
     // Node's default inspection would expose both the token and signed URL.
     // The non-enumerable hook leaves JSON and object spread unchanged.
     return Object.defineProperty(

@@ -68,7 +68,7 @@ export class Stream {
     this.#ws = ws;
 
     this.retry = new ReconnectController(
-      Math.max(0, meta.holdSeconds) * 1000,
+      (meta.holdSeconds || 1) * 1000,
       meta.wsConnectTimeoutMs ?? TIMEOUTS_S.ws_connect * 1000,
     );
     this.endDrainTimeoutMs = meta.endDrainTimeoutMs ?? TIMEOUTS_S.end_drain * 1000;

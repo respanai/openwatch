@@ -648,12 +648,15 @@ fn response_structs_require_objects() {
         r#"{"id":"s","ws_url":"ws://localhost","token":"mock","future":true}"#,
     )
     .unwrap();
-    assert_eq!(created.hold_seconds, crate::protocol::DEFAULT_HOLD_SECONDS);
+    assert_eq!(
+        created.hold_seconds,
+        crate::protocol::DEFAULT_HOLD_SECONDS as f64
+    );
     let fractional = serde_json::from_str::<crate::CreateStreamResponse>(
-        r#"{"id":"s","ws_url":"ws://localhost","token":"mock","hold_seconds":37.0}"#,
+        r#"{"id":"s","ws_url":"ws://localhost","token":"mock","hold_seconds":1.9}"#,
     )
     .unwrap();
-    assert_eq!(fractional.hold_seconds, 37);
+    assert_eq!(fractional.hold_seconds, 1.9);
     assert!(serde_json::from_str::<crate::StreamStatus>(r#"{"id":"s"}"#).is_ok());
 }
 

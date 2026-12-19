@@ -396,9 +396,10 @@ def validate_server_message(
             f"result message missing or invalid 'seq': {payload.get('seq')!r}",
             code="protocol_error",
         )
-    if "answers" not in payload and payload.get("error") is not None:
-        payload["answers"] = []
     raw_answers = payload.get("answers")
+    if raw_answers is None and payload.get("error") is not None:
+        raw_answers = []
+        payload["answers"] = raw_answers
     if not isinstance(raw_answers, list):
         raise OpenWatchError("result message 'answers' must be a list", code="protocol_error")
     if (

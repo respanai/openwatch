@@ -78,9 +78,12 @@ type reconnectWindow struct {
 	server, client         uint64
 }
 
-func newReconnectWindow(seconds uint64) reconnectWindow {
-	const maxSeconds = uint64(math.MaxInt64 / time.Second)
-	hold := time.Duration(min(max(1, seconds), maxSeconds)) * time.Second
+func newReconnectWindow(seconds float64) reconnectWindow {
+	if seconds == 0 {
+		seconds = 1
+	}
+	const maxSeconds = float64(math.MaxInt64 / time.Second)
+	hold := time.Duration(min(max(0, seconds), maxSeconds) * float64(time.Second))
 	return reconnectWindow{hold: hold, lastAttached: time.Now()}
 }
 

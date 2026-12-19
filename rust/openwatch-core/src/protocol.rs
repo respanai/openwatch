@@ -269,7 +269,7 @@ wire_object! {
         pub ws_url: String,
         pub token: String,
         #[serde(default = "default_hold_seconds", deserialize_with = "hold_seconds")]
-        pub hold_seconds: u64,
+        pub hold_seconds: f64,
     }
 }
 
@@ -282,20 +282,16 @@ impl std::fmt::Debug for CreateStreamResponse {
     }
 }
 
-fn hold_seconds<'de, D: Deserializer<'de>>(decoder: D) -> std::result::Result<u64, D::Error> {
-    let number = serde_json::Number::deserialize(decoder)?;
-    if let Some(seconds) = number.as_u64() {
-        return Ok(seconds);
+fn hold_seconds<'de, D: Deserializer<'de>>(decoder: D) -> std::result::Result<f64, D::Error> {
+    let seconds = f64::deserialize(decoder)?;
+    if !seconds.is_finite() || seconds < 0.0 {
+        return Err(serde::de::Error::custom("invalid hold_seconds"));
     }
-    number
-        .as_f64()
-        .filter(|seconds| (0.0..u64::MAX as f64).contains(seconds))
-        .map(|seconds| seconds as u64)
-        .ok_or_else(|| serde::de::Error::custom("invalid hold_seconds"))
+    Ok(seconds)
 }
 
-fn default_hold_seconds() -> u64 {
-    DEFAULT_HOLD_SECONDS
+fn default_hold_seconds() -> f64 {
+    DEFAULT_HOLD_SECONDS as f64
 }
 
 wire_object! {
@@ -554,6 +550,11 @@ impl ServerMsg {
             }
             "result" => {
                 let p: ResultPayload = response_object(text, "result")?;
+                if p.answers.is_none() && p.error.is_none() {
+                    return Err(OpenWatchError::Protocol(
+                        "result requires answers or error".into(),
+                    ));
+                }
                 Ok(Self::Result {
                     seq: p.seq,
                     client_seq: p.client_seq,

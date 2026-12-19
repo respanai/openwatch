@@ -391,7 +391,10 @@ export function decodeMessage(
       }
       const seq = msg.seq;
       let answers: Answer[] = [];
-      if (msg.answers !== undefined) {
+      if (msg.answers == null && msg.error == null) {
+        throw new OpenWatchError("result requires answers or error", "fatal_protocol");
+      }
+      if (msg.answers != null) {
         if (!Array.isArray(msg.answers)) {
           throw new OpenWatchError(
             "malformed server result: answers must be an array",

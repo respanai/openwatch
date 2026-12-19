@@ -85,7 +85,7 @@ class ReconnectController:
     """Short attachments without ACK progress share their original hold window."""
 
     def __init__(self, hold: float) -> None:
-        self._hold = max(0.05, hold)
+        self._hold = hold or 1.0
         self._attached: float | None = time.monotonic()
         self._deadline: float | None = None
         self._dropped_at: float | None = None

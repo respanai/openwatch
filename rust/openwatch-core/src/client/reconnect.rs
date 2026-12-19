@@ -64,7 +64,12 @@ impl ReconnectController {
         image_write_failed: bool,
     ) -> Result<Option<WsStream>> {
         let shared = &session.shared;
-        let duration = Duration::from_secs(created.hold_seconds.max(1));
+        let duration = Duration::try_from_secs_f64(if created.hold_seconds == 0.0 {
+            1.0
+        } else {
+            created.hold_seconds
+        })
+        .map_err(|_| OpenWatchError::Protocol("hold_seconds out of range".into()))?;
         self.begin(&mut shared.lock().unwrap(), duration)?;
         'retry: while let Some(hold) = &mut self.hold {
             let deadline = hold.deadline;

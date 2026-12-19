@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from ._delivery import DeliveryQueue, InboundMessage, SocketInbox, TerminalFailure
+from ._delivery import DeliveryIterator, DeliveryQueue, InboundMessage, SocketInbox, TerminalFailure
 from ._websocket import (
     WebSocketClosed,
     WebSocketConnection,
@@ -76,24 +76,6 @@ def validate_max_fps(value: float | None) -> float | None:
     if is_finite_number(value) and value > 0:
         return float(value)
     raise OpenWatchError(f"max_fps must be finite and > 0, got {value!r}", code="invalid_config")
-
-
-class _Results(AsyncIterator[dict[str, Any]]):
-    """Keep the same iterator usable after a recoverable result overflow."""
-
-    def __init__(self, stream: Stream) -> None:
-        self._stream: Stream | None = stream
-
-    async def aclose(self) -> None:
-        self._stream = None
-
-    async def __anext__(self) -> dict[str, Any]:
-        if self._stream is None:
-            raise StopAsyncIteration
-        result = await self._stream.receive()
-        if result is None:
-            raise StopAsyncIteration
-        return result
 
 
 class Stream:
@@ -299,9 +281,9 @@ class Stream:
         """
         return await self._result_queue.receive(wait_s)
 
-    def results(self) -> AsyncIterator[dict[str, Any]]:
+    def results(self) -> DeliveryIterator[dict[str, Any]]:
         """Iterate raw results. After result_overflow, call anext again to resume."""
-        return _Results(self)
+        return DeliveryIterator(self._result_queue)
 
     async def receive_event(self, *, wait_s: float | None = None) -> SignalEvent | None:
         """Return the next event with the same timeout and end semantics as receive()."""
@@ -391,7 +373,9 @@ class Stream:
 
         def __init__(self, stream: Stream) -> None:
             self.stream = stream
-            hold = float(stream._created.get("hold_seconds", DEFAULT_HOLD_SECONDS))
+            hold = stream._created.get("hold_seconds", DEFAULT_HOLD_SECONDS)
+            if not is_finite_number(hold) or hold < 0:
+                raise ValueError("invalid hold_seconds")
             self.retry = ReconnectController(hold)
             self.last_ack = self.image_base = 0
             self.image_write_failed = False

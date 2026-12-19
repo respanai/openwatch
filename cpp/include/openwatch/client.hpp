@@ -54,7 +54,7 @@ struct CreateStreamResponse {
     std::string id;
     std::string ws_url;
     std::string token;
-    uint64_t hold_seconds = 60;
+    double hold_seconds = DEFAULT_HOLD_SECONDS;
 
     std::string to_json() const;
 };

@@ -208,7 +208,7 @@ async fn handle_conn(
                         id: id.clone(),
                         ws_url,
                         token: token.clone(),
-                        hold_seconds: opts.hold_seconds.unwrap_or(60),
+                        hold_seconds: opts.hold_seconds.unwrap_or(60) as f64,
                     };
                     streams.lock().unwrap().insert(
                         id,

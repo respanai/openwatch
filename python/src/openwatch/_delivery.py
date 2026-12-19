@@ -1,7 +1,7 @@
 import asyncio
 import dis
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import suppress
 from typing import Any, Generic, NoReturn, TypeVar, cast
 
@@ -104,6 +104,39 @@ class TerminalFailure:
             self.error.__context__ = self._context
 
 
+class DeliveryIterator(AsyncIterator[_T]):
+    """Closing a reader wakes it without consuming a result or closing the queue."""
+
+    def __init__(self, queue: "DeliveryQueue[_T]") -> None:
+        self._queue: DeliveryQueue[_T] | None = queue
+        self._reading = False
+
+    @property
+    def closed(self) -> bool:
+        return self._queue is None
+
+    async def aclose(self) -> None:
+        if self._queue is not None:
+            if self._reading:
+                self._queue.wake_readers()
+            self._queue = None
+
+    async def __anext__(self) -> _T:
+        if self._queue is None:
+            raise StopAsyncIteration
+        if self._reading:
+            raise RuntimeError("results iterator is already running")
+        self._reading = True
+        try:
+            item = await self._queue.receive(None, reader=self)
+        finally:
+            self._reading = False
+        if item is None:
+            self._queue = None
+            raise StopAsyncIteration
+        return item
+
+
 class DeliveryQueue(Generic[_T]):
     """Bound the live backlog and drain final events before surfacing terminal errors."""
 
@@ -115,6 +148,9 @@ class DeliveryQueue(Generic[_T]):
         self._ready = asyncio.Event()
         self._closed = False
         self._failure: TerminalFailure | None = None
+
+    def wake_readers(self) -> None:
+        self._ready.set()
 
     def qsize(self) -> int:
         return len(self._items)
@@ -147,13 +183,17 @@ class DeliveryQueue(Generic[_T]):
         self._failure = failure
         self._ready.set()
 
-    async def receive(self, wait_s: float | None) -> _T | None:
+    async def receive(
+        self, wait_s: float | None, *, reader: DeliveryIterator[_T] | None = None
+    ) -> _T | None:
         if not self._items and not self._closed and wait_s == 0:
             raise TimeoutError("receive timed out")
         async with asyncio.timeout(wait_s):
             while not self._items and not self._closed:
                 self._ready.clear()
                 await self._ready.wait()
+                if reader is not None and reader.closed:
+                    return None
         if self._overflow:
             self._overflow = False
             raise OpenWatchError("unread results were evicted", code="result_overflow")
