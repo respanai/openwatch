@@ -30,6 +30,7 @@ from .signals import Signal
 from .signals.verify import VerifierContext
 from .timeline import Timeline
 from .transport import (
+    ACK_EVERY_RESULTS,
     ACK_INTERVAL_S,
     DEFAULT_HOLD_SECONDS,
     END_DRAIN_TIMEOUT_S,
@@ -86,7 +87,7 @@ class Stream:
       -> ``closed`` | ``failed``)
     * VP9 header validation and keyframe-first enforcement on :meth:`send_vp9`
     * Raw JPEG/PNG/WebP forwarding for edge transcoders via :meth:`send_image`
-    * Keyframe-aligned :class:`ReplayBuffer` and periodic (~1 s) client acks
+    * Keyframe-aligned :class:`ReplayBuffer`; client acks every ~1 s or 32 results, and before end
     * Reconnect replay without duplicating queued frames or duplicate results
     * Persistent ``hold_seconds`` reconnect deadline and fail-fast on fatal close codes
     * Bounded queues (1024) preserving terminal ``StateEnded`` events and errors
@@ -481,11 +482,25 @@ class Stream:
                     return
                 await inbox.put(raw)
 
-        async def _deliver(self, inbox: asyncio.Queue[str | bytes | Exception]) -> bool:
+        async def _deliver(self, inbox: asyncio.Queue[str | bytes | Exception]) -> bool | None:
+            """Return like ``_read``; ``None`` means an ack is due before reading on."""
             while True:
                 outcome = await self._read(await inbox.get())
                 if outcome is not None:
                     return outcome
+                if self.stream.client_ack - self.last_ack >= ACK_EVERY_RESULTS:
+                    return None
+
+        async def _ack(self, ws: WebSocketConnection) -> bool:
+            """Send the ack cursor if it moved; ``False`` if the socket failed."""
+            ack = self.stream.client_ack
+            if ack > self.last_ack:
+                try:
+                    await ws.send_text(json.dumps({"type": "ack", "seq": ack}))
+                except Exception:
+                    return False
+                self.last_ack = ack
+            return True
 
         async def _read(self, raw: str | bytes | Exception) -> bool | None:
             """Return True for retry, False for clean end, None for more messages."""
@@ -535,11 +550,19 @@ class Stream:
                         pending.add(command)
                     done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
                     if delivery in done:
-                        return delivery.result()
+                        outcome = delivery.result()
+                        if outcome is not None:
+                            return outcome
+                        if not await self._ack(ws):
+                            return True
+                        delivery = asyncio.create_task(self._deliver(inbox))
                     if command is not None and command in done:
                         cmd = command.result()
                         command = None
                         if isinstance(cmd, _OutboundEnd):
+                            # The final ack covers every result read so far.
+                            if not await self._ack(ws):
+                                raise OpenWatchError("failed to send end", code="transport")
                             try:
                                 await ws.send_text(json.dumps({"type": "end"}))
                             except Exception as exc:
@@ -556,13 +579,8 @@ class Stream:
                                     return True
                             command = asyncio.create_task(self._next())
                     if tick in done:
-                        ack = self.stream._log.replay.client_ack
-                        if ack > self.last_ack:
-                            try:
-                                await ws.send_text(json.dumps({"type": "ack", "seq": ack}))
-                            except Exception:
-                                return True
-                            self.last_ack = ack
+                        if not await self._ack(ws):
+                            return True
                         tick = asyncio.create_task(asyncio.sleep(self.stream._ack_interval_s))
             finally:
                 if command is not None and command.done() and not command.cancelled():

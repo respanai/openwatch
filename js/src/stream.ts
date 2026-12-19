@@ -74,21 +74,22 @@ export class Stream {
       this.log.replay.applyServerAck(meta.initialServerAck);
     }
     this.bindSocket(ws);
-    this.ackTimer = setInterval(() => {
-      if (this._state !== "open" || this.ws.readyState !== WebSocket.OPEN) {
-        return;
-      }
-      const cur = this.log.replay.clientAck;
-      if (cur > this.lastSentAck) {
-        try {
-          this.ws.send(JSON.stringify({ type: "ack", seq: cur }));
-          this.lastSentAck = cur;
-        } catch {
-          // Ignore send errors on closing socket.
-        }
-      }
-    }, TIMEOUTS_S.ack_interval * 1000);
+    this.ackTimer = setInterval(() => this.sendAck(), TIMEOUTS_S.ack_interval * 1000);
     this.ackTimer.unref?.();
+  }
+
+  /** Ack every result below `clientAck` (last result seq + 1), if it moved. Draining still acks. */
+  private sendAck(): void {
+    if (this._state !== "open" && this._state !== "closing") return;
+    if (this.ws.readyState !== WebSocket.OPEN) return;
+    const cur = this.log.replay.clientAck;
+    if (cur <= this.lastSentAck) return;
+    try {
+      this.ws.send(JSON.stringify({ type: "ack", seq: cur }));
+      this.lastSentAck = cur;
+    } catch {
+      // Ignore send errors on closing socket.
+    }
   }
 
   get state(): StreamState {
@@ -214,8 +215,6 @@ export class Stream {
   }
 
   private async doClose(drainTimeoutMs: number): Promise<void> {
-    this.clearAckTimer();
-
     this.retry.cancel();
 
     if (this._state === "open" || this._state === "reconnecting") {
@@ -245,6 +244,7 @@ export class Stream {
         });
 
         try {
+          this.sendAck();
           this.ws.send(JSON.stringify({ type: "end" }));
           await drainPromise;
         } catch {
@@ -252,6 +252,7 @@ export class Stream {
         }
       }
     }
+    this.clearAckTimer();
     this.closeSocket();
     this.transitionClosed();
     await this.cleanup().catch(() => {});
@@ -340,6 +341,8 @@ export class Stream {
         if (this._state === "failed" || this._state === "closed") return;
         this.log.replay.recordResultReceived(seq);
         this.retry.progress(this.log.replay.clientAck, this.log.replay.serverAck);
+        if (this.log.replay.clientAck - this.lastSentAck >= LIMITS.ack_every_results)
+          this.sendAck();
         for (const ev of emitted) {
           this.pushEvent(ev);
         }

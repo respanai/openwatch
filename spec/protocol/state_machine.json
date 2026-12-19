@@ -11,7 +11,8 @@
   "limits": {
     "max_result_queue": 1024,
     "max_event_queue": 1024,
-    "max_outbound_queue": 1024
+    "max_outbound_queue": 1024,
+    "ack_every_results": 32
   },
   "http_retry_statuses": [429, 500, 502, 503, 504],
   "transitions": [
@@ -39,6 +40,8 @@
     "connect() MUST NOT return until ws_initial_ack is received; if the attach fails before initial ack, connect() MUST fail and DELETE the created stream.",
     "POST /v1/streams sends an Idempotency-Key and retries only explicit non-creation responses (HTTP 429 and 503); DELETE /v1/streams/{id} during close() is single-attempt best-effort with a short timeout (<= 5s).",
     "On 'ws_reattach_ack', frames are replayed from the keyframe at or before server_ack, and any queued outbound command with seq <= replayed_max_seq MUST be skipped (zero duplicate frames on the wire).",
-    "A permanent close code (4001, 4004, 4009, 4400, 4402) during 'reconnecting' MUST transition immediately to 'failed'."
+    "A permanent close code (4001, 4004, 4009, 4400, 4402, 4408, 4413) during 'reconnecting' MUST transition immediately to 'failed'; a close code not in close_codes.json MUST reconnect.",
+    "The client acks results with {\"type\":\"ack\",\"seq\":N}, N = last delivered result seq + 1 (every result below N), every ack_interval seconds or every ack_every_results results, whichever comes first; it keeps acking while draining, sends a final ack before {\"type\":\"end\"}, and reattaches with ?ack=N.",
+    "A {\"type\":\"warning\"} message (e.g. reason 'ack_window_full') never ends the stream."
   ]
 }

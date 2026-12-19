@@ -303,6 +303,16 @@ def test_unknown_close_codes_are_not_http_statuses(code: int) -> None:
     assert classify_close_code(code).action == "fatal_protocol"
 
 
+@pytest.mark.parametrize("code", [1002, 4005, 4777])
+def test_close_codes_this_sdk_does_not_know_reconnect(code: int) -> None:
+    assert classify_close_code(code).retryable is True
+
+
+def test_ack_timeout_close_is_final() -> None:
+    disp = classify_close_code(4408)
+    assert (disp.retryable, disp.error_code) == (False, "ack_timeout")
+
+
 def test_ws_attach_url_replaces_existing_token_and_ack_py2() -> None:
     """build_ws_attach_url replaces token and ack instead of duplicating query params."""
     url = build_ws_attach_url(
