@@ -24,6 +24,7 @@ from .protocol import (
     build_stream_config,
     classify_close_code,
     classify_http_error,
+    is_finite_number,
     parse_retry_after,
 )
 from .questions import question_kind
@@ -31,6 +32,7 @@ from .signals.verify import VerifierContext
 from .stream import Stream, validate_max_fps
 from .transport import (
     ACK_INTERVAL_S,
+    DEFAULT_HOLD_SECONDS,
     END_DRAIN_TIMEOUT_S,
     HTTP_REQUEST_TIMEOUT_S,
     HTTP_RETRY_STATUSES,
@@ -259,6 +261,11 @@ class OpenWatch:
             raise OpenWatchError(
                 "missing ws_url or token in create_stream response", code="transport"
             )
+        hold = created.get("hold_seconds", DEFAULT_HOLD_SECONDS)
+        if not is_finite_number(hold) or hold < 0:
+            with contextlib.suppress(Exception):
+                await self._delete_stream_best_effort(stream_id)
+            raise OpenWatchError("invalid hold_seconds", code="protocol_error")
         return _StreamCredentials(created)
 
     def _stream_url(self, stream_id: str) -> str:

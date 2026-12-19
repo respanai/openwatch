@@ -374,8 +374,6 @@ class Stream:
         def __init__(self, stream: Stream) -> None:
             self.stream = stream
             hold = stream._created.get("hold_seconds", DEFAULT_HOLD_SECONDS)
-            if not is_finite_number(hold) or hold < 0:
-                raise ValueError("invalid hold_seconds")
             self.retry = ReconnectController(hold)
             self.last_ack = self.image_base = 0
             self.ack_due = asyncio.Event()

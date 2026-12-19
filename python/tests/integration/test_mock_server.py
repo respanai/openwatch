@@ -15,7 +15,7 @@ import traceback
 from collections.abc import Generator
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -195,6 +195,26 @@ async def test_malformed_create(mock_server_url: str) -> None:
         assert error.value.code == "transport"
         info = await _inspect(mock_server_url, "str_malformed")
         assert info["delete_attempts"] == 1
+
+
+@pytest.mark.asyncio
+async def test_ack_batch_does_not_wait_for_timer(mock_server_url: str) -> None:
+    async with (
+        OpenWatch(api_key="test-key", base_url=mock_server_url) as client,
+        await client.connect(questions=_default_questions(), ack_interval_s=60) as stream,
+    ):
+        keyframe = synthetic_vp9_keyframe(640, 480)
+        for seq in range(32):
+            await stream.send_vp9(keyframe)
+            result = await stream.receive(wait_s=3)
+            assert result is not None
+            assert result["seq"] == seq
+        for _ in range(30):
+            if (await _inspect(mock_server_url, stream.stream_id))["client_ack"] == 32:
+                break
+            await asyncio.sleep(0.01)
+        else:
+            pytest.fail("no ACK for the first 32 results")
 
 
 @pytest.mark.asyncio
@@ -1138,10 +1158,38 @@ async def test_create_diagnostics_omit_credentials() -> None:
         assert json.loads(json.dumps(created)) == payload
 
 
-@pytest.mark.parametrize("hold", [None, "marker-invalid"])
+@pytest.mark.parametrize("hold", [None, "marker-invalid", -1, False])
+async def test_invalid_hold_rejected_before_attach(hold: object) -> None:
+    methods: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        methods.append(request.method)
+        if request.method == "DELETE":
+            return httpx.Response(204)
+        return httpx.Response(
+            201,
+            json={"id": "s", "ws_url": "wss://example.test/ws", "token": "t", "hold_seconds": hold},
+        )
+
+    connect = AsyncMock()
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http,
+        OpenWatch(
+            api_key="test", base_url="https://example.test", http_client=http, ws_connect=connect
+        ) as client,
+    ):
+        with pytest.raises(OpenWatchError) as failed:
+            await client.connect(questions=_default_questions())
+        assert failed.value.code == "protocol_error"
+        assert not failed.value.retryable
+        assert "marker-" not in str(failed.value)
+    connect.assert_not_awaited()
+    assert methods == ["POST", "DELETE"]
+
+
 @pytest.mark.parametrize("close_error", [None, OSError, asyncio.CancelledError])
 async def test_failed_worker_start_releases_acknowledged_stream(
-    hold: str | None, close_error: type[BaseException] | None
+    close_error: type[BaseException] | None,
 ) -> None:
     deleted: list[str] = []
 
@@ -1151,7 +1199,7 @@ async def test_failed_worker_start_releases_acknowledged_stream(
             return httpx.Response(204)
         return httpx.Response(
             201,
-            json={"id": "s", "ws_url": "wss://example.test/ws", "token": "t", "hold_seconds": hold},
+            json={"id": "s", "ws_url": "wss://example.test/ws", "token": "t", "hold_seconds": 1.9},
         )
 
     ws = AsyncMock(spec=WebSocketConnection)
@@ -1166,15 +1214,16 @@ async def test_failed_worker_start_releases_acknowledged_stream(
             ws_connect=AsyncMock(return_value=ws),
         ) as client,
     ):
-        if close_error is asyncio.CancelledError:
-            with pytest.raises(asyncio.CancelledError):
-                await client.connect(questions=_default_questions())
-        else:
-            with pytest.raises(OpenWatchError) as failed:
-                await client.connect(questions=_default_questions())
-            assert failed.value.code == "transport"
-            assert "marker-" not in str(failed.value)
-            assert failed.value.__context__ is None
+        with patch("openwatch.api.Stream._start", side_effect=ValueError("marker-invalid")):
+            if close_error is asyncio.CancelledError:
+                with pytest.raises(asyncio.CancelledError):
+                    await client.connect(questions=_default_questions())
+            else:
+                with pytest.raises(OpenWatchError) as failed:
+                    await client.connect(questions=_default_questions())
+                assert failed.value.code == "transport"
+                assert "marker-" not in str(failed.value)
+                assert failed.value.__context__ is None
     assert deleted == ["/v1/streams/s"]
     ws.close.assert_awaited_once()
 
