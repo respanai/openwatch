@@ -20,7 +20,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Use Python 3.11 or newer. `await stream.send_vp9(packet, t_ms=731)` sends one raw VP9 frame. `async for result in stream.results()` consumes responses continuously. Use `async for event in stream.events()` to read filtered events. Set `OpenWatch(base_url=...)` to override the environment.
+Use Python 3.11 or newer. `await stream.send_vp9(packet, t_ms=731)` sends one raw VP9 frame. `async for result in stream.results()` consumes responses continuously. On the development branch, the default stream returns raw results only. To read changes with `stream.events()`, include the question ID in `filters` when connecting. Set `OpenWatch(base_url=...)` to override the environment.
 
 The API root defaults to `https://gateway.respan.ai`. Set `OPENWATCH_BASE_URL` to use another gateway. Omit `/v1` from the base URL.
 

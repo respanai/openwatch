@@ -1,6 +1,7 @@
 name: TypeScript
 
 on:
+  workflow_call:
   push:
     branches: [main]
     paths: ["js/**", "spec/**", ".github/workflows/js.yml"]
@@ -8,7 +9,7 @@ on:
     paths: ["js/**", "spec/**", ".github/workflows/js.yml"]
 
 concurrency:
-  group: js-${{ github.ref }}
+  group: js-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:

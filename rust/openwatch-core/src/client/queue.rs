@@ -12,6 +12,7 @@ struct QueueInner<T> {
     items: VecDeque<T>,
     capacity: usize,
     closed: bool,
+    overflow: bool,
     failure: Option<OpenWatchError>,
 }
 
@@ -22,31 +23,42 @@ impl<T> BoundedQueue<T> {
                 items: VecDeque::with_capacity(capacity.min(64)),
                 capacity: capacity.max(1),
                 closed: false,
+                overflow: false,
                 failure: None,
             }),
             notify: Notify::new(),
         }
     }
 
-    pub(super) fn push_preserving<F>(&self, item: T, is_critical: F)
-    where
-        F: Fn(&T) -> bool,
-    {
+    pub(super) fn push(&self, item: T) {
+        self.enqueue(item, None);
+    }
+
+    pub(super) fn push_preserving(&self, item: T, is_critical: fn(&T) -> bool) {
+        self.enqueue(item, Some(is_critical));
+    }
+
+    fn enqueue(&self, item: T, preserve: Option<fn(&T) -> bool>) {
         let mut inner = self.inner.lock().unwrap();
         if inner.closed {
             return;
         }
         if inner.items.len() >= inner.capacity {
-            if let Some(pos) = inner
-                .items
-                .iter()
-                .position(|existing| !is_critical(existing))
-            {
-                inner.items.remove(pos);
-            } else if is_critical(&item) {
-                inner.items.pop_front();
+            if let Some(is_critical) = preserve {
+                if let Some(pos) = inner
+                    .items
+                    .iter()
+                    .position(|existing| !is_critical(existing))
+                {
+                    inner.items.remove(pos);
+                } else if is_critical(&item) {
+                    inner.items.pop_front();
+                } else {
+                    return;
+                }
             } else {
-                return;
+                inner.items.pop_front();
+                inner.overflow = true;
             }
         }
         inner.items.push_back(item);
@@ -86,6 +98,11 @@ impl<T> BoundedQueue<T> {
             tokio::pin!(notified);
             {
                 let mut inner = self.inner.lock().unwrap();
+                if std::mem::take(&mut inner.overflow) {
+                    drop(inner);
+                    self.notify.notify_one();
+                    return Err(OpenWatchError::ResultOverflow);
+                }
                 if let Some(item) = inner.items.pop_front() {
                     return Ok(Some(item));
                 }
@@ -100,6 +117,22 @@ impl<T> BoundedQueue<T> {
             notified.await;
         }
     }
+}
+
+#[tokio::test]
+async fn result_overflow_precedes_retained_results_and_terminal_failure() {
+    let q = BoundedQueue::new(2);
+    for i in 0..4 {
+        q.push(i);
+    }
+    q.close(Some(OpenWatchError::Closed), []);
+    assert!(matches!(
+        q.receive(None).await,
+        Err(OpenWatchError::ResultOverflow)
+    ));
+    assert_eq!(q.receive(None).await.unwrap(), Some(2));
+    assert_eq!(q.receive(None).await.unwrap(), Some(3));
+    assert!(matches!(q.receive(None).await, Err(OpenWatchError::Closed)));
 }
 
 #[tokio::test]

@@ -8,28 +8,42 @@ fn handshake_error(error: tokio_tungstenite::tungstenite::Error) -> OpenWatchErr
     OpenWatchError::Transport(format!("WebSocket connect failed: {error}"))
 }
 
-pub(super) fn build_ws_attach_url(ws_url: &str, token: &str, ack: u64) -> Result<Url> {
+pub(super) fn build_ws_attach_url(
+    ws_url: &str,
+    token: &str,
+    ack: u64,
+    image: Option<(u64, u64)>,
+) -> Result<Url> {
     let mut url = Url::parse(ws_url)
-        .map_err(|e| OpenWatchError::InvalidConfig(format!("invalid ws_url '{ws_url}': {e}")))?;
-    let existing: Vec<(String, String)> = url
-        .query_pairs()
-        .filter(|(k, _)| {
-            !matches!(
-                k.as_ref(),
-                "token" | "ack" | "image_base" | "image_elapsed_ms"
-            )
+        .map_err(|e| OpenWatchError::InvalidConfig(format!("invalid ws_url: {e}")))?;
+    // Parsing and serializing the entire query would rewrite opaque routing values.
+    let routing = url
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .filter(|part| {
+            let raw = part.split('=').next().unwrap_or_default();
+            !part.is_empty()
+                && !url::form_urlencoded::parse(raw.as_bytes()).any(|(key, _)| {
+                    matches!(
+                        key.as_ref(),
+                        "token" | "ack" | "image_base" | "image_elapsed_ms"
+                    )
+                })
         })
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
+        .collect::<Vec<_>>()
+        .join("&");
+    url.set_query(Some(&routing));
     {
         let mut pairs = url.query_pairs_mut();
-        pairs.clear();
-        for (k, v) in existing {
-            pairs.append_pair(&k, &v);
-        }
         pairs
             .append_pair("token", token)
             .append_pair("ack", &ack.to_string());
+        if let Some((base, elapsed)) = image {
+            pairs
+                .append_pair("image_base", &base.to_string())
+                .append_pair("image_elapsed_ms", &elapsed.to_string());
+        }
     }
     Ok(url)
 }
@@ -63,31 +77,28 @@ async fn await_ack(ws: &mut WsStream, deadline: Instant, resuming: bool) -> Resu
                 OpenWatchError::Transport("timed out waiting for initial server ack".to_string())
             })?;
         match next {
-            Some(Ok(Message::Text(txt))) => match serde_json::from_str::<ServerMsg>(&txt) {
-                Ok(ServerMsg::Ack { seq }) => return Ok(Some(seq)),
-                Ok(ServerMsg::Unknown { .. } | ServerMsg::Dropped { .. }) => {
-                    // Forward-compatible: ignore unrecognized server message types.
+            Some(Ok(Message::Text(txt))) => {
+                match ServerMsg::parse(&txt)? {
+                    ServerMsg::Ack { seq } => return Ok(Some(seq)),
+                    ServerMsg::Unknown { .. } | ServerMsg::Dropped { .. } => {
+                        // Forward-compatible: ignore unrecognized server message types.
+                    }
+                    ServerMsg::Ended { .. } if resuming => return Ok(None),
+                    ServerMsg::Ended { reason, .. } => {
+                        return Err(OpenWatchError::Protocol(format!(
+                            "stream ended before initial ack: {reason}"
+                        )));
+                    }
+                    ServerMsg::Error { code, message } => {
+                        return Err(OpenWatchError::from_server(&code, message))
+                    }
+                    ServerMsg::Result { .. } => {
+                        return Err(OpenWatchError::Protocol(
+                            "expected initial server ack, received unexpected message".to_string(),
+                        ));
+                    }
                 }
-                Ok(ServerMsg::Ended { .. }) if resuming => return Ok(None),
-                Ok(ServerMsg::Ended { reason, .. }) => {
-                    return Err(OpenWatchError::Protocol(format!(
-                        "stream ended before initial ack: {reason}"
-                    )));
-                }
-                Ok(ServerMsg::Error { code, message }) => {
-                    return Err(OpenWatchError::from_server(&code, message))
-                }
-                Ok(ServerMsg::Result { .. }) => {
-                    return Err(OpenWatchError::Protocol(
-                        "expected initial server ack, received unexpected message".to_string(),
-                    ));
-                }
-                Err(e) => {
-                    return Err(OpenWatchError::Protocol(format!(
-                        "malformed initial server message: {e}"
-                    )));
-                }
-            },
+            }
             Some(Ok(Message::Ping(p))) => {
                 if !send_message(ws, Message::Pong(p)).await {
                     return Err(OpenWatchError::Transport("failed to send pong".into()));
@@ -99,7 +110,7 @@ async fn await_ack(ws: &mut WsStream, deadline: Instant, resuming: bool) -> Resu
                 let reason = frame.map(|c| c.reason.to_string()).unwrap_or_default();
                 if resuming {
                     match classify_close_code(code) {
-                        CloseAction::CleanEnd => return Ok(None),
+                        CloseAction::CleanEnd => return Err(OpenWatchError::Closed),
                         CloseAction::Reconnect => return Err(OpenWatchError::Transport(reason)),
                         _ => {}
                     }

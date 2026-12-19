@@ -1,6 +1,8 @@
 # Events and current values
 
-Use `receive` for per-frame results. Use `events()` for filtered changes. Run the consumer concurrently with the sender for a continuous stream.
+Use `receive()` to read each result, including repeated answers on different frames. On the development branch, `stream.values` and the timeline start empty and stay empty unless you enable filters. An event reader waits until the stream ends, fails or the read times out.
+
+To receive changes, [configure filters](filters.md) for the relevant question IDs when connecting. For example, `{"door": {"debounce": 0}}` enables immediate door changes. Consecutive frames showing an open door each have a raw answer, but only the transition into the open state starts an event. Run the consumer concurrently with the sender for a continuous stream.
 
 ```python
 async def consume(stream):
@@ -23,7 +25,7 @@ async function consume(stream: import("openwatch").Stream) {
 | `EventFired` | A moment passed the configured thresholds. |
 | `CountChanged` | The smoothed count changed enough to pass the deadband. |
 
-`stream.values` reports filtered observations. For actions that require confirmation, consume [verified events](features.md). In Python and TypeScript, both the event and result readers raise the terminal stream error after queued items drain. Event and result queues are bounded. Read them promptly, including while closing the stream.
+`stream.values` reports filtered observations. For actions that require confirmation, consume [verified events](features.md). In Python and TypeScript, both the event and result readers raise the terminal stream error after queued items drain. Each stream buffers up to 1,024 unread results. When full, a new result replaces the oldest unread one. The next result read reports `result_overflow` once for the accumulated loss (`ErrResultOverflow` in Go, `RESULT_OVERFLOW` in Java, `ResultOverflow` in Rust and C++). Read again to receive retained results. This does not close the stream or interrupt the event reader. Keep reading while sending and closing the stream. A repeated sequence number after reconnect is delivered only once.
 
 ### Finishing a stream
 

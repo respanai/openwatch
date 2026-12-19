@@ -9,8 +9,15 @@ import crypto from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { inspect } from "node:util";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { StateEnded, StateStarted, LocationSignal, FilterEngine } from "../../src/index.js";
+import {
+  StateEnded,
+  StateStarted,
+  LocationSignal,
+  FilterEngine,
+  type Question,
+} from "../../src/index.js";
 import { OpenWatch } from "../../src/api.js";
 import { OpenWatchError } from "../../src/error.js";
 import { LIMITS } from "../../src/protocol.js";
@@ -122,6 +129,107 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     expect(resp.status).toBe(204);
   });
 
+  it.each(["bad_null", "bad_array", "bad_string", "bad_json"])(
+    "rejects non-object status responses without echoing %s",
+    async (id) => {
+      const client = new OpenWatch({ apiKey: "test", baseUrl });
+      await expect(client.getStream(id)).rejects.toMatchObject({
+        code: "transport_error",
+        message: expect.not.stringContaining("marker-"),
+      });
+    },
+  );
+
+  it.each([
+    ["redirect_delete", 307],
+    ["redirect_get", 303],
+  ] as const)("rejects %s without following it or reporting success", async (scenario, status) => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl });
+    const created = await client.createStream({
+      questions: [{ id: "door", type: "yes_no", text: "Open?" }],
+      metadata: { scenario },
+    });
+    await expect(client.deleteStream(created.id)).rejects.toMatchObject({ status });
+    expect(await inspectStream(created.id)).toMatchObject({ delete_attempts: 1 });
+  });
+
+  it("does not retry a successful DELETE with a stalled response body", async () => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl, maxHttpRetries: 1 });
+    const created = await client.createStream({
+      questions: [{ id: "door", type: "yes_no", text: "Open?" }],
+      metadata: { scenario: "stall_delete_body" },
+    });
+    await client.deleteStream(created.id, { timeoutMs: 1000 });
+    expect(await inspectStream(created.id)).toMatchObject({ delete_attempts: 1 });
+  });
+
+  it("keeps credentials out of client and live stream diagnostics", async () => {
+    const client = new OpenWatch({ apiKey: "marker-key", baseUrl });
+    const stream = await client.connect({
+      questions: [{ id: "door", type: "yes_no", text: "Open?" }],
+    });
+    try {
+      expect(inspect(client)).not.toContain("marker-key");
+      expect(JSON.stringify(client)).not.toContain("marker-key");
+      expect(inspect(stream, { depth: 3 })).not.toContain("wst_mock_");
+      expect(inspect({ ...stream }, { depth: 3 })).not.toContain("wst_mock_");
+    } finally {
+      await stream.close();
+    }
+  });
+
+  it("attempts cleanup once and preserves the malformed_create error", async () => {
+    const client = new OpenWatch({ apiKey: "test-key", baseUrl });
+    await expect(
+      client.createStream({
+        questions: [{ id: "door", type: "yes_no", text: "Open?" }],
+        metadata: { scenario: "malformed_create" },
+      }),
+    ).rejects.toMatchObject({ code: "transport_error" });
+    expect(await inspectStream("str_malformed")).toMatchObject({ delete_attempts: 1 });
+  });
+
+  it("accepts the unaligned VP9 profile 3 sync word produced by GStreamer", async () => {
+    const stream = await new OpenWatch({ apiKey: "test-key", baseUrl }).connect({
+      questions: [{ id: "door", type: "yes_no", text: "Open?" }],
+    });
+    try {
+      stream.sendVp9(Buffer.from("b124c1a148013f8000b3800000", "hex"));
+      expect((await stream.receive(2000))?.seq).toBe(0);
+    } finally {
+      await stream.close();
+    }
+  });
+
+  it.each(["model", "kind"])("keeps the submitted %s when the config is reused", async (field) => {
+    const client = new OpenWatch({ apiKey: "test-key", baseUrl });
+    const door: Question = { id: "door", type: "yes_no", text: "Open?" };
+    const config = {
+      questions: [door],
+      model: "span-03@2026-12-16-14",
+      filters: { door: { debounce: 0 } },
+    };
+    const submitted = config.model;
+    const pending = client.connect(config);
+    if (field === "kind") door.type = "count";
+    else config.model = "span-03";
+    const stream = await pending;
+    const weights: (string | null)[] = [];
+    stream.signal("door").verify(async (_, context) => {
+      weights.push(context.weight);
+      return { passed: true, source: "test" };
+    });
+    try {
+      stream.sendVp9(kf);
+      expect((await stream.receive(2000))?.seq).toBe(0);
+      stream.sendVp9(delta);
+      expect((await stream.receive(2000))?.seq).toBe(1);
+      expect(weights).toEqual([submitted]);
+    } finally {
+      await stream.close();
+    }
+  });
+
   it("awaits required verification before publishing a result or finishing the stream", async () => {
     const stream = await new OpenWatch({ apiKey: "test-key", baseUrl }).connect({
       questions: [{ id: "door", type: "yes_no", text: "Open?" }],
@@ -169,8 +277,11 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
       const r = await stream.receive(3000);
       expect(r).not.toBeNull();
       seqs.push(r!.seq);
+      expect(r!.answers![0]!.value.yes_no).toBe(i > 0);
     }
     expect(seqs).toEqual([0, 1, 2, 3]);
+    expect(stream.values).toEqual({});
+    expect(stream.timeline.length).toBe(0);
 
     await stream.close();
     expect(stream.state).toBe("closed");
@@ -178,15 +289,38 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
 
     // send fails immediately after close.
     expect(() => stream.sendVp9(kf)).toThrow(OpenWatchError);
+    expect(await stream.receiveEvent(1000)).toBeNull();
     // subsequent receive / receiveEvent resolve null without hanging.
     expect(await stream.receive(1000)).toBeNull();
     expect(await stream.receive(1000)).toBeNull();
 
     const info = await inspectStream(stream.streamId);
     expect(info.deleted).toBe(true);
+    expect(info.client_ack).toBe(4);
     expect(info.vp9_errors).toEqual([]);
     expect(info.out_of_order_seqs).toEqual([]);
     expect(info.duplicate_seqs).toEqual([]);
+  });
+
+  it("image_drop_once resumes before the first image result", async () => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl });
+    const stream = await client.connect({
+      questions: [{ id: "door", text: "Open?", type: "yes_no" }],
+      metadata: { scenario: "image_drop_once" },
+    });
+    try {
+      for (const seq of [0, 1]) {
+        expect(stream.sendImage(new Uint8Array([255, 216, seq, 255, 217]))).toBe(seq);
+        expect((await stream.receive(3000))?.seq).toBe(seq);
+      }
+    } finally {
+      await stream.close();
+    }
+    expect(await inspectStream(stream.streamId)).toMatchObject({
+      deleted: true,
+      attach_count: 2,
+      received_seqs: [0, 1],
+    });
   });
 
   it("scenario: drop_1011_once — reconnects transparently and replays from keyframe", async () => {
@@ -227,6 +361,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
       questions: [{ id: "people", text: "how many people?", type: "count" }],
+      filters: { people: {} },
       metadata: { scenario: "replay_duplicate_result", hold_seconds: 10 },
     });
 
@@ -263,7 +398,11 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     });
     const elapsed = Date.now() - started;
     // Must terminate promptly around hold_seconds=1 (no 5s floor, no infinite loop).
+    expect(elapsed).toBeGreaterThanOrEqual(800);
     expect(elapsed).toBeLessThan(3500);
+    const info = await inspectStream(stream.streamId);
+    expect(info.attach_count).toBeGreaterThanOrEqual(2);
+    expect(info.attach_count).toBeLessThanOrEqual(3);
     expect(stream.state).toBe("failed");
     expect(stream.error).toBeInstanceOf(OpenWatchError);
 
@@ -342,6 +481,48 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     await stream.close();
   });
 
+  it("fails close if an image is queued during reconnect", async () => {
+    const stream = await new OpenWatch({ apiKey: "test-key", baseUrl }).connect({
+      questions: [{ id: "door", text: "open?", type: "yes_no" }],
+      metadata: { scenario: "close_with_pending" },
+    });
+    await expect.poll(() => stream.state, { interval: 5 }).toBe("reconnecting");
+    stream.sendImage(new Uint8Array([255, 216, 255, 217]));
+    await stream.close();
+    expect(stream.state).toBe("failed");
+    expect(stream.error?.message).toContain("undelivered");
+  });
+
+  it.each(["credits_with_backlog", "credits_during_replay"])(
+    "preserves %s and the preceding result",
+    async (scenario) => {
+      const stream = await new OpenWatch({ apiKey: "test-key", baseUrl }).connect({
+        questions: [{ id: "door", text: "open?", type: "yes_no" }],
+        metadata: { scenario },
+      });
+      stream.sendVp9(kf);
+      const packet = syntheticVp9Delta(new Uint8Array(65536));
+      for (let i = 0; i < 64; i++) stream.sendVp9(packet);
+      if (scenario === "credits_with_backlog") await stream.close();
+      expect((await stream.receive(4000))?.seq).toBe(0);
+      await expect(stream.receive(4000)).rejects.toMatchObject({ code: "fatal_credits" });
+      await stream.close();
+    },
+  );
+
+  it("fails on unacked_reattach rather than signalling successful delivery", async () => {
+    const stream = await new OpenWatch({ apiKey: "test-key", baseUrl }).connect({
+      questions: [{ id: "door", text: "open?", type: "yes_no" }],
+      metadata: { scenario: "unacked_reattach" },
+    });
+    try {
+      stream.sendVp9(kf);
+      await expect(stream.receive(4000)).rejects.toMatchObject({ code: "transport_error" });
+    } finally {
+      await stream.close();
+    }
+  });
+
   it("preserves the fatal close code while draining", async () => {
     const stream = await new OpenWatch({ apiKey: "test-key", baseUrl }).connect({
       questions: [{ id: "door", text: "open?", type: "yes_no" }],
@@ -354,15 +535,37 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     await expect(stream.receive(0)).rejects.toBe(stream.error);
   });
 
+  it("acknowledges a dropped frame once and exposes the terminal failure", async () => {
+    const stream = await new OpenWatch({ apiKey: "test-key", baseUrl }).connect({
+      questions: [{ id: "door", text: "open?", type: "yes_no" }],
+      metadata: { scenario: "drop_then_failure" },
+    });
+    try {
+      stream.sendVp9(kf);
+      await expect(stream.receive(3000)).rejects.toMatchObject({ code: "out_of_credits" });
+      expect(stream.clientAck).toBe(1);
+      expect(stream.droppedFrames).toEqual({ overloaded: 1 });
+    } finally {
+      await stream.close();
+    }
+  });
+
   it("keeps all boxes in values and exposes the first center", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
-      questions: [{ id: "objects", text: "where?", type: { boxes: { heatmap: false } } }],
+      questions: [
+        { id: "objects", text: "where?", type: { boxes: { heatmap: false } } },
+        { id: "people", text: "how many?", type: "count" },
+      ],
+      filters: { objects: {} },
       metadata: { scenario: "two_boxes" },
     });
     try {
       stream.sendVp9(kf);
-      expect(await stream.receive(3000)).toBeTruthy();
+      expect((await stream.receive(3000))?.answers?.[1]?.value).toEqual({ count: 1 });
+      expect(() => stream.signal("people")).toThrow(/no filter configured/);
+      expect(Object.keys(stream.values)).toEqual(["objects"]);
+      expect(stream.timeline.length).toBe(1);
       expect(() => stream.sendImage(new Uint8Array([1]))).toThrow(/cannot mix/);
       expect(stream.values.objects).toMatchObject([{ x0: 0 }, { x0: 0.5 }]);
       const signal = stream.signal("objects");
@@ -372,10 +575,34 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     }
   });
 
-  it("rejects invalid state filter bounds", () => {
-    for (const opt of [{ timeout: -1 }, { debounce: NaN }, { minConf: 1.1 }]) {
+  it("rejects invalid filter shapes", () => {
+    for (const filters of [
+      [],
+      5,
+      { n: 5 },
+      { n: null },
+      { n: { integer: "false" } },
+      { n: { window: true } },
+    ]) {
       expect(
-        () => new FilterEngine([{ id: "door", text: "Open?", type: "yes_no" }], { door: opt }),
+        () => new FilterEngine([{ id: "n", text: "how many?", type: "count" }], filters as never),
+      ).toThrow(expect.objectContaining({ code: "invalid_config" }));
+    }
+  });
+
+  it("rejects invalid state filter bounds", () => {
+    for (const opt of [
+      { timeout: -1 },
+      { debounce: NaN },
+      { minConf: 1.1 },
+      { min_conf: 0.2, minConf: 0.9 },
+      { debounce: [true, 1] },
+      { hysteresis: [0.7, null] },
+      { debounce: "12" },
+    ]) {
+      expect(
+        () =>
+          new FilterEngine([{ id: "door", text: "Open?", type: "yes_no" }], { door: opt as never }),
       ).toThrow();
     }
   });
@@ -405,11 +632,18 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
 
   it.each([
     ["malformed_message", "fatal_protocol"],
+    ["wrong_answer_kind", "fatal_protocol"],
+    ["missing_payload", "fatal_protocol"],
+    ["missing_confidence", "fatal_protocol"],
+    ["ambiguous_answer", "fatal_protocol"],
     ["server_error", "protocol_error"],
   ])("fails on %s", async (scenario, code) => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
-      questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
+      questions: [
+        { id: "entry", text: "someone enters", type: "moment" },
+        { id: "door", text: "is the door open?", type: "yes_no" },
+      ],
       metadata: { scenario },
     });
 
@@ -420,6 +654,8 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     });
     expect(stream.state).toBe("failed");
     expect(stream.error?.code).toBe(code);
+    expect(stream.clientAck).toBe(0);
+    await expect(stream.receiveEvent(1000)).rejects.toBe(stream.error);
 
     await stream.close();
   });
@@ -437,6 +673,25 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     expect(r0?.seq).toBe(0);
 
     await stream.close();
+  });
+
+  it.each(["error_before_ack", "error_on_resume"])("retains server code: %s", async (scenario) => {
+    const client = new OpenWatch({ apiKey: "test-key", baseUrl });
+    const attached = client.connect({
+      questions: [{ id: "door", text: "open?", type: "yes_no" }],
+      metadata: { scenario },
+    });
+    if (scenario === "error_before_ack") {
+      await expect(attached).rejects.toMatchObject({ code: "out_of_credits" });
+      return;
+    }
+    const stream = await attached;
+    try {
+      stream.sendVp9(kf);
+      await expect(stream.receive(4000)).rejects.toMatchObject({ code: "out_of_credits" });
+    } finally {
+      await stream.close();
+    }
   });
 
   it("scenario: permanent_4001_on_reconnect — fails immediately on 4001 during reconnect", async () => {
@@ -468,6 +723,30 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
       }),
     ).rejects.toMatchObject({ name: "OpenWatchError", code: "invalid_config" });
+    for (const metadata of ["text", [], null, new Date(0), new Map(), new Set()]) {
+      await expect(
+        client.createStream({
+          metadata: metadata as never,
+          questions: [{ id: "q", text: "open?", type: "yes_no" }],
+        }),
+      ).rejects.toMatchObject({ code: "invalid_config" });
+    }
+    for (const model of [null, true, 123, " "]) {
+      await expect(
+        client.createStream({
+          model: model as never,
+          questions: [{ id: "q", text: "open?", type: "yes_no" }],
+        }),
+      ).rejects.toMatchObject({ code: "invalid_config" });
+    }
+    for (const res of [640.5, 65536, Infinity]) {
+      await expect(
+        client.createStream({
+          res,
+          questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
+        }),
+      ).rejects.toMatchObject({ name: "OpenWatchError", code: "invalid_config" });
+    }
 
     await expect(
       client.connect({

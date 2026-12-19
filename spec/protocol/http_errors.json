@@ -12,6 +12,7 @@
     { "status": 500, "body_code": "internal_error", "error_type": "server_error", "retryable": true },
     { "status": 502, "body_code": "bad_gateway", "error_type": "server_error", "retryable": true },
     { "status": 503, "body_code": "service_unavailable", "error_type": "server_error", "retryable": true },
+    { "status": 520, "body_code": "server_error", "error_type": "server_error", "retryable": false },
     { "status": 504, "body_code": "gateway_timeout", "error_type": "server_error", "retryable": true }
   ]
 }

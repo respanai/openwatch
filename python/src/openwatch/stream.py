@@ -8,14 +8,15 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from ._delivery import DeliveryQueue
+from ._delivery import DeliveryIterator, DeliveryQueue, InboundMessage, SocketInbox, TerminalFailure
 from ._websocket import (
     WebSocketClosed,
     WebSocketConnection,
     WebSocketConnector,
+    observe_close,
 )
 from .errors import OpenWatchError
-from .events import SignalEvent
+from .events import SignalEvent, StateEnded
 from .filters import FilterEngine
 from .protocol import (
     DEFAULT_MODEL,
@@ -31,24 +32,22 @@ from .signals.verify import VerifierContext
 from .timeline import Timeline
 from .transport import (
     ACK_INTERVAL_S,
-    DEFAULT_HOLD_SECONDS,
     END_DRAIN_TIMEOUT_S,
     MAX_EVENT_QUEUE,
     MAX_OUTBOUND_QUEUE,
     MAX_RESULT_QUEUE,
     WS_CONNECT_TIMEOUT_S,
     ReconnectController,
-    build_ws_attach_url,
+    StreamCredentials,
     connect_and_await_ack,
 )
-from .vp9 import ReplayBuffer, pack_frame
+from .vp9 import BufferedFrame, ReplayBuffer, pack_frame
 
 __all__ = ["Stream"]
 
 
 @dataclass(frozen=True, slots=True)
-class _OutboundFrame:
-    seq: int | None
+class _OutboundImage:
     encoded: bytes
 
 
@@ -57,7 +56,7 @@ class _OutboundEnd:
     """Last command in a draining stream."""
 
 
-_OutboundCmd = _OutboundFrame | _OutboundEnd
+_OutboundCmd = BufferedFrame | _OutboundImage | _OutboundEnd
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +100,7 @@ class Stream:
         created: dict[str, Any],
         max_fps: float | None = None,
         engine: FilterEngine,
+        question_kinds: dict[str, str] | None = None,
         verifier_context: VerifierContext | None = None,
         replay: ReplayBuffer,
         ws_connect: WebSocketConnector,
@@ -108,9 +108,12 @@ class Stream:
         ws_connect_timeout_s: float = WS_CONNECT_TIMEOUT_S,
     ) -> None:
         self._delete_stream = delete_stream
-        self._created = created
+        self._created = (
+            created if isinstance(created, StreamCredentials) else StreamCredentials(created)
+        )
         self.stream_id: str = str(created["id"])
         self._engine = engine
+        self._question_kinds = engine.question_kinds if question_kinds is None else question_kinds
         self._verifier_context = (
             verifier_context
             if verifier_context is not None
@@ -124,14 +127,16 @@ class Stream:
         self._max_fps = max_fps
         self._last_paced: float | None = None
         self._state: StreamState = "open"
-        self._error: OpenWatchError | None = None
+        self._failure: TerminalFailure | None = None
         self._closed = False
         self._close_task: asyncio.Task[None] | None = None
         self._close_event = asyncio.Event()
         self._send_ready = asyncio.Event()
         self._cmd_queue: asyncio.Queue[_OutboundCmd] = asyncio.Queue(maxsize=MAX_OUTBOUND_QUEUE)
         self._result_queue = DeliveryQueue[dict[str, Any]](MAX_RESULT_QUEUE)
-        self._event_queue = DeliveryQueue[SignalEvent](MAX_EVENT_QUEUE)
+        self._event_queue = DeliveryQueue[SignalEvent](
+            MAX_EVENT_QUEUE, preserve=lambda event: isinstance(event, StateEnded)
+        )
         self._worker: asyncio.Task[None]
 
     def _start(self, ws: WebSocketConnection) -> None:
@@ -147,7 +152,7 @@ class Stream:
     @property
     def error(self) -> OpenWatchError | None:
         """Terminal :class:`OpenWatchError` if the stream entered ``failed``, else ``None``."""
-        return self._error
+        return self._failure.error if self._failure is not None else None
 
     @property
     def server_ack(self) -> int:
@@ -180,8 +185,8 @@ class Stream:
         self._state = state
 
     def _fail(self, err: OpenWatchError) -> None:
-        if self._error is None:
-            self._error = err
+        if self._failure is None:
+            self._failure = TerminalFailure(err)
         self._set_state("failed")
         self._closed = True
         self._close_event.set()
@@ -195,8 +200,8 @@ class Stream:
         self._send_ready.set()
 
     def _require_sendable(self) -> None:
-        if self._state == "failed":
-            raise self._error or OpenWatchError("stream failed", code="transport")
+        if self._failure is not None:
+            self._failure.reraise()
         if self._state in ("closing", "closed") or self._closed:
             raise OpenWatchError("stream is closed", code="closed")
 
@@ -223,8 +228,16 @@ class Stream:
         return command
 
     def signal(self, question_id: str) -> Signal:
-        """Configure a signal before sending the first frame."""
-        return self._engine.signal(question_id)
+        """Access a signal enabled by the filters passed to connect()."""
+        try:
+            return self._engine.signal(question_id)
+        except KeyError:
+            message = (
+                f"no filter configured for question {question_id!r}"
+                if question_id in self._question_kinds
+                else f"unknown question {question_id!r}"
+            )
+            raise OpenWatchError(message, code="invalid_config") from None
 
     @property
     def model(self) -> str:
@@ -238,10 +251,10 @@ class Stream:
         should check :meth:`should_send` before encoding.
         """
         await self._wait_for_capacity()
-        seq, encoded = self._log.vp9(vp9_bytes, t_ms)
+        frame = self._log.vp9(vp9_bytes, t_ms)
         self._last_paced = time.monotonic()
-        self._cmd_queue.put_nowait(_OutboundFrame(seq=seq, encoded=encoded))
-        return seq
+        self._cmd_queue.put_nowait(frame)
+        return frame.seq
 
     async def send_image(self, image_bytes: bytes) -> int | None:
         """Push one raw JPEG/PNG/WebP image frame to an image-capable gateway.
@@ -258,23 +271,20 @@ class Stream:
             return None
         seq = self._log.image()
         self._last_paced = time.monotonic()
-        self._cmd_queue.put_nowait(_OutboundFrame(seq=None, encoded=image_bytes))
+        self._cmd_queue.put_nowait(_OutboundImage(bytes(image_bytes)))
         return seq
 
     async def receive(self, *, wait_s: float | None = None) -> dict[str, Any] | None:
         """Return the next result or None at clean end. A deadline raises TimeoutError.
 
+        After result_overflow, read again to drain retained results.
         Raises the stream's terminal :class:`OpenWatchError` on failure (preserved across calls).
         """
         return await self._result_queue.receive(wait_s)
 
-    async def results(self) -> AsyncIterator[dict[str, Any]]:
-        """Yield raw ``FrameResult`` dicts until the stream ends."""
-        while True:
-            res = await self.receive()
-            if res is None:
-                return
-            yield res
+    def results(self) -> DeliveryIterator[dict[str, Any]]:
+        """Iterate raw results. After result_overflow, call anext again to resume."""
+        return DeliveryIterator(self._result_queue)
 
     async def receive_event(self, *, wait_s: float | None = None) -> SignalEvent | None:
         """Return the next event with the same timeout and end semantics as receive()."""
@@ -294,6 +304,10 @@ class Stream:
             self._log.replay.apply_server_ack(message["seq"])
             return
         if kind == "dropped":
+            if "seq" in message:
+                if message["seq"] < self.client_ack:
+                    return
+                self._log.replay.record_result_received(message["seq"])
             reason = message["reason"]
             self._dropped_frames[reason] = self._dropped_frames.get(reason, 0) + message["count"]
             return
@@ -304,15 +318,16 @@ class Stream:
         t = self._log.result_time(message.get("client_seq", seq))
         result = frame_result(message, t)
         try:
-            events = await self._engine.process_verified(result, self._verifier_context)
+            # An onset can fail verification after the previous state's end commits.
+            await self._engine.process_verified(
+                result, self._verifier_context, self._event_queue.push
+            )
         except (ValueError, TypeError, KeyError) as exc:
             raise OpenWatchError(
                 f"malformed server result payload: {exc}", code="protocol_error"
             ) from exc
         # Never acknowledge results before verification succeeds.
         self._log.replay.record_result_received(seq)
-        for event in events:
-            self._event_queue.push(event)
         self._result_queue.push(result)
 
     async def close(self) -> None:
@@ -322,6 +337,13 @@ class Stream:
         await asyncio.shield(self._close_task)
 
     async def _drain_and_delete(self) -> None:
+        try:
+            await self._drain()
+        finally:
+            with contextlib.suppress(Exception):
+                await self._delete_stream(self.stream_id)
+
+    async def _drain(self) -> None:
         if self._state not in ("closed", "failed"):
             self._state = "closing"
         self._closed = True
@@ -340,8 +362,6 @@ class Stream:
                     await self._worker
         if self._state != "failed":
             self._state = "closed"
-        with contextlib.suppress(Exception):
-            await self._delete_stream(self.stream_id)
 
     async def __aenter__(self) -> Stream:
         return self
@@ -354,44 +374,38 @@ class Stream:
 
         def __init__(self, stream: Stream) -> None:
             self.stream = stream
-            hold = float(stream._created.get("hold_seconds", DEFAULT_HOLD_SECONDS))
-            self.retry = ReconnectController(hold)
+            self.retry = ReconnectController(stream._created.hold_seconds)
             self.last_ack = self.image_base = 0
-            self.replayed = -1
+            self.ack_due = asyncio.Event()
+            self.image_write_failed = False
+            self.replay_request: tuple[int, float] | None = None
             self.unsent: _OutboundCmd | None = None
 
-        async def _sleep_or_close(self, delay: float) -> bool:
-            """Sleep up to ``delay`` seconds; returns ``True`` if closed during sleep."""
-            if delay <= 0.0:
-                return self.stream._closed
-            try:
-                await asyncio.wait_for(self.stream._close_event.wait(), timeout=delay)
-                return True
-            except TimeoutError:
-                return self.stream._closed
-
         async def reconnect(self) -> WebSocketConnection | None:
+            attach = asyncio.create_task(self._reattach())
+            closing = asyncio.create_task(self.stream._close_event.wait())
+            try:
+                await asyncio.wait((attach, closing), return_when=asyncio.FIRST_COMPLETED)
+                return attach.result() if attach.done() else None
+            finally:
+                closing.cancel()
+                attach.cancel()
+                await asyncio.gather(closing, attach, return_exceptions=True)
+
+        async def _reattach(self) -> WebSocketConnection | None:
             deadline = self.retry.begin(self.stream.client_ack, self.stream.server_ack)
-            attempt = 0
-            ws_url = str(self.stream._created["ws_url"])
-            token = str(self.stream._created["token"])
-            question_kinds = self.stream._engine.question_kinds
+            question_kinds = self.stream._question_kinds
 
             while time.monotonic() < deadline and not self.stream._closed:
-                attempt += 1
-                backoff = min(0.2 * (1 << min(attempt - 1, 5)), 3.0)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0:
                     break
-                if await self._sleep_or_close(min(backoff, remaining)):
-                    return None
+                await asyncio.sleep(min(self.retry.next_delay(), remaining))
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0 or self.stream._closed:
                     break
 
-                url = build_ws_attach_url(
-                    ws_url,
-                    token,
+                url = self.stream._created.attach_url(
                     self.stream._log.replay.client_ack,
                     self.image_base,
                     self.stream._log.elapsed_ms(),
@@ -413,6 +427,7 @@ class Stream:
                 except WebSocketClosed as closed:
                     disp = classify_close_code(closed.code)
                     if disp.action == "clean_end":
+                        self._require_delivered()
                         return None
                     if not disp.retryable:
                         err_msg = closed.reason or f"WebSocket closed with code {closed.code}"
@@ -421,21 +436,7 @@ class Stream:
                 except Exception:
                     continue
 
-                self.stream._log.replay.apply_server_ack(ack_seq)
-                frames = self.stream._log.replay.frames_from(ack_seq)
-                try:
-                    async with asyncio.timeout(deadline - time.monotonic()):
-                        for frame in frames:
-                            await new_ws.send_bytes(pack_frame(frame.seq, frame.vp9, frame.t_ms))
-                except BaseException as exc:
-                    with contextlib.suppress(Exception):
-                        await new_ws.close()
-                    if not isinstance(exc, Exception):
-                        raise
-                    continue
-                if frames:
-                    self.replayed = max(self.replayed, frames[-1].seq)
-                self.retry.attached(ack_seq)
+                self.replay_request = ack_seq, deadline
                 return new_ws
             if self.stream._closed:
                 return None
@@ -443,72 +444,136 @@ class Stream:
                 "failed to reconnect within hold_seconds", code="transport", retryable=True
             )
 
+        @staticmethod
+        async def _close_socket(ws: WebSocketConnection) -> None:
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(2):
+                    await ws.close()
+
         async def run(self, ws: WebSocketConnection) -> None:
             stream = self.stream
+            new_ws: WebSocketConnection | None = None
             try:
                 while await self._pump(ws):
                     if stream._closed:
                         raise OpenWatchError("connection lost during drain", code="transport")
                     stream._set_state("reconnecting")
-                    with contextlib.suppress(Exception):
-                        await ws.close()
+                    await self._close_socket(ws)
                     new_ws = await self.reconnect()
-                    if new_ws is None:
+                    if new_ws is not None:
+                        ws = new_ws
+                    if stream._closed and (
+                        self.image_write_failed or stream._log.has_pending(self.image_base)
+                    ):
+                        raise OpenWatchError("closed with undelivered frames", code="transport")
+                    if new_ws is None or stream._closed:
                         break
-                    ws = new_ws
-                    if stream._closed:
-                        break
-                    stream._set_state("open")
             except OpenWatchError as exc:
                 stream._fail(exc)
             except Exception as exc:
-                stream._fail(OpenWatchError(f"internal stream loop error: {exc}", code="transport"))
+                failure = OpenWatchError(f"internal stream loop error: {exc}", code="transport")
+                failure.__cause__ = exc
+                stream._fail(failure)
             finally:
-                with contextlib.suppress(Exception):
-                    await ws.close()
-                stream._mark_closed()
-                stream._event_queue.close(stream._error, stream._engine.finish("stream_ended"))
-                stream._result_queue.close(stream._error)
-
-        async def _read_socket(
-            self, ws: WebSocketConnection, inbox: asyncio.Queue[str | bytes | Exception]
-        ) -> None:
-            while True:
                 try:
-                    raw = await ws.recv()
-                except Exception as exc:
-                    await inbox.put(exc)
-                    return
-                await inbox.put(raw)
+                    await self._close_socket(ws)
+                finally:
+                    stream._mark_closed()
+                    self.unsent = None
+                    while not stream._cmd_queue.empty():
+                        stream._cmd_queue.get_nowait()
+                    stream._log.finish()
+                    stream._event_queue.close(
+                        stream._failure, stream._engine.finish("stream_ended")
+                    )
+                    stream._result_queue.close(stream._failure)
+                    # traceback.clear_frames skips this still-running frame.
+                    del self, stream, ws, new_ws
 
-        async def _deliver(self, inbox: asyncio.Queue[str | bytes | Exception]) -> bool:
+        async def _read_socket(self, ws: WebSocketConnection, inbox: SocketInbox) -> Exception:
+            kinds = self.stream._question_kinds
+            while True:
+                for _ in range(MAX_RESULT_QUEUE):
+                    try:
+                        raw = await ws.recv()
+                    except Exception as exc:
+                        inbox.close(exc)
+                        return exc
+                    try:
+                        message = validate_server_message(raw, kinds)
+                    except OpenWatchError as exc:
+                        inbox.close(exc)
+                        return exc
+                    await inbox.put(message)
+                # A run of coalesced ACKs may never block on a queue slot.
+                await asyncio.sleep(0)
+
+        @staticmethod
+        def _raise_fatal_close(closed: WebSocketClosed) -> None:
+            disposition = classify_close_code(closed.code)
+            if not disposition.retryable and disposition.action != "clean_end":
+                detail = closed.reason or f"WebSocket closed with code {closed.code}"
+                raise OpenWatchError(detail, code=disposition.error_code) from closed
+
+        async def _drain_peer_close(self, error: Exception, delivery: asyncio.Task[bool]) -> bool:
+            # Drain accepted messages in order once the transport has closed.
+            retryable = not isinstance(error, OpenWatchError) and (
+                not isinstance(error, WebSocketClosed) or classify_close_code(error.code).retryable
+            )
+            deadline = (
+                self.retry.begin(self.stream.client_ack, self.stream.server_ack)
+                if retryable
+                else time.monotonic() + END_DRAIN_TIMEOUT_S
+            )
+            while True:
+                timeout = max(0.1, deadline - time.monotonic())
+                done, _ = await asyncio.wait({delivery}, timeout=timeout)
+                if delivery in done:
+                    return delivery.result()
+                if not retryable:
+                    break
+                # A result ahead of the close may have advanced the ACK.
+                renewed = self.retry.begin(self.stream.client_ack, self.stream.server_ack)
+                if renewed <= deadline:
+                    break
+                deadline = renewed
+            if isinstance(error, OpenWatchError):
+                raise error
+            if isinstance(error, WebSocketClosed):
+                self._raise_fatal_close(error)
+            raise OpenWatchError("delivery stalled after socket close", code="transport")
+
+        async def _deliver(self, inbox: SocketInbox) -> bool:
             while True:
                 outcome = await self._read(await inbox.get())
                 if outcome is not None:
                     return outcome
 
-        async def _read(self, raw: str | bytes | Exception) -> bool | None:
+        async def _read(self, raw: InboundMessage | Exception) -> bool | None:
             """Return True for retry, False for clean end, None for more messages."""
             stream = self.stream
             if isinstance(raw, WebSocketClosed):
                 closed = raw
                 disp = classify_close_code(closed.code)
                 if disp.action == "clean_end":
+                    self._require_delivered()
                     return False
                 if stream._closed and disp.retryable:
                     raise OpenWatchError(
                         f"WebSocket closed during drain ({closed.code})", code="transport"
                     ) from closed
-                if disp.retryable:
-                    return True
-                detail = closed.reason or f"WebSocket closed with code {closed.code}"
-                raise OpenWatchError(detail, code=disp.error_code) from closed
+                self._raise_fatal_close(closed)
+                return True
+            if isinstance(raw, OpenWatchError):
+                raise raw
             if isinstance(raw, Exception):
                 return True
-            kind, payload = validate_server_message(raw, stream._engine.question_kinds)
+            kind, payload = raw
             if kind == "ended":
                 return False
             await stream._apply_message(kind, payload)
+            if stream.client_ack - self.last_ack >= 32:
+                self.ack_due.set()
             self.retry.progress(stream.client_ack, stream.server_ack)
             return None
 
@@ -521,54 +586,127 @@ class Stream:
                 return _OutboundEnd()
             return await self.stream._take_cmd()
 
+        def _require_delivered(self) -> None:
+            if self.image_write_failed or self.stream._log.has_pending(self.image_base):
+                raise OpenWatchError("closed with undelivered frames", code="transport")
+
+        async def _replay(
+            self, ws: WebSocketConnection, frames: list[BufferedFrame], ack: int, deadline: float
+        ) -> None:
+            async with asyncio.timeout(deadline - time.monotonic()):
+                for frame in frames:
+                    await ws.send_bytes(pack_frame(frame.seq, frame.vp9, frame.t_ms))
+            self.image_write_failed = False
+            self.retry.attached(ack)
+            if not self.stream._closed:
+                self.stream._set_state("open")
+
+        async def _wait_for_ack(self) -> None:
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(self.stream._ack_interval_s):
+                    await self.ack_due.wait()
+
+        async def _acknowledge(self, ws: WebSocketConnection) -> None:
+            self.ack_due.clear()
+            ack = self.stream.client_ack
+            if ack > self.last_ack:
+                await ws.send_text(json.dumps({"type": "ack", "seq": ack}))
+                self.last_ack = ack
+
         async def _pump(self, ws: WebSocketConnection) -> bool:
             """Run one attachment. Retain any dequeued command that lost a race with disconnect."""
-            inbox: asyncio.Queue[str | bytes | Exception] = asyncio.Queue(MAX_RESULT_QUEUE)
+            inbox = SocketInbox(MAX_RESULT_QUEUE)
+            closed = observe_close(ws)
             reader = asyncio.create_task(self._read_socket(ws, inbox))
             delivery = asyncio.create_task(self._deliver(inbox))
             command: asyncio.Task[_OutboundCmd] | None = asyncio.create_task(self._next())
-            tick = asyncio.create_task(asyncio.sleep(self.stream._ack_interval_s))
+            tick = asyncio.create_task(self._wait_for_ack())
+
+            async def finish_before_retry(error: Exception) -> bool:
+                # Never cancel a verifier halfway through applying an unacknowledged result.
+                self.retry.begin(self.stream.client_ack, self.stream.server_ack)
+                # Prefer a concurrent peer close over the write error.
+                pending: set[asyncio.Task[Any]] = {reader, delivery}
+                if closed is not None:
+                    pending.add(closed)
+                await asyncio.wait(pending, timeout=0.1, return_when=asyncio.FIRST_COMPLETED)
+                if delivery.done():
+                    retry = delivery.result()
+                else:
+                    if reader.done():
+                        error = reader.result()
+                    elif closed is not None and closed.done():
+                        error = closed.result()
+                    else:
+                        reader.cancel()
+                        inbox.close(error)
+                    retry = await self._drain_peer_close(error, delivery)
+                if not retry:
+                    self._require_delivered()
+                return retry
+
             try:
+                if self.replay_request is not None:
+                    ack, deadline = self.replay_request
+                    self.replay_request = None
+                    frames = self.stream._log.replay.resume(ack)
+                    try:
+                        await self._replay(ws, frames, ack, deadline)
+                        del frames
+                    except Exception as exc:
+                        return await finish_before_retry(exc)
                 while True:
-                    pending: set[asyncio.Task[Any]] = {delivery, tick}
+                    pending: set[asyncio.Task[Any]] = {reader, delivery, tick}
+                    if closed is not None:
+                        pending.add(closed)
                     if command is not None:
                         pending.add(command)
                     done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
                     if delivery in done:
                         return delivery.result()
+                    if reader in done:
+                        return await self._drain_peer_close(reader.result(), delivery)
+                    if closed is not None and closed in done:
+                        return await self._drain_peer_close(closed.result(), delivery)
                     if command is not None and command in done:
                         cmd = command.result()
                         command = None
                         if isinstance(cmd, _OutboundEnd):
                             try:
+                                await self._acknowledge(ws)
                                 await ws.send_text(json.dumps({"type": "end"}))
                             except Exception as exc:
-                                raise OpenWatchError(
-                                    "failed to send end", code="transport"
-                                ) from exc
+                                return await finish_before_retry(exc)
                         else:
-                            if cmd.seq is None or cmd.seq > self.replayed:
-                                if cmd.seq is None:
-                                    self.image_base += 1
-                                try:
-                                    await ws.send_bytes(cmd.encoded)
-                                except Exception:
-                                    return True
+                            if isinstance(cmd, BufferedFrame):
+                                self.stream._log.replay.retain(cmd)
+                                payload = pack_frame(cmd.seq, cmd.vp9, cmd.t_ms)
+                            else:
+                                self.image_base += 1
+                                payload = cmd.encoded
+                            try:
+                                await ws.send_bytes(payload)
+                            except Exception as exc:
+                                self.image_write_failed = isinstance(cmd, _OutboundImage)
+                                return await finish_before_retry(exc)
                             command = asyncio.create_task(self._next())
                     if tick in done:
-                        ack = self.stream._log.replay.client_ack
-                        if ack > self.last_ack:
-                            try:
-                                await ws.send_text(json.dumps({"type": "ack", "seq": ack}))
-                            except Exception:
-                                return True
-                            self.last_ack = ack
-                        tick = asyncio.create_task(asyncio.sleep(self.stream._ack_interval_s))
+                        try:
+                            await self._acknowledge(ws)
+                        except Exception as exc:
+                            return await finish_before_retry(exc)
+                        tick = asyncio.create_task(self._wait_for_ack())
+            except asyncio.CancelledError as exc:
+                # A cancelled verifier must not turn a failed result into clean EOF.
+                # Preserve cancellation of the worker itself, including drain timeouts.
+                if not delivery.cancelled() or self.stream._worker.cancelling():
+                    raise
+                raise OpenWatchError("verification cancelled", code="verification_error") from exc
             finally:
                 if command is not None and command.done() and not command.cancelled():
                     self.unsent = command.result()
                 tasks: list[asyncio.Task[Any]] = [
-                    t for t in (reader, delivery, command, tick) if t is not None
+                    t for t in (reader, delivery, command, tick, closed) if t is not None
                 ]
                 for task in tasks:
                     task.cancel()

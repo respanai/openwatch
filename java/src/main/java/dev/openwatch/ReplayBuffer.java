@@ -32,6 +32,7 @@ final class ReplayBuffer {
     private final int maxFrames;
     private int totalBytes;
     private long nextSeq;
+    private long attempted;
     private long serverAck;
     private long clientAck;
     private boolean awaitingKeyframeAfterEviction;
@@ -43,6 +44,20 @@ final class ReplayBuffer {
     public ReplayBuffer(int maxBytes, int maxFrames) {
         this.maxBytes = Math.max(maxBytes, MIN_MAX_BYTES);
         this.maxFrames = Math.max(maxFrames, 1);
+    }
+
+    List<BufferedFrame> resume(long ack) {
+        applyServerAck(ack);
+        long first = frames.isEmpty() ? attempted : frames.getFirst().seq();
+        if (first > ack) {
+            throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
+                    null, null, false, "VP9 replay history exhausted", null);
+        }
+        return framesFrom(ack);
+    }
+
+    boolean hasPending() {
+        return nextSeq > Math.max(serverAck, clientAck);
     }
 
     public long nextSeq() {
@@ -73,28 +88,33 @@ final class ReplayBuffer {
      * Record a new VP9 frame, validating its header and ensuring frame 0 is a keyframe.
      */
     public long push(byte[] vp9) {
-        return push(vp9, 0);
+        BufferedFrame frame = reserve(vp9, 0);
+        retain(frame);
+        return frame.seq();
     }
 
-    long push(byte[] vp9, long tMs) {
+    BufferedFrame reserve(byte[] vp9, long tMs) {
         Vp9.Vp9FrameInfo info = Vp9.parseHeader(vp9);
         if (nextSeq == 0L && !info.isKeyframe()) {
             throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_VP9,
                     "the first VP9 frame (seq=0) must be a keyframe");
         }
         byte[] copy = Arrays.copyOf(vp9, vp9.length);
-        long seq = nextSeq++;
-        if (info.isKeyframe()) {
+        return new BufferedFrame(nextSeq++, info.isKeyframe(), copy, tMs);
+    }
+
+    // Only attempted writes belong in replay. Frames in the send queue must
+    // not cause eviction of earlier frames while a reconnect is in progress.
+    void retain(BufferedFrame frame) {
+        attempted = frame.seq() + 1;
+        if (frame.isKeyframe()) {
             awaitingKeyframeAfterEviction = false;
-        } else if (awaitingKeyframeAfterEviction && frames.isEmpty()) {
-            // An oversized GOP was cleared; skip buffering deltas until the next keyframe
-            // so the replay buffer head is never a delta frame.
-            return seq;
+        } else if (awaitingKeyframeAfterEviction) {
+            return;
         }
-        totalBytes += copy.length;
-        frames.addLast(new BufferedFrame(seq, info.isKeyframe(), copy, tMs));
+        totalBytes += frame.vp9().length;
+        frames.addLast(frame);
         enforceCaps();
-        return seq;
     }
 
     /**
@@ -179,6 +199,11 @@ final class ReplayBuffer {
         return out;
     }
 
+    void clearFrames() {
+        frames.clear();
+        totalBytes = 0;
+    }
+
     private void enforceCaps() {
         while ((totalBytes > maxBytes || frames.size() > maxFrames) && !frames.isEmpty()) {
             // Find the next keyframe after the front frame to drop the oldest whole GOP.
@@ -199,8 +224,7 @@ final class ReplayBuffer {
             } else {
                 // Single GOP (or lone oversized keyframe) exceeds cap with no later keyframe:
                 // drop it rather than exceeding maxBytes or leaving an undecodable delta at head.
-                frames.clear();
-                totalBytes = 0;
+                clearFrames();
                 awaitingKeyframeAfterEviction = true;
                 break;
             }

@@ -67,17 +67,15 @@ export function classifyHttpError(status: number, bodyCode?: string): HttpErrorI
       return { errorType: "conflict", retryable: false };
     case 429:
       return { errorType: "rate_limited", retryable: true };
-    case 500:
-    case 502:
-    case 503:
-    case 504:
-      return { errorType: "server_error", retryable: true };
     default:
+      if (status >= 500) {
+        return {
+          errorType: "server_error",
+          retryable: HTTP_RETRY_STATUSES.some((s) => s === status),
+        };
+      }
       if (bodyCode === "out_of_credits") {
         return { errorType: "out_of_credits", retryable: false };
-      }
-      if (status >= 500) {
-        return { errorType: "server_error", retryable: true };
       }
       return { errorType: "invalid_request", retryable: false };
   }
@@ -131,7 +129,7 @@ export interface StreamConfig {
   model?: string;
   res?: number;
   questions: Question[];
-  /** Optional per-question client-side filter options (`debounce`, `hysteresis`, `throttle`, etc.). */
+  /** Only listed question IDs produce filtered values and events. Omit for raw results only. */
   filters?: Record<string, FilterOptions>;
   /** @internal */
   answers_per_s?: Partial<
@@ -213,137 +211,85 @@ export function raiseForHttpStatus(status: number, ok: boolean, text: string): v
 const ANSWER_VALUE_KEYS = ["yes_no", "count", "choice", "moment", "points", "boxes"] as const;
 export type AnswerValueKey = (typeof ANSWER_VALUE_KEYS)[number];
 
+function payloadError(kind: AnswerValueKey, value: unknown): string | undefined {
+  switch (kind) {
+    case "moment":
+    case "yes_no":
+      return typeof value === "boolean" ? undefined : `${kind} must be boolean`;
+    case "count":
+      return Number.isFinite(value) ? undefined : "count must be a finite number";
+    case "choice":
+      return typeof value === "string" ? undefined : "choice must be string";
+    case "points":
+    case "boxes": {
+      if (!Array.isArray(value)) return `${kind} must be array`;
+      const fields = kind === "points" ? ["x", "y"] : ["x0", "y0", "x1", "y1"];
+      for (const item of value) {
+        const row = item as Record<string, unknown> | null;
+        if (!row || typeof row !== "object" || !fields.every((k) => Number.isFinite(row[k]))) {
+          return kind === "points" ? "invalid point entry" : "invalid box entry";
+        }
+        if (row.score != null && !Number.isFinite(row.score)) {
+          return "location score must be a finite number";
+        }
+      }
+      return undefined;
+    }
+  }
+}
+
+// Live streams reject malformed frames. Offline filters skip individual invalid answers.
+export function parseAnswer(
+  raw: unknown,
+  questionKinds?: ReadonlyMap<string, AnswerValueKey>,
+): { kind: AnswerValueKey; answer: Answer } | { error: string } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { error: "malformed server answer: expected object" };
+  }
+  const { question, value, confidence, heatmap } = raw as Record<string, unknown>;
+  if (typeof question !== "string" || !question) {
+    return { error: "malformed server answer: missing question id" };
+  }
+  const invalid = (detail: string) => ({
+    error: `malformed server answer for '${question}': ${detail}`,
+  });
+  if (heatmap != null && (typeof heatmap !== "object" || Array.isArray(heatmap))) {
+    return invalid("heatmap must be an object");
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return invalid("value must be an object");
+  }
+  const v = value as Record<string, unknown>;
+  const keys = ANSWER_VALUE_KEYS.filter((key) => Object.hasOwn(v, key) && v[key] !== undefined);
+  const kind = keys[0];
+  if (keys.length !== 1 || !kind) return invalid("unrecognized or ambiguous value payload");
+  const expected = questionKinds?.get(question);
+  if (expected !== undefined && kind !== expected) {
+    return invalid(`expected '${expected}' value, got '${kind}'`);
+  }
+  const issue = payloadError(kind, v[kind]);
+  if (issue) return invalid(issue);
+  if (typeof confidence !== "number" || !Number.isFinite(confidence)) {
+    return invalid("confidence must be a finite number");
+  }
+  return {
+    kind,
+    answer: {
+      question,
+      value: v as AnswerValue,
+      confidence,
+      heatmap: (heatmap as Heatmap | null | undefined) ?? null,
+    },
+  };
+}
+
 export function validateAndParseAnswer(
   raw: unknown,
   questionKinds?: ReadonlyMap<string, AnswerValueKey>,
 ): Answer {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new OpenWatchError("malformed server answer: expected object", "fatal_protocol");
-  }
-  const ans = raw as Record<string, unknown>;
-  if (typeof ans.question !== "string" || ans.question.length === 0) {
-    throw new OpenWatchError("malformed server answer: missing question id", "fatal_protocol");
-  }
-  // default missing confidence to 0.0 so min_conf filters are never bypassed.
-  let confidence = 0.0;
-  if (ans.confidence !== undefined && ans.confidence !== null) {
-    if (typeof ans.confidence !== "number" || !Number.isFinite(ans.confidence)) {
-      throw new OpenWatchError(
-        `malformed server answer for '${ans.question}': confidence must be a finite number`,
-        "fatal_protocol",
-      );
-    }
-    confidence = ans.confidence;
-  }
-  const val = ans.value;
-  if (!val || typeof val !== "object" || Array.isArray(val)) {
-    throw new OpenWatchError(
-      `malformed server answer for '${ans.question}': value must be an object`,
-      "fatal_protocol",
-    );
-  }
-  const v = val as Record<string, unknown>;
-  const presentKeys = ANSWER_VALUE_KEYS.filter((k) => k in v);
-  if (presentKeys.length !== 1) {
-    throw new OpenWatchError(
-      `malformed server answer for '${ans.question}': unrecognized or ambiguous value payload`,
-      "fatal_protocol",
-    );
-  }
-  const actualKey = presentKeys[0]!;
-  const expectedKey = questionKinds?.get(ans.question);
-  if (expectedKey !== undefined && actualKey !== expectedKey) {
-    throw new OpenWatchError(
-      `malformed server answer for '${ans.question}': expected '${expectedKey}' value, got '${actualKey}'`,
-      "fatal_protocol",
-    );
-  }
-  if (actualKey === "yes_no") {
-    if (typeof v.yes_no !== "boolean") {
-      throw new OpenWatchError(
-        `malformed server answer for '${ans.question}': yes_no must be boolean`,
-        "fatal_protocol",
-      );
-    }
-  } else if (actualKey === "count") {
-    if (typeof v.count !== "number" || !Number.isFinite(v.count)) {
-      throw new OpenWatchError(
-        `malformed server answer for '${ans.question}': count must be a finite number`,
-        "fatal_protocol",
-      );
-    }
-  } else if (actualKey === "choice") {
-    if (typeof v.choice !== "string") {
-      throw new OpenWatchError(
-        `malformed server answer for '${ans.question}': choice must be string`,
-        "fatal_protocol",
-      );
-    }
-  } else if (actualKey === "moment") {
-    if (typeof v.moment !== "boolean") {
-      throw new OpenWatchError(
-        `malformed server answer for '${ans.question}': moment must be boolean`,
-        "fatal_protocol",
-      );
-    }
-  } else if (actualKey === "points") {
-    if (!Array.isArray(v.points)) {
-      throw new OpenWatchError(
-        `malformed server answer for '${ans.question}': points must be array`,
-        "fatal_protocol",
-      );
-    }
-    for (const pt of v.points) {
-      const p = pt as Record<string, unknown> | null;
-      if (
-        !p ||
-        typeof p !== "object" ||
-        typeof p.x !== "number" ||
-        !Number.isFinite(p.x) ||
-        typeof p.y !== "number" ||
-        !Number.isFinite(p.y)
-      ) {
-        throw new OpenWatchError(
-          `malformed server answer for '${ans.question}': invalid point entry`,
-          "fatal_protocol",
-        );
-      }
-    }
-  } else {
-    if (!Array.isArray(v.boxes)) {
-      throw new OpenWatchError(
-        `malformed server answer for '${ans.question}': boxes must be array`,
-        "fatal_protocol",
-      );
-    }
-    for (const bx of v.boxes) {
-      const b = bx as Record<string, unknown> | null;
-      if (
-        !b ||
-        typeof b !== "object" ||
-        typeof b.x0 !== "number" ||
-        !Number.isFinite(b.x0) ||
-        typeof b.y0 !== "number" ||
-        !Number.isFinite(b.y0) ||
-        typeof b.x1 !== "number" ||
-        !Number.isFinite(b.x1) ||
-        typeof b.y1 !== "number" ||
-        !Number.isFinite(b.y1)
-      ) {
-        throw new OpenWatchError(
-          `malformed server answer for '${ans.question}': invalid box entry`,
-          "fatal_protocol",
-        );
-      }
-    }
-  }
-
-  return {
-    question: ans.question,
-    value: v as AnswerValue,
-    confidence,
-    heatmap: (ans.heatmap as Heatmap | null | undefined) ?? null,
-  };
+  const parsed = parseAnswer(raw, questionKinds);
+  if ("error" in parsed) throw new OpenWatchError(parsed.error, "fatal_protocol");
+  return parsed.answer;
 }
 
 export function parseServerMessage(raw: string): Record<string, unknown> {
@@ -363,6 +309,20 @@ export function parseServerMessage(raw: string): Record<string, unknown> {
       "fatal_protocol",
     );
   }
+  if (
+    msg.type === "ended" &&
+    ((msg.reason != null && typeof msg.reason !== "string") ||
+      (msg.duration_s != null && !Number.isFinite(msg.duration_s)))
+  ) {
+    throw new OpenWatchError("malformed server ended message", "fatal_protocol");
+  }
+  if (
+    msg.type === "ended" &&
+    typeof msg.reason === "string" &&
+    ["out_of_credits", "invalid", "model_error", "server_error", "buffer_full"].includes(msg.reason)
+  ) {
+    throw new OpenWatchError("stream ended: " + msg.reason, msg.reason);
+  }
   return msg;
 }
 
@@ -378,7 +338,7 @@ export function validateAckSeq(msg: Record<string, unknown>): number {
 
 type ServerMessage =
   | { type: "ack"; seq: number }
-  | { type: "dropped"; reason: string; count: number }
+  | { type: "dropped"; reason: string; count: number; seq?: number }
   | { type: "ended" | "unknown" }
   | { type: "error"; code: string; message: string }
   | Omit<FrameResult, "t">;
@@ -402,7 +362,18 @@ export function decodeMessage(
         throw new OpenWatchError("invalid dropped notification", "fatal_protocol");
       }
 
-      return { type: "dropped", count, reason };
+      const seq = msg.seq;
+      if (
+        seq !== undefined &&
+        (typeof seq !== "number" ||
+          !Number.isSafeInteger(seq) ||
+          seq < 0 ||
+          seq === Number.MAX_SAFE_INTEGER ||
+          count !== 1)
+      ) {
+        throw new OpenWatchError("invalid sequenced drop", "fatal_protocol");
+      }
+      return { type: "dropped", count, reason, seq };
     }
     case "result": {
       const input = msg.client_seq;
@@ -420,7 +391,10 @@ export function decodeMessage(
       }
       const seq = msg.seq;
       let answers: Answer[] = [];
-      if (msg.answers !== undefined) {
+      if (msg.answers == null && msg.error == null) {
+        throw new OpenWatchError("result requires answers or error", "fatal_protocol");
+      }
+      if (msg.answers != null) {
         if (!Array.isArray(msg.answers)) {
           throw new OpenWatchError(
             "malformed server result: answers must be an array",

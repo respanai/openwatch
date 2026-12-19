@@ -213,7 +213,7 @@ export function createOpenWatchProxy(options: OpenWatchProxyOptions): OpenWatchP
       timeout,
     );
     let upstream: Response;
-    let responseBody: ArrayBuffer | null;
+    let responseBody: BodyInit | null;
     try {
       const init: RequestInit = {
         method: request.method,
@@ -221,11 +221,18 @@ export function createOpenWatchProxy(options: OpenWatchProxyOptions): OpenWatchP
         body: body ?? null,
         signal: AbortSignal.any([request.signal, requestTimeout.signal]),
         cache: "no-store",
+        redirect: "manual",
       };
       upstream = await doFetch(url, init);
-      responseBody = [204, 205, 304].includes(upstream.status)
-        ? null
-        : await upstream.arrayBuffer();
+      // Hand the stream to the caller as soon as deletion is confirmed.
+      // Clients can discard the unused body without waiting for the proxy to read it.
+      if (request.method === "DELETE" && (upstream.ok || upstream.status === 404)) {
+        responseBody = upstream.body;
+      } else {
+        responseBody = [204, 205, 304].includes(upstream.status)
+          ? null
+          : await upstream.arrayBuffer();
+      }
     } catch (error) {
       if (request.signal.aborted) throw error;
       const timedOut =

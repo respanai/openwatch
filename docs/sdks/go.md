@@ -38,7 +38,7 @@ import (
 func main() {
 	ctx := context.Background()
 
-	client, err := openwatch.NewClient(os.Getenv("OPENWATCH_API_KEY"), "")
+	client, err := openwatch.NewClient(os.Getenv("RESPAN_API_KEY"), "")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -99,7 +99,7 @@ import (
 func main() {
 	ctx := context.Background()
 
-	client, err := openwatch.NewClient(os.Getenv("OPENWATCH_API_KEY"), "https://ingress.example.com")
+	client, err := openwatch.NewClient(os.Getenv("RESPAN_API_KEY"), "https://ingress.example.com")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Printf("seq=%d values=%v\n", res.Seq, stream.Values())
+	fmt.Printf("seq=%d answers=%v\n", res.Seq, res.Answers)
 }
 ```
 

@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 from openwatch.events import CountChanged, EventFired, SignalEvent, StateEnded, StateStarted
+from openwatch.filters import FilterEngine
 from openwatch.observations import Observation
 from openwatch.signals import (
     CountSignal,
@@ -13,6 +14,23 @@ from openwatch.signals import (
     StateSignal,
     signal_for,
 )
+
+
+def test_question_options_are_snapshotted() -> None:
+    from openwatch.signals.verify import AskVerifier
+
+    choices = ["on", "off"]
+    question = {"id": "q", "text": "light?", "type": {"choice": choices}}
+    engine = FilterEngine([question])
+    verifier = AskVerifier(question)
+    choices[0] = "other"
+    assert engine.signal("q").question["type"] == {"choice": ["on", "off"]}
+    assert verifier.question["type"] == {"choice": ["on", "off"]}
+
+    opts = {"heatmap": True}
+    signal = signal_for({"id": "b", "text": "where?", "type": {"boxes": opts}})
+    opts["heatmap"] = False
+    assert signal.question["type"] == {"boxes": {"heatmap": True}}
 
 
 def obs(
@@ -206,3 +224,50 @@ def test_event_throttle_is_off_by_default() -> None:
         for t in (0.0, 0.2, 0.4)
     ]
     assert len([e for o in fires for e in signal.update(o)]) == 3
+
+
+@pytest.mark.parametrize(
+    ("kind", "key"),
+    [
+        ("count", "window"),
+        ("moment", "throttle"),
+        ("yes_no", "timeout"),
+        ("yes_no", "debounce"),
+        ("count", "min_conf"),
+    ],
+)
+def test_reject_boolean_signal_threshold(kind: str, key: str) -> None:
+    with pytest.raises(ValueError, match=key):
+        signal_for({"id": "q", "text": "question?", "type": kind}, **{key: True})
+
+
+@pytest.mark.parametrize("pair", [{0, 1}, {0: "a", 1: "b"}, bytes([1, 2]), 10**400])
+def test_reject_invalid_debounce(pair: Any) -> None:
+    with pytest.raises(ValueError, match="debounce"):
+        StateSignal({"id": "q", "text": "question?", "type": "yes_no"}, debounce=pair)
+
+
+def test_count_format_preserves_digits() -> None:
+    for value, label in [(1234567.0, "1234567"), (1.23456789, "1.23456789")]:
+        event = CountChanged(name="crowd", value=value, previous=None, t=0, source="test")
+        assert event.format() == f"crowd = {label}"
+
+
+@pytest.mark.parametrize(
+    ("kind", "row"),
+    [("points", {"x": 0.1, "y": 0.2}), ("boxes", {"x0": 0, "y0": 0, "x1": 0.2, "y1": 0.4})],
+)
+def test_location_value_snapshot(kind: str, row: dict[str, float]) -> None:
+    engine = FilterEngine([{"id": "p", "text": "Where?", "type": {kind: {"heatmap": False}}}])
+    source = {**row, "score": 0.7}
+    expected = [source.copy()]
+    engine.process_result({"t": 0, "answers": [{"question": "p", "value": {kind: [source]}}]})
+    source["score"] = 0
+    assert engine.values["p"] == expected
+    snapshot = engine.values["p"]
+    snapshot[0]["score"] = 0.2
+    snapshot.clear()
+    assert engine.values["p"] == expected
+    latest = engine.timeline.latest("p")
+    assert latest is not None
+    assert latest.value == expected

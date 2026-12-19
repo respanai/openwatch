@@ -109,8 +109,10 @@ std::string request(Method method, const std::string& url, const std::string& ap
         }
         auto args = http.createRequest();
         args->connectTimeout = remove ? std::min(timeout, END_DRAIN_TIMEOUT_S) : WS_CONNECT_TIMEOUT_S;
-        args->transferTimeout = timeout;
+        args->transferTimeout = remove ? std::min(timeout, END_DRAIN_TIMEOUT_S) : timeout;
         args->compress = false;
+        // IXWebSocket otherwise resends the original headers and method to Location.
+        args->followRedirects = false;
         if (create) {
             args->extraHeaders["Content-Type"] = "application/json";
             args->extraHeaders["Idempotency-Key"] = key;
@@ -121,6 +123,14 @@ std::string request(Method method, const std::string& url, const std::string& ap
 
         auto resp = create ? http.post(url, payload, args)
                            : remove ? http.Delete(url, args) : http.get(url, args);
+        // IXWebSocket exposes the status only after attempting to read the body.
+        // A body failure cannot undo a confirmed DELETE.
+        if (remove && resp && (resp->statusCode / 100 == 2 || resp->statusCode == 404) &&
+            (resp->errorCode == ix::HttpErrorCode::ChunkReadError ||
+             resp->errorCode == ix::HttpErrorCode::CannotReadBody ||
+             resp->errorCode == ix::HttpErrorCode::Gzip)) {
+            return {};
+        }
         const bool can_retry = attempt + 1 < attempts && (!remove || steady_clock::now() < deadline);
         int64_t delay = (remove ? 150LL : 200LL) << attempt;
         if (!resp || resp->errorCode != ix::HttpErrorCode::Ok) {
@@ -128,11 +138,11 @@ std::string request(Method method, const std::string& url, const std::string& ap
             if (create || !can_retry || (resp && is_tls_error_message(resp->errorMsg))) {
                 const std::string verb = create ? "POST" : remove ? "DELETE" : "GET";
                 throw OpenWatchError(ErrorCode::Transport, "HTTP " + verb + " /v1/streams " +
-                    (resp ? "transport error: " + resp->errorMsg : "returned null response"));
+                    (resp ? "transport error " + std::to_string(static_cast<int>(resp->errorCode)) : "returned null response"));
             }
         } else {
             const int status = resp->statusCode;
-            if (status < 400 || (remove && status == 404)) {
+            if (status / 100 == 2 || (remove && status == 404)) {
                 return std::move(resp->body);
             }
             const bool retry_status = create ? status == 429 || status == 503
@@ -158,21 +168,32 @@ OpenWatchClient::OpenWatchClient(const std::string& api_key, const std::string& 
     if (base_url_.rfind("http://", 0) != 0 && base_url_.rfind("https://", 0) != 0) {
         throw OpenWatchError(
             ErrorCode::InvalidConfig,
-            "base_url must start with http:// or https://, got '" + base_url_ + "'"
+            "base_url must start with http:// or https://"
         );
     }
 }
 
 CreateStreamResponse OpenWatchClient::post_stream(const std::string& payload) const {
     auto response = request(Method::Create, base_url_ + "/v1/streams", api_key_, payload);
+    nlohmann::json fields;
     try {
-        return detail::parse_created(nlohmann::json::parse(response));
+        fields = nlohmann::json::parse(response);
+        return detail::parse_created(fields);
     } catch (const OpenWatchError&) {
+        const auto id = detail::created_id(fields);
+        if (!id.empty()) {
+            try {
+                delete_stream_with_timeout(id, END_DRAIN_TIMEOUT_S, false);
+            } catch (...) {
+                // A cleanup failure must not replace the malformed response error.
+            }
+        }
         throw;
-    } catch (const std::exception& e) {
+    } catch (const std::exception&) {
         throw OpenWatchError(
             ErrorCode::Transport,
-            std::string("invalid create_stream JSON: ") + e.what()
+            "invalid create_stream JSON",
+            std::nullopt, std::nullopt, {}, false
         );
     }
 }
@@ -182,17 +203,14 @@ CreateStreamResponse OpenWatchClient::create_stream(const std::string& config_js
 }
 
 StreamStatus OpenWatchClient::get_stream(const std::string& stream_id) const {
-    std::string url = base_url_ + "/v1/streams/" + detail::url_encode_param(stream_id);
+    std::string url = base_url_ + detail::stream_path(stream_id);
     auto response = request(Method::Get, url, api_key_);
     try {
         return detail::parse_status(nlohmann::json::parse(response));
     } catch (const OpenWatchError&) {
         throw;
-    } catch (const std::exception& e) {
-        throw OpenWatchError(
-            ErrorCode::Transport,
-            std::string("invalid get_stream JSON: ") + e.what()
-        );
+    } catch (const std::exception&) {
+        throw OpenWatchError(ErrorCode::Transport, "invalid get_stream JSON");
     }
 }
 
@@ -201,7 +219,7 @@ void OpenWatchClient::delete_stream_with_timeout(
     int timeout_secs,
     bool retry
 ) const {
-    std::string url = base_url_ + "/v1/streams/" + detail::url_encode_param(stream_id);
+    std::string url = base_url_ + detail::stream_path(stream_id);
     const int effective_timeout = retry
         ? std::max(timeout_secs, 1)
         : std::clamp(timeout_secs, 1, END_DRAIN_TIMEOUT_S);

@@ -66,14 +66,13 @@ impl StateMachine {
     }
 }
 impl EventMachine {
-    pub fn update_obs(&mut self, obs: &SpecObservation, apply_throttle: bool) -> Vec<StreamEvent> {
+    pub fn update_obs(&mut self, obs: &SpecObservation) -> Vec<StreamEvent> {
         self.update_moment(
             obs.onset.unwrap_or(obs.t),
             &obs.source,
             obs.fired.unwrap_or(false),
             obs.conf.unwrap_or_default(),
             obs.where_loc.as_ref(),
-            apply_throttle,
         )
     }
 }
@@ -192,14 +191,13 @@ impl FilterEngine {
         &mut self,
         question_id: &str,
         obs: &SpecObservation,
-        apply_throttle: bool,
     ) -> Vec<StreamEvent> {
         let Some(machine) = self.machines.get_mut(question_id) else {
             return Vec::new();
         };
         let emitted = match machine {
             Machine::State(sm) => sm.update_obs(obs),
-            Machine::Event(em) => em.update_obs(obs, apply_throttle),
+            Machine::Event(em) => em.update_obs(obs),
             Machine::Count(cm) => cm.update_obs(obs),
             Machine::Location(lm) => {
                 lm.update_v2(&obs.location_value(lm.is_points), obs.conf.unwrap_or(0.0));
@@ -208,14 +206,6 @@ impl FilterEngine {
         };
         self.record_events(&emitted);
         emitted
-    }
-
-    /// Apply the throttle admission gate for an event watch.
-    pub fn admit_event(&mut self, question_id: &str, t: f64) -> bool {
-        match self.machines.get_mut(question_id) {
-            Some(Machine::Event(em)) => em.admit(t),
-            _ => true,
-        }
     }
 
     /// Inspect final watch state matching `spec/signals/*.json`'s `expected.final` schema.
@@ -233,10 +223,18 @@ impl FilterEngine {
             Some(Machine::Count(cm)) => serde_json::json!({
                 "value": cm.level,
             }),
-            Some(Machine::Location(lm)) => serde_json::json!({
-                "box": lm.last_box,
-                "point": lm.last_point,
-            }),
+            Some(Machine::Location(lm)) => {
+                let bounds = lm
+                    .boxes
+                    .first()
+                    .map(|b| [b.x0, b.y0, b.x1, b.y1].map(f64::from));
+                let point = lm
+                    .points
+                    .first()
+                    .map(|p| [p.x, p.y].map(f64::from))
+                    .or_else(|| bounds.map(|[x0, y0, x1, y1]| [(x0 + x1) / 2.0, (y0 + y1) / 2.0]));
+                serde_json::json!({"box": bounds, "point": point})
+            }
             None => serde_json::Value::Null,
         }
     }

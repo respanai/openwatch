@@ -16,15 +16,30 @@ import {
 } from "./protocol.js";
 import { packFrame } from "./vp9.js";
 import { SendLog } from "./internal/send-log.js";
-import type { FilterEngine } from "./filters.js";
+import { deliverVerified, type FilterEngine } from "./filters.js";
 import { MAX_WS_BUFFERED_BYTES, attachWsUrl, ReconnectController } from "./transport.js";
 import { BoundedQueue } from "./queue.js";
+
+interface StreamMetadata {
+  id: string;
+  wsUrl: string;
+  token: string;
+  holdSeconds: number;
+  questions?: Question[];
+  verifierContext?: VerifierContext;
+  model?: string;
+  engine: FilterEngine;
+  initialServerAck?: number;
+  wsConnectTimeoutMs?: number;
+  endDrainTimeoutMs?: number;
+}
 
 export class Stream {
   readonly streamId: string;
   private readonly filterEngine: FilterEngine;
   private readonly questionKinds = new Map<string, AnswerValueKey>();
-  private ws: WebSocket;
+  readonly #meta: StreamMetadata;
+  #ws: WebSocket;
   private readonly log = new SendLog();
   private readonly results = new BoundedQueue<FrameResult>(LIMITS.max_result_queue);
   private readonly notifications = new BoundedQueue<SignalEvent>(
@@ -33,36 +48,27 @@ export class Stream {
   );
   private readonly pendingImages: Uint8Array[] = [];
   private ackTimer: ReturnType<typeof setInterval> | null = null;
+  private deliveryTimer: ReturnType<typeof setTimeout> | null = null;
   private lastSentAck = 0;
   private _state: StreamState = "open";
   private _error: OpenWatchError | null = null;
   private readonly retry: ReconnectController;
   private drainResolve: (() => void) | null = null;
+  private pendingFatal: OpenWatchError | null = null;
   private closePromise: Promise<void> | null = null;
   private readonly endDrainTimeoutMs: number;
 
   constructor(
     private readonly cleanup: () => Promise<void>,
-    private readonly meta: {
-      id: string;
-      wsUrl: string;
-      token: string;
-      holdSeconds: number;
-      questions?: Question[];
-      verifierContext?: VerifierContext;
-      model?: string;
-      engine: FilterEngine;
-      initialServerAck?: number;
-      wsConnectTimeoutMs?: number;
-      endDrainTimeoutMs?: number;
-    },
+    meta: StreamMetadata,
     ws: WebSocket,
   ) {
     this.streamId = meta.id;
-    this.ws = ws;
+    this.#meta = meta;
+    this.#ws = ws;
 
     this.retry = new ReconnectController(
-      Math.max(0, meta.holdSeconds) * 1000,
+      (meta.holdSeconds || 1) * 1000,
       meta.wsConnectTimeoutMs ?? TIMEOUTS_S.ws_connect * 1000,
     );
     this.endDrainTimeoutMs = meta.endDrainTimeoutMs ?? TIMEOUTS_S.end_drain * 1000;
@@ -74,20 +80,7 @@ export class Stream {
       this.log.replay.applyServerAck(meta.initialServerAck);
     }
     this.bindSocket(ws);
-    this.ackTimer = setInterval(() => {
-      if (this._state !== "open" || this.ws.readyState !== WebSocket.OPEN) {
-        return;
-      }
-      const cur = this.log.replay.clientAck;
-      if (cur > this.lastSentAck) {
-        try {
-          this.ws.send(JSON.stringify({ type: "ack", seq: cur }));
-          this.lastSentAck = cur;
-        } catch {
-          // Ignore send errors on closing socket.
-        }
-      }
-    }, TIMEOUTS_S.ack_interval * 1000);
+    this.ackTimer = setInterval(() => this.acknowledge(), TIMEOUTS_S.ack_interval * 1000);
     this.ackTimer.unref?.();
   }
 
@@ -130,7 +123,7 @@ export class Stream {
     if (this._state === "closed" || this._state === "closing") {
       throw new OpenWatchError("stream is closed", "closed");
     }
-    if (this.ws.readyState === WebSocket.OPEN && this.ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
+    if (this.#ws.readyState === WebSocket.OPEN && this.#ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
       throw new OpenWatchError(
         "WebSocket send buffer full (backpressure)",
         "backpressure",
@@ -142,13 +135,12 @@ export class Stream {
 
   sendVp9(vp9: Uint8Array, tMs?: number): number {
     this.assertSendable();
-    const frame = this.log.vp9(vp9, tMs);
-    // While reconnecting or awaiting the server's initial reconnect ack, buffer only;
-    // the reconnect replay sends every buffered frame once in strict sequence order.
-    if (this._state === "open" && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(packFrame(frame.seq, vp9, frame.tMs));
-    }
-    return frame.seq;
+    const live = this._state === "open" && this.#ws.readyState === WebSocket.OPEN;
+    return this.log.vp9(
+      vp9,
+      live ? (seq, ms) => this.#ws.send(packFrame(seq, vp9, ms)) : "buffered",
+      tMs,
+    );
   }
 
   /**
@@ -163,12 +155,11 @@ export class Stream {
     if (imageBytes.byteLength === 0) {
       throw new OpenWatchError("image payload must not be empty", "invalid_config");
     }
-    if (
-      (this._state !== "open" ||
-        this.ws.readyState !== WebSocket.OPEN ||
-        this.pendingImages.length > 0) &&
-      this.pendingImages.length >= LIMITS.max_outbound_queue
-    ) {
+    const live =
+      this._state === "open" &&
+      this.#ws.readyState === WebSocket.OPEN &&
+      this.pendingImages.length === 0;
+    if (!live && this.pendingImages.length >= LIMITS.max_outbound_queue) {
       throw new OpenWatchError(
         "outbound image queue full (backpressure)",
         "backpressure",
@@ -176,17 +167,10 @@ export class Stream {
         true,
       );
     }
-    const seq = this.log.image();
-    if (
-      this._state === "open" &&
-      this.ws.readyState === WebSocket.OPEN &&
-      this.pendingImages.length === 0
-    ) {
-      this.ws.send(imageBytes);
-    } else {
-      this.pendingImages.push(new Uint8Array(imageBytes));
-    }
-    return seq;
+    return this.log.image(() => {
+      if (live) this.#ws.send(imageBytes);
+      else this.pendingImages.push(new Uint8Array(imageBytes));
+    });
   }
 
   receive(timeoutMs?: number): Promise<FrameResult | null> {
@@ -214,56 +198,72 @@ export class Stream {
   }
 
   private async doClose(drainTimeoutMs: number): Promise<void> {
-    this.clearAckTimer();
-
+    this.clearDeliveryTimer();
     this.retry.cancel();
 
+    if (
+      this._state === "reconnecting" &&
+      (this.pendingImages.length > 0 || this.log.replay.hasPending)
+    ) {
+      this.transitionFailed(
+        new OpenWatchError("closed with undelivered frames", "transport_error"),
+      );
+    }
     if (this._state === "open" || this._state === "reconnecting") {
+      const attached = this._state === "open";
       this._state = "closing";
-      if (this.ws.readyState === WebSocket.OPEN) {
-        const drainPromise = new Promise<void>((resolve) => {
-          let settled = false;
+      if (attached) {
+        await new Promise<void>((resolve) => {
           const done = () => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            if (this.drainResolve === done) {
-              this.drainResolve = null;
-            }
+            this.drainResolve = null;
             resolve();
           };
-          const timer = setTimeout(
-            () => {
-              this.transitionFailed(
-                new OpenWatchError("stream drain timed out", "transport_error"),
-              );
-              done();
-            },
-            Math.max(0, drainTimeoutMs),
-          );
           this.drainResolve = done;
+          let failure = "stream drain timed out";
+          try {
+            if (this.#ws.readyState === WebSocket.OPEN) {
+              this.acknowledge();
+              this.#ws.send(JSON.stringify({ type: "end" }));
+            }
+          } catch {
+            // A failed send may race pending result and close events on this socket.
+            drainTimeoutMs = Math.min(drainTimeoutMs, 100);
+            failure = "failed to send end";
+          }
+          if (this.drainResolve === done) {
+            const deadline = performance.now() + Math.max(0, drainTimeoutMs);
+            this.watchDelivery(
+              this.#ws,
+              () => deadline,
+              () => this.pendingFatal ?? new OpenWatchError(failure, "transport_error"),
+            );
+          }
         });
-
-        try {
-          this.ws.send(JSON.stringify({ type: "end" }));
-          await drainPromise;
-        } catch {
-          this.transitionFailed(new OpenWatchError("failed to send end", "transport_error"));
-        }
       }
     }
-    this.closeSocket();
     this.transitionClosed();
     await this.cleanup().catch(() => {});
   }
 
   private closeSocket(): void {
     try {
-      if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
-        this.ws.close(1000);
+      if (this.#ws.readyState === WebSocket.OPEN || this.#ws.readyState === WebSocket.CONNECTING) {
+        this.#ws.close(1000);
       }
     } catch {
       // The socket may have closed during shutdown.
+    }
+  }
+
+  private acknowledge(): void {
+    if (this._state !== "open" && this._state !== "closing") return;
+    const seq = this.clientAck;
+    if (seq <= this.lastSentAck || this.#ws.readyState !== WebSocket.OPEN) return;
+    try {
+      this.#ws.send(JSON.stringify({ type: "ack", seq }));
+      this.lastSentAck = seq;
+    } catch {
+      // A peer close can race this write. Keep the cursor for the next tick or attach.
     }
   }
 
@@ -278,7 +278,15 @@ export class Stream {
     if (this._state === "closed" || this._state === "failed") {
       return;
     }
+    if (this.pendingImages.length) {
+      this.transitionFailed(
+        new OpenWatchError("closed with undelivered frames", "transport_error"),
+      );
+      return;
+    }
     this._state = "closed";
+    this.retry.cancel();
+    this.closeSocket();
     this.finishDelivery(null);
   }
 
@@ -293,6 +301,9 @@ export class Stream {
 
   private finishDelivery(error: OpenWatchError | null): void {
     this.clearAckTimer();
+    this.clearDeliveryTimer();
+    this.pendingImages.length = 0;
+    this.log.finish();
     this.notifications.close(error, this.filterEngine.finish("stream_ended"));
     this.results.close(error);
     this.drainResolve?.();
@@ -300,14 +311,13 @@ export class Stream {
 
   signal(id: string): Signal {
     const signal = this.filterEngine.getSignal(id);
-    if (!signal) throw new OpenWatchError("unknown question " + id, "invalid_config");
-    return signal;
-  }
-
-  private pushEvent(ev: SignalEvent): void {
-    if (!this.notifications.push(ev)) {
-      this.transitionFailed(new OpenWatchError("undelivered state endings", "queue_full"));
+    if (!signal) {
+      const message = this.questionKinds.has(id)
+        ? "no filter configured for question "
+        : "unknown question ";
+      throw new OpenWatchError(message + id, "invalid_config");
     }
+    return signal;
   }
 
   private async handleServerText(raw: string): Promise<void> {
@@ -317,6 +327,11 @@ export class Stream {
         this.log.replay.applyServerAck(msg.seq);
         this.retry.progress(this.log.replay.clientAck, this.log.replay.serverAck);
       } else if (msg.type === "dropped") {
+        if (msg.seq !== undefined) {
+          if (msg.seq < this.log.replay.clientAck) return;
+          this.log.replay.recordResultReceived(msg.seq);
+          this.retry.progress(this.log.replay.clientAck, this.log.replay.serverAck);
+        }
         this.drops.set(msg.reason, (this.drops.get(msg.reason) ?? 0) + msg.count);
       } else if (msg.type === "result") {
         const { seq, client_seq: input } = msg;
@@ -325,24 +340,22 @@ export class Stream {
           ...msg,
           t: this.log.resultTime(input ?? seq),
         };
-        const emitted = await this.filterEngine.processVerified(
-          result,
-          this.meta.verifierContext ?? {
-            weight: this.meta.model ?? DEFAULT_MODEL,
-            ask: async () => {
-              throw new OpenWatchError(
-                "question verification needs a verifierContext with ask()",
-                "invalid_config",
-              );
-            },
+        const context = this.#meta.verifierContext ?? {
+          weight: this.#meta.model ?? DEFAULT_MODEL,
+          ask: async () => {
+            throw new OpenWatchError(
+              "question verification needs a verifierContext with ask()",
+              "invalid_config",
+            );
           },
+        };
+        // A stale end can commit before the replacement verifier suspends or fails.
+        await this.filterEngine[deliverVerified](result, context, (event) =>
+          this.notifications.push(event),
         );
         if (this._state === "failed" || this._state === "closed") return;
         this.log.replay.recordResultReceived(seq);
         this.retry.progress(this.log.replay.clientAck, this.log.replay.serverAck);
-        for (const ev of emitted) {
-          this.pushEvent(ev);
-        }
         this.results.push(result);
       } else if (msg.type === "ended") {
         this.transitionClosed();
@@ -352,6 +365,7 @@ export class Stream {
         // forward-compatible — ignore valid JSON objects with unrecognized string type.
         return;
       }
+      if (this.clientAck - this.lastSentAck >= 32) this.acknowledge();
     } catch (err) {
       this.transitionFailed(
         err instanceof OpenWatchError ? err : new OpenWatchError(String(err), "fatal_protocol"),
@@ -359,12 +373,39 @@ export class Stream {
     }
   }
 
+  private clearDeliveryTimer(): void {
+    if (this.deliveryTimer !== null) clearTimeout(this.deliveryTimer);
+    this.deliveryTimer = null;
+  }
+
+  private watchDelivery(
+    ws: WebSocket,
+    deadline: () => number,
+    failure: () => OpenWatchError,
+  ): void {
+    this.clearDeliveryTimer();
+    const schedule = () => {
+      // Browser timers can wake early or wrap delays larger than a signed 32-bit integer.
+      const delay = Math.max(0, Math.ceil(deadline() - performance.now()));
+      this.deliveryTimer = setTimeout(
+        () => {
+          if (ws !== this.#ws) return;
+          if (performance.now() < deadline()) return schedule();
+          this.transitionFailed(failure());
+        },
+        Math.min(delay, 2_147_483_647),
+      );
+    };
+    schedule();
+  }
+
   private bindSocket(ws: WebSocket): void {
+    this.clearDeliveryTimer();
     // Keep messages and socket closure ordered while an async verifier is running.
     let pending = Promise.resolve();
     let backlog = 0;
     ws.addEventListener("message", (event) => {
-      if (ws !== this.ws || this._state === "failed" || this._state === "closed") return;
+      if (ws !== this.#ws || this._state === "failed" || this._state === "closed") return;
       if (backlog >= LIMITS.max_result_queue) {
         this.transitionFailed(new OpenWatchError("verification backlog exceeded", "queue_full"));
         return;
@@ -372,7 +413,7 @@ export class Stream {
       backlog++;
       pending = pending.then(async () => {
         backlog--;
-        if (ws !== this.ws || this._state === "closed" || this._state === "failed") {
+        if (ws !== this.#ws || this._state === "closed" || this._state === "failed") {
           return;
         }
         if (typeof event.data !== "string") {
@@ -383,15 +424,45 @@ export class Stream {
     });
 
     ws.addEventListener("close", (event) => {
+      if (ws !== this.#ws || this._state === "failed" || this._state === "closed") return;
+      const action = classifyCloseCode(event.code);
+      const fatal =
+        action === "reconnect" || action === "clean_end"
+          ? null
+          : new OpenWatchError(event.reason || "WebSocket closed with code " + event.code, action);
+      this.pendingFatal = fatal;
+      // A verifier can still be pending when the socket drops. Delivery and
+      // reattachment share the budget measured from the drop itself.
+      const dropTime = performance.now();
+      if (this._state !== "closing") {
+        // A queued result can advance the ACK and retire an earlier retry window.
+        const deadline =
+          action === "reconnect"
+            ? () => this.retry.deadlineFor(dropTime)
+            : () => dropTime + this.endDrainTimeoutMs;
+        this.watchDelivery(
+          ws,
+          deadline,
+          () =>
+            fatal ?? new OpenWatchError("delivery stalled after socket close", "transport_error"),
+        );
+      }
       void pending.then(() => {
-        if (ws !== this.ws) {
+        if (ws !== this.#ws) {
           return;
         }
+        this.clearDeliveryTimer();
         if (this._state === "closed" || this._state === "failed") {
           return;
         }
-        const action = classifyCloseCode(event.code);
         if (action === "clean_end") {
+          // An explicit ended message has already finalized the stream above.
+          if (this.log.replay.hasPending) {
+            this.transitionFailed(
+              new OpenWatchError("closed with undelivered frames", "transport_error"),
+            );
+            return;
+          }
           this.transitionClosed();
           return;
         }
@@ -402,17 +473,15 @@ export class Stream {
             );
             return;
           }
-          void this.reconnect();
+          void this.reconnect(dropTime);
           return;
         }
-        this.transitionFailed(
-          new OpenWatchError(event.reason || `WebSocket closed with code ${event.code}`, action),
-        );
+        if (fatal) this.transitionFailed(fatal);
       });
     });
   }
 
-  private async reconnect(): Promise<void> {
+  private async reconnect(dropTime: number): Promise<void> {
     if (this._state !== "open") return;
     this._state = "reconnecting";
 
@@ -422,15 +491,22 @@ export class Stream {
         this.log.replay.serverAck,
         () =>
           attachWsUrl(
-            this.meta.wsUrl,
-            this.meta.token,
+            this.#meta.wsUrl,
+            this.#meta.token,
             this.log.replay.clientAck,
             this.log.attemptedImages(this.pendingImages.length),
             this.log.elapsedMs(),
           ),
         (ws, ack) => this.replayOn(ws, ack),
+        dropTime,
       );
-      if (!attached && this._state === "reconnecting") this.transitionClosed();
+      if (attached === "peer_closed" && this.log.replay.hasPending) {
+        this.transitionFailed(
+          new OpenWatchError("closed with undelivered frames", "transport_error"),
+        );
+      } else if (attached !== true && this._state === "reconnecting") {
+        this.transitionClosed();
+      }
     } catch (err) {
       this.transitionFailed(
         err instanceof OpenWatchError ? err : new OpenWatchError(String(err), "transport_error"),
@@ -438,13 +514,13 @@ export class Stream {
     }
   }
 
-  private replayOn(ws: WebSocket, initialAck: number): void {
-    this.log.replay.applyServerAck(initialAck);
-    const previous = this.ws;
-    this.ws = ws;
+  private async replayOn(ws: WebSocket, initialAck: number): Promise<void> {
+    const frames = this.log.replay.resume(initialAck);
+    const previous = this.#ws;
+    this.#ws = ws;
     this.bindSocket(ws);
     try {
-      for (const frame of this.log.replay.framesFrom(initialAck)) {
+      for (const frame of frames) {
         ws.send(packFrame(frame.seq, frame.vp9, frame.tMs));
       }
       while (this.pendingImages.length) {
@@ -452,8 +528,14 @@ export class Stream {
         this.pendingImages.shift();
       }
     } catch (err) {
-      // Ignore callbacks from this attempt while the caller retries.
-      this.ws = previous;
+      // Keep the listener attached briefly for any result or fatal close racing this write.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      if (this._state !== "reconnecting") return;
+      if (this.pendingFatal) {
+        this.transitionFailed(this.pendingFatal);
+        return;
+      }
+      this.#ws = previous;
       throw err;
     }
 

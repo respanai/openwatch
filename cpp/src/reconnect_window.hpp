@@ -10,25 +10,39 @@ namespace openwatch {
 
 class ReconnectWindow {
     using Clock = std::chrono::steady_clock;
-    std::chrono::seconds hold_;
-    Clock::time_point attached_ = Clock::now();
+    Clock::duration hold_;
+    std::chrono::milliseconds delay_{};
+    std::optional<Clock::time_point> attached_ = Clock::now();
     std::optional<Clock::time_point> deadline_;
     uint64_t client_ = 0;
     uint64_t server_ = 0;
 
 public:
-    explicit ReconnectWindow(uint64_t seconds) : hold_(std::max<uint64_t>(1, seconds)) {}
+    explicit ReconnectWindow(double seconds) {
+        const auto max_seconds = std::chrono::duration_cast<std::chrono::seconds>(Clock::duration::max());
+        const auto bounded = std::clamp(seconds == 0 ? 1.0 : seconds, 0.0, static_cast<double>(max_seconds.count()));
+        hold_ = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(bounded));
+    }
 
     void begin(const ReplayBuffer& replay) {
         const auto now = Clock::now();
-        if (!deadline_ || now - attached_ >= hold_) {
-            deadline_ = now + hold_;
+        if (!deadline_ || (attached_ && now - *attached_ >= hold_)) {
+            const auto latest = Clock::time_point::max();
+            deadline_ = now > latest - hold_ ? latest : now + hold_;
+            delay_ = std::chrono::milliseconds(200);
             client_ = replay.client_ack();
             server_ = replay.server_ack();
         }
+        attached_.reset();
     }
 
     Clock::time_point deadline() const { return deadline_.value(); }
+
+    std::chrono::milliseconds next_delay() {
+        const auto delay = delay_;
+        delay_ = std::min(delay * 2, std::chrono::milliseconds(3000));
+        return delay;
+    }
 
     void attached(uint64_t ack) {
         attached_ = Clock::now();

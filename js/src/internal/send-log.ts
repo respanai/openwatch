@@ -1,5 +1,5 @@
 import { OpenWatchError } from "../error.js";
-import { DEFAULT_MAX_BUFFER_FRAMES, Vp9ReplayBuffer } from "../vp9.js";
+import { DEFAULT_MAX_BUFFER_FRAMES, type Vp9Delivery, Vp9ReplayBuffer } from "../vp9.js";
 
 export class SendLog {
   readonly replay = new Vp9ReplayBuffer();
@@ -18,20 +18,21 @@ export class SendLog {
     this.timestamps.delete(seq - DEFAULT_MAX_BUFFER_FRAMES);
   }
 
-  vp9(bytes: Uint8Array, tMs = Math.max(this.lastMs + 1, this.elapsedMs())) {
+  vp9(bytes: Uint8Array, delivery: Vp9Delivery, tMs = Math.max(this.lastMs + 1, this.elapsedMs())) {
     if (this.nextImageSeq)
       throw new OpenWatchError("cannot mix images and VP9 on one stream", "invalid_config");
     if (!Number.isSafeInteger(tMs) || tMs <= this.lastMs) {
       throw new OpenWatchError("t_ms must be a strictly increasing integer", "invalid_config");
     }
-    const seq = this.replay.push(bytes, tMs);
+    const seq = this.replay.push(bytes, tMs, delivery);
     this.recordTime(seq, tMs);
-    return { seq, tMs };
+    return seq;
   }
 
-  image(): number {
+  image(write: () => void): number {
     if (this.nextImageSeq === 0 && this.timestamps.size)
       throw new OpenWatchError("cannot mix images and VP9 on one stream", "invalid_config");
+    write();
     const seq = this.nextImageSeq++;
     this.recordTime(seq, this.elapsedMs());
     return seq;
@@ -39,6 +40,11 @@ export class SendLog {
 
   attemptedImages(queued: number): number {
     return this.nextImageSeq - queued;
+  }
+
+  finish(): void {
+    this.replay.clearFrames();
+    this.timestamps.clear();
   }
 
   resultTime(seq: number): number {

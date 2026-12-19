@@ -1,4 +1,4 @@
-import { formatG, repr } from "./internal/py.js";
+import { repr } from "./internal/py.js";
 import type { Where } from "./coordinates.js";
 
 /** A second opinion on a signal event, from an application verifier. */
@@ -146,7 +146,7 @@ export class CountChanged extends SignalEvent {
     this.previous = init.previous;
   }
   override format(): string {
-    return this.name + " = " + formatG(this.value);
+    return this.name + " = " + String(this.value);
   }
 }
 

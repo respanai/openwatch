@@ -38,3 +38,16 @@ def question_kind(question: Mapping[str, Any]) -> str:
             raise ValueError(f"choice question {qid!r} requires 2..=32 unique non-empty options")
         return kind
     raise ValueError(f"unsupported question type {raw!r} for question {qid!r}")
+
+
+def snapshot_question(question: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Detach validated options from the caller's mutable question."""
+    owned = dict(question)
+    kind = question_kind(owned)
+    owned["id"] = owned["id"].strip()
+    owned["text"] = owned["text"].strip()
+    if kind == "choice":
+        owned["type"] = {kind: list(owned["type"][kind])}
+    elif kind in ("points", "boxes"):
+        owned["type"] = {kind: dict(owned["type"][kind])}
+    return kind, owned

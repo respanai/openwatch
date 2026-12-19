@@ -5,6 +5,8 @@
 
 namespace openwatch {
 
+struct FrameResult;
+
 /// Round half to even (Python `round()` / IEEE-754 banker's rounding pinned by `spec/signals/`).
 double round_half_to_even(double x) noexcept;
 
@@ -17,7 +19,7 @@ struct DebounceSpec {
     static DebounceSpec pair(double on_s, double off_s) noexcept { return DebounceSpec{on_s, off_s}; }
 };
 
-/// Per-question client-side filter configuration (all 8 canonical OpenWatch filter parameters).
+/// Per-question signal selection and client-side filter parameters.
 struct FilterOptions {
     std::optional<DebounceSpec> debounce;
     std::optional<std::pair<double, double>> hysteresis; // (upper, lower)
@@ -28,7 +30,6 @@ struct FilterOptions {
     std::optional<bool> integer;
     std::optional<double> min_conf;
     std::optional<std::string> signal;
-    bool gate = true;
 
     static FilterOptions from_json(const nlohmann::json& j);
 };
@@ -40,24 +41,25 @@ struct Observation {
     std::optional<nlohmann::json> value;
     std::optional<double> conf;
     std::map<std::string, double> probs;
-    std::optional<bool> fired;
     std::optional<double> onset;
     std::optional<WhereLoc> where_loc;
 };
 
 class StateMachine {
 public:
+    const char* kind() const noexcept { return is_yes_no_ ? "yes_no" : "choice"; }
     StateMachine(std::string name, bool is_yes_no, const FilterOptions& opts);
 
     std::vector<StreamEvent> answer(Observation obs, const nlohmann::json& value);
     bool active() const noexcept;
     std::optional<double> since() const noexcept;
+    Value typed_value() const;
     nlohmann::json current_value() const;
 
-    std::vector<StreamEvent> update_obs(const Observation& obs);
     std::vector<StreamEvent> finish(const std::string& reason = "stream_ended");
 
 private:
+    std::vector<StreamEvent> update_obs(const Observation& obs);
     bool tracked(const std::optional<StateValue>& val) const noexcept;
     double delay_for(const std::optional<StateValue>& val) const noexcept;
     std::optional<StateValue> classify(const Observation& obs) const;
@@ -85,21 +87,20 @@ private:
 
 class EventMachine {
 public:
+    const char* kind() const noexcept { return "moment"; }
     EventMachine(std::string name, const FilterOptions& opts);
 
     std::optional<double> last_fired() const noexcept { return last_fired_; }
     uint64_t count() const noexcept { return count_; }
     std::vector<StreamEvent> answer(Observation obs, const nlohmann::json& value);
+    Value typed_value() const;
     nlohmann::json current_value() const;
 
-    std::vector<StreamEvent> update_obs(const Observation& obs, bool apply_throttle = true);
-    bool admit(double t) noexcept;
-
 private:
+    bool admit(double t) noexcept;
     std::string name_;
     double throttle_ = 0.0;
     std::optional<double> min_conf_;
-    bool gate_ = true;
     std::optional<double> last_fired_;
     uint64_t count_ = 0;
     std::optional<double> last_delivered_;
@@ -107,15 +108,16 @@ private:
 
 class CountMachine {
 public:
+    const char* kind() const noexcept { return "count"; }
     CountMachine(std::string name, const FilterOptions& opts);
 
     std::optional<double> level() const noexcept { return level_; }
     std::vector<StreamEvent> answer(Observation obs, const nlohmann::json& value);
+    Value typed_value() const;
     nlohmann::json current_value() const;
 
-    std::vector<StreamEvent> update_obs(const Observation& obs);
-
 private:
+    std::vector<StreamEvent> update_obs(const Observation& obs);
     std::string name_;
     double window_ = 1.0;
     double deadband_ = 0.6;
@@ -127,21 +129,17 @@ private:
 
 class LocationMachine {
 public:
+    const char* kind() const noexcept { return is_points_ ? "points" : "boxes"; }
     LocationMachine(bool is_points, const FilterOptions& opts);
 
-    std::optional<std::array<double, 4>> last_box() const noexcept { return last_box_; }
-    std::optional<std::array<double, 2>> last_point() const noexcept { return last_point_; }
-
     std::vector<StreamEvent> answer(Observation obs, const nlohmann::json& value);
+    Value typed_value() const;
     nlohmann::json current_value() const;
 
 private:
     bool is_points_ = true;
     std::optional<double> min_conf_;
-    nlohmann::json points_ = nlohmann::json::array();
-    nlohmann::json boxes_ = nlohmann::json::array();
-    std::optional<std::array<double, 4>> last_box_;
-    std::optional<std::array<double, 2>> last_point_;
+    nlohmann::json locations_ = nlohmann::json::array();
 };
 
 /// Complete client-side 8-Filter perception engine (Filters + Events + Values + Timeline).
@@ -166,7 +164,7 @@ public:
     std::string finish_json(const std::string& reason = "stream_ended");
 
     /// Current filtered value per question (`stream.values`).
-    nlohmann::json values() const;
+    Values values() const;
     std::string values_json() const;
 
     /// All emitted events recorded in timeline order (bounded at MAX_TIMELINE_EVENTS = 10,000).

@@ -12,6 +12,13 @@ ReplayBuffer::ReplayBuffer(size_t max_bytes, size_t max_frames)
       max_frames_(std::max<size_t>(max_frames, 1)) {}
 
 uint64_t ReplayBuffer::push(std::vector<uint8_t> vp9, uint64_t t_ms) {
+    auto frame = reserve(std::move(vp9), t_ms);
+    const auto seq = frame.seq;
+    retain(std::move(frame));
+    return seq;
+}
+
+BufferedFrame ReplayBuffer::reserve(std::vector<uint8_t> vp9, uint64_t t_ms) {
     Vp9FrameInfo info = parse_vp9_header(vp9);
     if (next_seq_ == 0 && !info.is_keyframe) {
         throw OpenWatchError(
@@ -19,19 +26,16 @@ uint64_t ReplayBuffer::push(std::vector<uint8_t> vp9, uint64_t t_ms) {
             "the first VP9 frame (seq=0) must be a keyframe"
         );
     }
-    uint64_t seq = next_seq_;
-    ++next_seq_;
-    if (info.is_keyframe) {
-        awaiting_keyframe_ = false;
-    }
-    // Skip deltas only while awaiting a keyframe after an oversized-GOP eviction.
-    // A caught-up server ack emptying the buffer does NOT set awaiting_keyframe_.
-    if (!awaiting_keyframe_ || info.is_keyframe) {
-        total_bytes_ += vp9.size();
-        frames_.push_back(BufferedFrame{seq, info.is_keyframe, std::move(vp9), t_ms});
-        enforce_caps();
-    }
-    return seq;
+    return {next_seq_++, info.is_keyframe, std::move(vp9), t_ms};
+}
+
+void ReplayBuffer::retain(BufferedFrame frame) {
+    attempted_ = frame.seq + 1;
+    if (frame.is_keyframe) awaiting_keyframe_ = false;
+    if (awaiting_keyframe_) return;
+    total_bytes_ += frame.vp9.size();
+    frames_.push_back(std::move(frame));
+    enforce_caps();
 }
 
 void ReplayBuffer::record_result_received(uint64_t seq) noexcept {
@@ -66,6 +70,15 @@ void ReplayBuffer::apply_server_ack(uint64_t ack_seq) noexcept {
         total_bytes_ = (sz <= total_bytes_) ? (total_bytes_ - sz) : 0;
         frames_.pop_front();
     }
+}
+
+std::vector<BufferedFrame> ReplayBuffer::resume(uint64_t ack) {
+    apply_server_ack(ack);
+    const auto first = frames_.empty() ? attempted_ : frames_.front().seq;
+    if (first > ack) {
+        throw OpenWatchError(ErrorCode::Transport, "VP9 replay history exhausted", std::nullopt, std::nullopt, {}, false);
+    }
+    return frames_from(ack);
 }
 
 std::vector<BufferedFrame> ReplayBuffer::frames_from(uint64_t from_seq) const {
@@ -129,8 +142,7 @@ void ReplayBuffer::enforce_caps() noexcept {
         } else {
             // Single GOP (including an oversized lone keyframe) exceeds cap and no later
             // keyframe exists: evict the whole GOP and await the next keyframe.
-            frames_.clear();
-            total_bytes_ = 0;
+            clear_frames();
             awaiting_keyframe_ = true;
             break;
         }

@@ -2,6 +2,7 @@
 
 #include "openwatch/error.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -17,13 +18,26 @@ namespace openwatch::detail {
 template <class T>
 class DeliveryQueue {
 public:
-    explicit DeliveryQueue(std::size_t capacity) : capacity_(capacity) {}
+    using Preserve = bool (*)(const T&);
+    explicit DeliveryQueue(std::size_t capacity, Preserve preserve = nullptr)
+        : capacity_(capacity), preserve_(preserve) {}
 
     void push(T value) {
         {
             std::lock_guard lock(mu_);
             if (closed_) return;
-            if (items_.size() == capacity_) items_.pop_front();
+            if (items_.size() == capacity_) {
+                auto victim = items_.begin();
+                if (preserve_) {
+                    victim = std::find_if_not(victim, items_.end(), preserve_);
+                    if (victim == items_.end()) {
+                        if (!preserve_(value)) return;
+                        victim = items_.begin();
+                    }
+                }
+                if (!preserve_) overflow_ = true;
+                items_.erase(victim);
+            }
             items_.push_back(std::move(value));
         }
         ready_.notify_one();
@@ -50,6 +64,10 @@ public:
                    (timeout_ms == 0 || !ready_.wait_for(lock, std::chrono::milliseconds(timeout_ms), available))) {
             throw OpenWatchError(ErrorCode::Timeout, "receive timed out");
         }
+        if (std::exchange(overflow_, false)) {
+            ready_.notify_one();
+            throw OpenWatchError(ErrorCode::ResultOverflow, "unread results were evicted");
+        }
         if (items_.empty()) {
             if (failure_) throw *failure_;
             return std::nullopt;
@@ -61,11 +79,13 @@ public:
 
 private:
     const std::size_t capacity_;
+    const Preserve preserve_;
     std::mutex mu_;
     std::condition_variable ready_;
     std::deque<T> items_;
     std::optional<OpenWatchError> failure_;
     bool closed_ = false;
+    bool overflow_ = false;
 };
 
 } // namespace openwatch::detail

@@ -127,6 +127,8 @@ export function packFrame(seq: number | bigint, vp9: Uint8Array, tMs: number | b
   return out;
 }
 
+export type Vp9Delivery = "buffered" | ((seq: number, tMs: number) => void);
+
 export interface BufferedVp9Frame {
   tMs: number;
   seq: number;
@@ -138,6 +140,7 @@ export class Vp9ReplayBuffer {
   private frames: BufferedVp9Frame[] = [];
   private totalBytes = 0;
   private nextSeq = 0;
+  private awaitingKeyframe = false;
   private _serverAck = 0;
   private _clientAck = 0;
   private readonly maxFrames: number;
@@ -156,18 +159,47 @@ export class Vp9ReplayBuffer {
     return this._clientAck;
   }
 
+  resume(ack: number): BufferedVp9Frame[] {
+    this.applyServerAck(ack);
+    const first = this.frames[0]?.seq ?? this.nextSeq;
+    if (first > ack) throw new OpenWatchError("VP9 replay history exhausted", "transport_error");
+    return this.framesFrom(ack);
+  }
+
+  get hasPending(): boolean {
+    return this.nextSeq > Math.max(this.serverAck, this.clientAck);
+  }
+
   get length(): number {
     return this.frames.length;
   }
 
-  push(vp9: Uint8Array, tMs = 0): number {
+  push(vp9: Uint8Array, tMs = 0, delivery?: Vp9Delivery): number {
     const info = parseVp9Header(vp9);
     if (this.nextSeq === 0 && !info.isKeyframe) {
       throw new OpenWatchError("first frame (seq 0) must be a VP9 keyframe", "invalid_vp9");
     }
+    // During reconnect this buffer is also the outbound queue. Never evict
+    // an unsent frame or reserve a sequence number that cannot be replayed.
+    if (
+      delivery === "buffered" &&
+      ((!info.isKeyframe && this.awaitingKeyframe) ||
+        this.frames.length >= this.maxFrames ||
+        this.totalBytes + vp9.length > this.maxBytes)
+    ) {
+      throw new OpenWatchError(
+        "VP9 frame cannot be queued for replay (backpressure)",
+        "backpressure",
+        undefined,
+        true,
+      );
+    }
     const seq = this.nextSeq;
+    // A synchronous socket failure must leave the caller free to retry this frame.
+    if (typeof delivery === "function") delivery(seq, tMs);
     this.nextSeq += 1;
-    if (!info.isKeyframe && this.frames.length === 0) return seq;
+    if (info.isKeyframe) this.awaitingKeyframe = false;
+    else if (this.awaitingKeyframe) return seq;
     this.frames.push({ seq, tMs, vp9: new Uint8Array(vp9), isKeyframe: info.isKeyframe });
     this.totalBytes += vp9.length;
     this.enforceBounds();
@@ -204,14 +236,7 @@ export class Vp9ReplayBuffer {
         }
       }
     }
-    // Invariant: never return a replay slice starting on a delta frame.
-    if (!this.frames[startIdx]!.isKeyframe) {
-      const nextKf = this.frames.findIndex((f, i) => i > startIdx && f.isKeyframe);
-      if (nextKf < 0) {
-        return [];
-      }
-      startIdx = nextKf;
-    }
+    // A caught-up peer already holds the preceding keyframe.
     return this.frames.slice(startIdx);
   }
 
@@ -238,6 +263,11 @@ export class Vp9ReplayBuffer {
     }
   }
 
+  clearFrames(): void {
+    this.frames.length = 0;
+    this.totalBytes = 0;
+  }
+
   private enforceBounds(): void {
     while (
       (this.frames.length > this.maxFrames || this.totalBytes > this.maxBytes) &&
@@ -249,14 +279,11 @@ export class Vp9ReplayBuffer {
         for (const r of removed) {
           this.totalBytes -= r.vp9.length;
         }
-      } else if (this.frames.length === 1 && this.frames[0]!.isKeyframe) {
-        // Keep a single keyframe even if it alone exceeds maxBytes.
-        break;
       } else {
         // Single GOP exceeds cap with no later keyframe — clear cleanly rather than
         // dropping the keyframe and leaving an undecodable delta frame at the head.
-        this.frames.length = 0;
-        this.totalBytes = 0;
+        this.awaitingKeyframe = true;
+        this.clearFrames();
         break;
       }
     }

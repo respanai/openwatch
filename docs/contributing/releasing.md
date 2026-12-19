@@ -40,8 +40,9 @@ OpenWatch publishes six pure-native SDKs under a single coordinated version (`vX
    - `rust/Cargo.toml` and `rust/Cargo.lock` (`0.1.0-alpha.8`)
    - `java/pom.xml` (`0.1.0-alpha.8`)
    - `cpp/CMakeLists.txt` (numeric `0.1.0`, full SDK version `0.1.0-alpha.8`)
-2. (Optional) Trigger **Actions → Release SDKs → Run workflow (`dry_run: true`)** to verify all builds without publishing.
-3. Push the root version tag. The workflow creates the matching Go module tag on the same commit.
+2. Run the six SDK test suites on the intended commit before pushing tags. C++ consumers can use the root tag as soon as it is pushed. The release workflow repeats these tests before building new packages and blocks registry publication if any suite fails.
+3. (Optional) Trigger **Actions → Release SDKs → Run workflow (`dry_run: true`)** to verify all builds without publishing.
+4. Push the root version tag. The workflow creates the matching Go module tag on the same commit.
 
 ```bash
 git tag v0.1.0-alpha.8

@@ -3,6 +3,7 @@ import { OpenWatchError } from "./error.js";
 /** Bounded FIFO. Close wakes every reader and preserves previously queued items. */
 export class BoundedQueue<T extends object> {
   private items: T[] = [];
+  private overflow = false;
   private readonly readers = new Set<(value: T | null) => void>();
   private terminal: Error | null | undefined;
 
@@ -20,9 +21,11 @@ export class BoundedQueue<T extends object> {
       return true;
     }
     if (!final && this.items.length >= this.capacity) {
+      if (!this.preserve) this.overflow = true;
       const index = this.preserve ? this.items.findIndex((x) => !this.preserve!(x)) : 0;
-      if (index < 0) return !this.preserve?.(item);
-      this.items.splice(index, 1);
+      if (index < 0 && !this.preserve?.(item)) return true;
+      // If only state endings remain, retain the newest ones without stopping result delivery.
+      this.items.splice(Math.max(0, index), 1);
     }
     this.items.push(item);
     return true;
@@ -36,6 +39,17 @@ export class BoundedQueue<T extends object> {
   }
 
   async receive(timeoutMs?: number): Promise<T | null> {
+    if (
+      timeoutMs !== undefined &&
+      timeoutMs !== Infinity &&
+      (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647)
+    ) {
+      throw new RangeError("receive timeout must be between 0 and 2147483647 ms or Infinity");
+    }
+    if (this.overflow) {
+      this.overflow = false;
+      throw new OpenWatchError("unread results were evicted", "result_overflow");
+    }
     if (this.items.length) return this.items.shift()!;
     if (this.terminal !== undefined) return this.end();
     if (timeoutMs === 0) throw this.timeout();
@@ -47,7 +61,7 @@ export class BoundedQueue<T extends object> {
         resolve(item);
       };
       this.readers.add(deliver);
-      if (timeoutMs !== undefined) {
+      if (timeoutMs !== undefined && timeoutMs !== Infinity) {
         timer = setTimeout(() => {
           this.readers.delete(deliver);
           reject(this.timeout());

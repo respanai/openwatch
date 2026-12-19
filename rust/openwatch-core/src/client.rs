@@ -2,7 +2,7 @@
 //! bidirectional acks, reconnect/resume, bounded queues, and integrated [`FilterEngine`].
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -14,13 +14,13 @@ use url::Url;
 use crate::engine::{FilterEngine, FilterOptions, StreamEvent};
 use crate::error::{error_from_http, ErrorCode, OpenWatchError, Result};
 use crate::protocol::{
-    classify_close_code, ClientMsg, CloseAction, CreateStreamResponse, FrameResult, Kind,
-    ServerMsg, StreamConfig, StreamState, StreamStatus, ACK_INTERVAL_S, DEFAULT_BASE_URL,
-    END_DRAIN_TIMEOUT_S, HTTP_REQUEST_TIMEOUT_S, HTTP_RETRY_STATUSES, MAX_EVENT_QUEUE,
-    MAX_OUTBOUND_QUEUE, MAX_RESULT_QUEUE, WS_CONNECT_TIMEOUT_S, WS_PING_INTERVAL_S,
-    WS_READ_TIMEOUT_S, WS_WRITE_TIMEOUT_S,
+    classify_close_code, response_object, ClientMsg, CloseAction, CreateStreamResponse,
+    FrameResult, Kind, ServerMsg, StreamConfig, StreamState, StreamStatus, ACK_INTERVAL_S,
+    DEFAULT_BASE_URL, END_DRAIN_TIMEOUT_S, HTTP_REQUEST_TIMEOUT_S, HTTP_RETRY_STATUSES,
+    MAX_EVENT_QUEUE, MAX_OUTBOUND_QUEUE, MAX_RESULT_QUEUE, WS_CONNECT_TIMEOUT_S,
+    WS_PING_INTERVAL_S, WS_READ_TIMEOUT_S, WS_WRITE_TIMEOUT_S,
 };
-use crate::replay_buffer::ReplayBuffer;
+use crate::replay_buffer::{BufferedFrame, ReplayBuffer};
 use crate::vp9::pack_vp9;
 
 const PING_INTERVAL: Duration = Duration::from_secs(WS_PING_INTERVAL_S);
@@ -64,11 +64,40 @@ fn next_idempotency_key() -> String {
 }
 
 /// HTTP + WebSocket client for the Span-03 v2 API (`/v1/streams`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OpenWatchClient {
     api_key: String,
     base_url: String,
     http: reqwest::Client,
+}
+
+impl std::fmt::Debug for OpenWatchClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenWatchClient").finish_non_exhaustive()
+    }
+}
+
+// Drop can run outside the original executor when a caller cancels connect().
+struct PendingAttach<'a> {
+    client: &'a OpenWatchClient,
+    runtime: tokio::runtime::Handle,
+    id: Option<String>,
+}
+
+impl PendingAttach<'_> {
+    fn rollback(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        let id = self.id.take()?;
+        let client = self.client.clone();
+        Some(self.runtime.spawn(async move {
+            client.delete_stream_best_effort(&id).await;
+        }))
+    }
+}
+
+impl Drop for PendingAttach<'_> {
+    fn drop(&mut self) {
+        drop(self.rollback());
+    }
 }
 
 impl OpenWatchClient {
@@ -85,14 +114,15 @@ impl OpenWatchClient {
             .trim_end_matches('/')
             .to_string();
         if !base.starts_with("http://") && !base.starts_with("https://") {
-            return Err(OpenWatchError::InvalidConfig(format!(
-                "base_url must start with http:// or https://, got '{base}'"
-            )));
+            return Err(OpenWatchError::InvalidConfig(
+                "base_url must start with http:// or https://".into(),
+            ));
         }
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(HTTP_REQUEST_TIMEOUT_S))
             .build()
-            .map_err(|e| OpenWatchError::Transport(e.to_string()))?;
+            .map_err(|e| OpenWatchError::Transport(e.without_url().to_string()))?;
         Ok(Self {
             api_key: key,
             base_url: base,
@@ -110,13 +140,18 @@ impl OpenWatchClient {
 
     async fn send_http_with_policy<F>(
         &self,
-        retry_statuses: &[u16],
-        retry_transport: bool,
+        method: reqwest::Method,
         mut build_req: F,
-    ) -> Result<(u16, String)>
+    ) -> Result<String>
     where
         F: FnMut() -> reqwest::RequestBuilder,
     {
+        let create = method == reqwest::Method::POST;
+        let retry_statuses = if create {
+            CREATE_STREAM_RETRY_STATUSES
+        } else {
+            HTTP_RETRY_STATUSES
+        };
         for attempt in 1..=MAX_HTTP_ATTEMPTS {
             let mut req = build_req();
             if !self.api_key.is_empty() {
@@ -125,6 +160,11 @@ impl OpenWatchClient {
             match req.send().await {
                 Ok(resp) => {
                     let status = resp.status().as_u16();
+                    if method == reqwest::Method::DELETE
+                        && (resp.status().is_success() || status == 404)
+                    {
+                        return Ok(String::new());
+                    }
                     let retry_after = resp
                         .headers()
                         .get("retry-after")
@@ -133,7 +173,7 @@ impl OpenWatchClient {
                     let text = resp
                         .text()
                         .await
-                        .map_err(|e| OpenWatchError::Transport(e.to_string()))?;
+                        .map_err(|e| OpenWatchError::Transport(e.without_url().to_string()))?;
                     if retry_statuses.contains(&status) && attempt < MAX_HTTP_ATTEMPTS {
                         let delay = retry_after
                             .map(|s| Duration::from_secs(s.min(5)))
@@ -143,16 +183,19 @@ impl OpenWatchClient {
                         tokio::time::sleep(delay).await;
                         continue;
                     }
-                    return Ok((status, text));
+                    if !(200..300).contains(&status) {
+                        return Err(error_from_http(status, &text));
+                    }
+                    return Ok(text);
                 }
                 Err(e) => {
-                    if retry_transport && attempt < MAX_HTTP_ATTEMPTS {
+                    if !create && attempt < MAX_HTTP_ATTEMPTS {
                         let delay =
                             Duration::from_millis((200u64 * (1u64 << (attempt - 1))).min(2_000));
                         tokio::time::sleep(delay).await;
                         continue;
                     }
-                    return Err(OpenWatchError::Transport(e.to_string()));
+                    return Err(OpenWatchError::Transport(e.without_url().to_string()));
                 }
             }
         }
@@ -161,15 +204,21 @@ impl OpenWatchClient {
         ))
     }
 
+    fn valid_stream_id(id: &str) -> bool {
+        !id.trim().is_empty() && !matches!(id, "." | "..")
+    }
+
     fn stream_url(&self, id: &str) -> Result<String> {
-        if matches!(id, "" | "." | "..") {
+        if !Self::valid_stream_id(id) {
             return Err(OpenWatchError::InvalidConfig("invalid stream id".into()));
         }
         let mut url = Url::parse(&format!("{}/v1/streams", self.base_url))
             .map_err(|e| OpenWatchError::InvalidConfig(e.to_string()))?;
-        url.path_segments_mut()
-            .map_err(|_| OpenWatchError::InvalidConfig("invalid base URL".into()))?
-            .push(id);
+        // PathSegmentsMut::push strips tabs and newlines before escaping.
+        let segment = url::form_urlencoded::byte_serialize(id.as_bytes())
+            .collect::<String>()
+            .replace('+', "%20");
+        url.set_path(&format!("{}/{segment}", url.path()));
         Ok(url.into())
     }
 
@@ -192,43 +241,59 @@ impl OpenWatchClient {
         config.validate()?;
         let url = format!("{}/v1/streams", self.base_url);
         let idempotency_key = next_idempotency_key();
-        let (status, text) = self
-            .send_http_with_policy(CREATE_STREAM_RETRY_STATUSES, false, || {
+        let text = self
+            .send_http_with_policy(reqwest::Method::POST, || {
                 self.http
                     .post(&url)
                     .header("Idempotency-Key", &idempotency_key)
                     .json(config)
             })
             .await?;
-        if status >= 400 {
-            return Err(error_from_http(status, &text));
+        match response_object::<CreateStreamResponse>(&text, "create_stream") {
+            Ok(created) if !Self::valid_stream_id(&created.id) => Err(OpenWatchError::Protocol(
+                "invalid create_stream response id".into(),
+            )),
+            Ok(created) if created.token.trim().is_empty() => {
+                self.delete_stream_best_effort(&created.id).await;
+                Err(OpenWatchError::Protocol(
+                    "missing create_stream token".into(),
+                ))
+            }
+            Ok(created) if created.ws_url.trim().is_empty() => {
+                self.delete_stream_best_effort(&created.id).await;
+                Err(OpenWatchError::InvalidConfig("invalid ws_url".into()))
+            }
+            Ok(created) => Ok(created),
+            Err(error) => {
+                // Decode only the ID so a malformed token or URL cannot prevent cleanup.
+                #[derive(serde::Deserialize)]
+                struct CreatedId {
+                    id: String,
+                }
+                if let Ok(created) = response_object::<CreatedId>(&text, "create_stream") {
+                    if Self::valid_stream_id(&created.id) {
+                        self.delete_stream_best_effort(&created.id).await;
+                    }
+                }
+                Err(error)
+            }
         }
-        serde_json::from_str::<CreateStreamResponse>(&text)
-            .map_err(|e| OpenWatchError::Protocol(format!("invalid create_stream JSON: {e}")))
     }
 
     /// `GET /v1/streams/{id}` — inspect stream status, last seq in/out, and delay.
     pub async fn get_stream(&self, stream_id: &str) -> Result<StreamStatus> {
         let url = self.stream_url(stream_id)?;
-        let (status, text) = self
-            .send_http_with_policy(HTTP_RETRY_STATUSES, true, || self.http.get(&url))
+        let text = self
+            .send_http_with_policy(reqwest::Method::GET, || self.http.get(&url))
             .await?;
-        if status >= 400 {
-            return Err(error_from_http(status, &text));
-        }
-        serde_json::from_str::<StreamStatus>(&text)
-            .map_err(|e| OpenWatchError::Protocol(format!("invalid get_stream JSON: {e}")))
+        response_object(&text, "get_stream")
     }
 
     /// `DELETE /v1/streams/{id}` — end the stream.
     pub async fn delete_stream(&self, stream_id: &str) -> Result<()> {
         let url = self.stream_url(stream_id)?;
-        let (status, text) = self
-            .send_http_with_policy(HTTP_RETRY_STATUSES, true, || self.http.delete(&url))
+        self.send_http_with_policy(reqwest::Method::DELETE, || self.http.delete(&url))
             .await?;
-        if status >= 400 && status != 404 {
-            return Err(error_from_http(status, &text));
-        }
         Ok(())
     }
 
@@ -242,21 +307,32 @@ impl OpenWatchClient {
         filters: BTreeMap<String, FilterOptions>,
     ) -> Result<LiveStream> {
         config.validate()?;
-        let engine = FilterEngine::new(&config.questions, &filters)?;
+        let configured: Vec<_> = config
+            .questions
+            .iter()
+            .filter(|q| filters.contains_key(&q.id))
+            .cloned()
+            .collect();
+        let engine = FilterEngine::new(&configured, &filters)?;
         let created = self.create_stream(&config).await?;
-        match LiveStream::attach(self.clone(), config, created.clone(), engine).await {
-            Ok(stream) => Ok(stream),
-            Err(err) => {
-                self.delete_stream_best_effort(&created.id).await;
-                Err(err)
-            }
+        let mut pending = PendingAttach {
+            client: self,
+            runtime: tokio::runtime::Handle::current(),
+            id: Some(created.id.clone()),
+        };
+        let result = LiveStream::attach(self.clone(), config, created, engine).await;
+        if result.is_ok() {
+            pending.id = None;
+        } else if let Some(cleanup) = pending.rollback() {
+            let _ = cleanup.await;
         }
+        result
     }
 }
 
 enum OutboundCmd {
-    Frame { seq: Option<u64>, encoded: Vec<u8> },
-    End,
+    Vp9(BufferedFrame),
+    Image(Vec<u8>),
 }
 
 struct SharedState {
@@ -301,14 +377,31 @@ struct Session {
 
 /// An open Span-03 v2 live stream with background WS loop, bidirectional acks,
 /// keyframe-aligned VP9 replay buffer, and client-side filters/events/values/timeline.
+///
+/// Await [`LiveStream::close`] before shutting down the runtime. Dropping the stream
+/// only schedules best-effort cleanup on the runtime that opened it.
 pub struct LiveStream {
     session: Arc<Session>,
+    runtime: tokio::runtime::Handle,
     client: OpenWatchClient,
     stream_id: String,
     cmd_tx: mpsc::Sender<OutboundCmd>,
-    close_tx: watch::Sender<bool>,
-    worker: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
-    deleted: AtomicBool,
+    close_tx: watch::Sender<Option<tokio::time::Instant>>,
+    tasks: tokio::sync::Mutex<StreamTasks>,
+}
+
+struct StreamTasks {
+    worker: Option<tokio::task::JoinHandle<()>>,
+    cleanup: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for LiveStream {
+    fn drop(&mut self) {
+        // Taking the worker claims cleanup exactly once, even if close was cancelled.
+        if let Some(worker) = self.tasks.get_mut().worker.take() {
+            drop(self.start_cleanup(worker));
+        }
+    }
 }
 
 impl LiveStream {
@@ -318,7 +411,7 @@ impl LiveStream {
         created: CreateStreamResponse,
         engine: FilterEngine,
     ) -> Result<Self> {
-        let initial_url = build_ws_attach_url(&created.ws_url, &created.token, 0)?;
+        let initial_url = build_ws_attach_url(&created.ws_url, &created.token, 0, None)?;
         let connect_deadline = Instant::now() + Duration::from_secs(WS_CONNECT_TIMEOUT_S);
 
         let (ws, initial_ack) =
@@ -347,7 +440,7 @@ impl LiveStream {
         });
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<OutboundCmd>(MAX_OUTBOUND_QUEUE);
-        let (close_tx, close_rx) = watch::channel(false);
+        let (close_tx, close_rx) = watch::channel(None);
         let session = Arc::new(Session {
             shared,
             engine: Mutex::new(engine),
@@ -360,11 +453,14 @@ impl LiveStream {
         Ok(Self {
             client,
             session,
+            runtime: tokio::runtime::Handle::current(),
             stream_id,
             cmd_tx,
             close_tx,
-            worker: tokio::sync::Mutex::new(Some(handle)),
-            deleted: AtomicBool::new(false),
+            tasks: tokio::sync::Mutex::new(StreamTasks {
+                worker: Some(handle),
+                cleanup: None,
+            }),
         })
     }
 
@@ -428,12 +524,10 @@ impl LiveStream {
 
         let permit = self.reserve()?;
 
-        let (seq, encoded) = st.log.vp9(vp9_bytes, timestamp)?;
+        let frame = st.log.vp9(vp9_bytes, timestamp)?;
+        let seq = frame.seq;
         st.last_paced = Some(Instant::now());
-        permit.send(OutboundCmd::Frame {
-            seq: Some(seq),
-            encoded,
-        });
+        permit.send(OutboundCmd::Vp9(frame));
         Ok(seq)
     }
 
@@ -455,13 +549,11 @@ impl LiveStream {
         let permit = self.reserve()?;
         let seq = st.log.image()?;
         st.last_paced = Some(Instant::now());
-        permit.send(OutboundCmd::Frame {
-            seq: None,
-            encoded: image_bytes,
-        });
+        permit.send(OutboundCmd::Image(image_bytes));
         Ok(Some(seq))
     }
 
+    /// After `OpenWatchError::ResultOverflow`, read again for retained results.
     /// A deadline returns `OpenWatchError::Timeout`. Only clean end returns `Ok(None)`.
     pub async fn receive_result(&self, timeout: Option<Duration>) -> Result<Option<FrameResult>> {
         self.session.results.receive(timeout).await
@@ -497,51 +589,45 @@ impl LiveStream {
         self.session.shared.lock().unwrap().log.replay.client_ack()
     }
 
+    fn start_cleanup(&self, worker: tokio::task::JoinHandle<()>) -> tokio::task::JoinHandle<()> {
+        // Both the clock and the cleanup task belong to the worker's runtime.
+        // A caller may cancel close and shut down a separate executor.
+        let _guard = self.runtime.enter();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(END_DRAIN_TIMEOUT_S);
+        let _ = self.close_tx.send(Some(deadline - 2 * FAILED_WRITE_GRACE));
+        let session = self.session.clone();
+        let client = self.client.clone();
+        let id = self.stream_id.clone();
+        tokio::spawn(async move {
+            session.drain(worker, deadline).await;
+            client.delete_stream_best_effort(&id).await;
+        })
+    }
+
     /// Gracefully flush accepted frames, send `{"type":"end"}`, drain `ended`, cancel any active
     /// reconnect promptly, finalize active states, and delete the stream.
     pub async fn close(&self) -> Result<()> {
-        // Serialize the entire drain, join and delete sequence, including concurrent callers.
-        let mut worker = self.worker.lock().await;
-        let should_send_end = {
-            let mut st = self.session.shared.lock().unwrap();
-            match st.state {
-                StreamState::Closed | StreamState::Failed => false,
-                StreamState::Closing => false,
-                StreamState::Connecting | StreamState::Open | StreamState::Reconnecting => {
+        // A cancelled caller releases the lock, but the same bounded cleanup
+        // continues and concurrent callers can still join it.
+        let mut tasks = self.tasks.lock().await;
+        if let Some(worker) = tasks.worker.take() {
+            {
+                let mut st = self.session.shared.lock().unwrap();
+                if !st.state.is_terminal() {
                     st.state = StreamState::Closing;
-                    true
                 }
             }
-        };
-
-        // Signal reconnect loop (if active) to abort immediately without blocking.
-        let _ = self.close_tx.send(true);
-
-        if let Some(h) = worker.as_mut() {
-            let drain = async {
-                if should_send_end {
-                    let _ = self.cmd_tx.send(OutboundCmd::End).await;
-                }
-                (&mut *h).await
-            };
-            let failure =
-                match tokio::time::timeout(Duration::from_secs(END_DRAIN_TIMEOUT_S), drain).await {
-                    Ok(Ok(())) => None,
-                    Ok(Err(err)) => Some(format!("worker failed during drain: {err}")),
-                    Err(_) => {
-                        h.abort();
-                        let _ = h.await;
-                        Some("stream drain timed out".into())
-                    }
-                };
-            if let Some(reason) = failure {
-                self.session.fail(OpenWatchError::Transport(reason));
+            tasks.cleanup = Some(self.start_cleanup(worker));
+        }
+        if let Some(task) = tasks.cleanup.as_mut() {
+            let result = task.await;
+            tasks.cleanup = None;
+            if let Err(err) = result {
+                self.session.fail(OpenWatchError::Transport(format!(
+                    "stream cleanup failed: {err}"
+                )));
                 self.session.finish();
             }
-        }
-        *worker = None;
-        if !self.deleted.swap(true, Ordering::SeqCst) {
-            self.client.delete_stream_best_effort(&self.stream_id).await;
         }
         self.session
             .shared
@@ -554,11 +640,26 @@ impl LiveStream {
 }
 
 impl Session {
+    async fn drain(&self, mut worker: tokio::task::JoinHandle<()>, deadline: tokio::time::Instant) {
+        let reason = match tokio::time::timeout_at(deadline, &mut worker).await {
+            Ok(Ok(())) => return,
+            Ok(Err(err)) => format!("worker failed during drain: {err}"),
+            Err(_) => {
+                worker.abort();
+                let _ = worker.await;
+                "stream drain timed out".into()
+            }
+        };
+        self.fail(OpenWatchError::Transport(reason));
+        self.finish();
+    }
+
     fn finish(&self) {
         let mut st = self.shared.lock().unwrap();
         if !st.state.is_terminal() {
             st.state = StreamState::Closed;
         }
+        st.log.finish();
         let failure = st.last_error.clone();
         drop(st);
         let final_events = self.engine.lock().unwrap().finish("stream_ended");
@@ -581,12 +682,32 @@ impl Session {
 
 // Both an explicit close and dropping the last LiveStream cancel reconnect.
 // A closed watch stays ready even when its last value was false.
-fn close_requested(rx: &watch::Receiver<bool>) -> bool {
-    rx.has_changed().is_err() || *rx.borrow()
+type CloseSignal = watch::Receiver<Option<tokio::time::Instant>>;
+const FAILED_WRITE_GRACE: Duration = Duration::from_millis(100);
+
+fn close_requested(rx: &CloseSignal) -> bool {
+    rx.has_changed().is_err() || rx.borrow().is_some()
 }
 
-async fn wait_for_close(rx: &mut watch::Receiver<bool>) {
-    let _ = rx.wait_for(|closed| *closed).await;
+async fn wait_for_close(rx: &mut CloseSignal) {
+    let _ = rx.wait_for(Option::is_some).await;
+}
+
+async fn write_live<S>(ws: &mut S, message: Message, close: &mut CloseSignal) -> bool
+where
+    S: Sink<Message> + Unpin,
+{
+    let send = send_message(ws, message);
+    tokio::pin!(send);
+    tokio::select! {
+        biased;
+        _ = wait_for_close(close) => {
+            let Some(deadline) = *close.borrow() else {return false;};
+            if tokio::time::Instant::now() >= deadline {return false;}
+            tokio::time::timeout_at(deadline, send).await.unwrap_or(false)
+        }
+        sent = &mut send => sent,
+    }
 }
 
 async fn run_ws_loop(
@@ -594,7 +715,7 @@ async fn run_ws_loop(
     created: CreateStreamResponse,
     session: Arc<Session>,
     mut cmd_rx: mpsc::Receiver<OutboundCmd>,
-    mut close_rx: watch::Receiver<bool>,
+    mut close_rx: CloseSignal,
 ) {
     let shared = &session.shared;
     let mut ack_interval = tokio::time::interval(Duration::from_secs(ACK_INTERVAL_S));
@@ -603,10 +724,10 @@ async fn run_ws_loop(
     let mut read_deadline = tokio::time::Instant::now() + READ_TIMEOUT;
     let mut last_sent_ack: u64 = 0;
     let mut image_base: u64 = 0;
+    let mut image_write_failed = false;
     let mut ending = false;
     let mut reconnecting = false;
     let mut reconnect = ReconnectController::new();
-    let mut replayed_up_to: Option<u64> = None;
 
     loop {
         if reconnecting {
@@ -617,14 +738,14 @@ async fn run_ws_loop(
             drop(ws); // Release the previous attachment before opening the next one.
             let resumed = tokio::select! {
                 _ = wait_for_close(&mut close_rx) => break,
-                res = reconnect.resume(&created, shared, image_base) => res,
+                res = reconnect.resume(&created, &session, image_base, image_write_failed) => res,
             };
             match resumed {
-                Ok(Some((socket, max_seq))) => {
+                Ok(Some(socket)) => {
                     ws = socket;
                     next_ping = tokio::time::Instant::now() + PING_INTERVAL;
                     read_deadline = tokio::time::Instant::now() + READ_TIMEOUT;
-                    replayed_up_to = replayed_up_to.max(max_seq);
+                    image_write_failed = false;
                     reconnecting = false;
                 }
                 Ok(None) => break,
@@ -635,61 +756,106 @@ async fn run_ws_loop(
             }
         }
 
+        let mut write_failed = false;
+        let mut ack_due = false;
+        let mut send_end = false;
         tokio::select! {
             _ = tokio::time::sleep_until(read_deadline), if !ending => {
                 reconnecting = true;
             }
             _ = tokio::time::sleep_until(next_ping), if !ending => {
                 next_ping = tokio::time::Instant::now() + PING_INTERVAL;
-                if !send_message(&mut ws, Message::Ping(Default::default())).await {
-                    reconnecting = true;
-                }
+                write_failed = !write_live(&mut ws, Message::Ping(Default::default()), &mut close_rx).await;
             }
-            _ = ack_interval.tick(), if !ending => {
-                let cur_ack = shared.lock().unwrap().log.replay.client_ack();
-                if cur_ack > last_sent_ack {
-                    if let Ok(txt) = serde_json::to_string(&ClientMsg::Ack { seq: cur_ack }) {
-                        if send_message(&mut ws, Message::Text(txt.into())).await {
-                            last_sent_ack = cur_ack;
-                        } else {
-                            reconnecting = true;
-                        }
-                    }
-                }
+            _ = ack_interval.tick() => ack_due = true,
+            _ = wait_for_close(&mut close_rx), if !ending && !cmd_rx.is_closed() => {
+                // Drain every accepted frame before recv() reports end of input.
+                cmd_rx.close();
             }
             cmd = cmd_rx.recv(), if !ending => {
                 match cmd {
-                    Some(OutboundCmd::Frame { seq, encoded }) => {
-                        // skip queued frames already sent by reconnect replay.
-                        if let (Some(s), Some(max_replayed)) = (seq, replayed_up_to) {
-                            if s <= max_replayed {
-                                continue;
-                            }
-                        }
-                        if seq.is_none() { image_base += 1; }
-                        if !send_message(&mut ws, Message::Binary(encoded.into())).await {
-                            reconnecting = true;
-                        }
+                    Some(OutboundCmd::Vp9(frame)) => {
+                        let encoded = pack_vp9(frame.seq, &frame.vp9, frame.t_ms);
+                        shared.lock().unwrap().log.replay.retain(frame);
+                        write_failed = !write_live(&mut ws, Message::Binary(encoded.into()), &mut close_rx).await;
                     }
-                    Some(OutboundCmd::End) => {
+                    Some(OutboundCmd::Image(bytes)) => {
+                        image_base += 1;
+                        write_failed = !write_live(&mut ws, Message::Binary(bytes.into()), &mut close_rx).await;
+                        image_write_failed = write_failed;
+                    }
+                    None if close_rx.borrow().is_some() => {
                         ending = true;
-                        if let Ok(txt) = serde_json::to_string(&ClientMsg::End) {
-                            if !send_message(&mut ws, Message::Text(txt.into())).await {
-                                session.fail(OpenWatchError::Transport("failed to send end".into()));
-                                break;
-                            }
-                        }
+                        send_end = true;
+                        ack_due = true;
                     }
                     None => break,
                 }
             }
             incoming = ws.next() => {
                 read_deadline = tokio::time::Instant::now() + READ_TIMEOUT;
-                match session.on_message(incoming, &mut ws, &mut reconnect, ending || close_requested(&close_rx)).await {
-                    Ok(delivery::Action::Continue) => {}
-                    Ok(delivery::Action::End) => break,
-                    Ok(delivery::Action::Reconnect) => reconnecting = true,
-                    Err(err) => { session.fail(err); break; }
+                if let Some(Ok(Message::Ping(p))) = incoming {
+                    write_failed = !write_live(&mut ws, Message::Pong(p), &mut close_rx).await;
+                } else {
+                    let peer_closed = matches!(incoming, Some(Ok(Message::Close(_))));
+                    match session.on_message(incoming, &mut reconnect, ending || close_requested(&close_rx)) {
+                        Ok(delivery::Action::Continue) => {
+                            let ack = shared.lock().unwrap().log.replay.client_ack();
+                            ack_due = ack.saturating_sub(last_sent_ack) >= 32;
+                        }
+                        Ok(delivery::Action::End) => {
+                            if peer_closed && shared.lock().unwrap().log.has_pending(image_base, image_write_failed) {
+                                session.fail(OpenWatchError::Transport("closed with undelivered frames".into()));
+                            }
+                            break;
+                        },
+                        Ok(delivery::Action::Reconnect) => reconnecting = true,
+                        Err(err) => { session.fail(err); break; }
+                    }
+                }
+            }
+        }
+        if ack_due {
+            let seq = shared.lock().unwrap().log.replay.client_ack();
+            if seq > last_sent_ack {
+                let text = serde_json::to_string(&ClientMsg::Ack { seq }).expect("numeric ack");
+                write_failed =
+                    !write_live(&mut ws, Message::Text(text.into()), &mut close_rx).await;
+                if !write_failed {
+                    last_sent_ack = seq;
+                }
+            }
+        }
+        if send_end && !write_failed {
+            let text = serde_json::to_string(&ClientMsg::End).expect("end message");
+            write_failed = !write_live(&mut ws, Message::Text(text.into()), &mut close_rx).await;
+        }
+        if write_failed {
+            match session
+                .after_write_failure(
+                    &mut ws,
+                    &mut reconnect,
+                    ending || close_requested(&close_rx),
+                )
+                .await
+            {
+                Ok(true) => reconnecting = true,
+                Ok(false) => {
+                    if shared
+                        .lock()
+                        .unwrap()
+                        .log
+                        .has_pending(image_base, image_write_failed)
+                    {
+                        session.fail(OpenWatchError::Transport(
+                            "closed with undelivered frames".into(),
+                        ));
+                    }
+                    break;
+                }
+                Err(err) => {
+                    session.fail(err);
+                    break;
                 }
             }
         }
@@ -698,10 +864,12 @@ async fn run_ws_loop(
     if !ending
         && close_requested(&close_rx)
         && !shared.lock().unwrap().state.is_terminal()
-        && (cmd_rx
-            .try_recv()
-            .is_ok_and(|cmd| matches!(cmd, OutboundCmd::Frame { .. }))
-            || (reconnecting && shared.lock().unwrap().log.replay.has_pending()))
+        && reconnecting
+        && (shared
+            .lock()
+            .unwrap()
+            .log
+            .has_pending(image_base, image_write_failed))
     {
         session.fail(OpenWatchError::Transport(
             "stream closed with undelivered frames".into(),
@@ -714,15 +882,45 @@ async fn run_ws_loop(
 mod tests {
     use super::*;
 
+    #[test]
+    fn image_reattach_preserves_opaque_routing() {
+        let input = "wss://example.test/ws?tag=%2f&ack&to%6Ben=old&tag=x+y&image_base=7&image_elapsed%5fms=50";
+        let url = build_ws_attach_url(input, "a+b &", 4, Some((5, 100))).unwrap();
+        assert_eq!(url.as_str(), "wss://example.test/ws?tag=%2f&tag=x+y&token=a%2Bb+%26&ack=4&image_base=5&image_elapsed_ms=100");
+    }
+
+    #[test]
+    fn url_errors_omit_credentials() {
+        let config = OpenWatchClient::new("", Some("bad://marker-base")).unwrap_err();
+        let attach = build_ws_attach_url("wss://[bad?token=marker-query", "marker-token", 0, None)
+            .unwrap_err();
+        for error in [config, attach] {
+            assert!(matches!(error, OpenWatchError::InvalidConfig(_)));
+            assert!(!format!("{error} {error:?}").contains("marker-"));
+        }
+    }
+
+    #[test]
+    fn debug_omits_credentials() {
+        let client = OpenWatchClient::new("secret-key", Some("https://example.com")).unwrap();
+        let response = CreateStreamResponse {
+            id: "test".into(),
+            token: "secret-token".into(),
+            ws_url: "wss://example.com/?token=secret-query".into(),
+            hold_seconds: 60.0,
+        };
+        assert!(!format!("{client:?} {response:?}").contains("secret-"));
+    }
+
     #[tokio::test]
     async fn reconnect_cancelled_when_stream_is_dropped_or_closed() {
         for explicit in [false, true] {
-            let (tx, mut rx) = watch::channel(false);
+            let (tx, mut rx) = watch::channel(None);
             let cancel = wait_for_close(&mut rx);
             tokio::pin!(cancel);
             assert!(futures_util::poll!(&mut cancel).is_pending());
             if explicit {
-                tx.send(true).unwrap();
+                tx.send(Some(tokio::time::Instant::now())).unwrap();
             } else {
                 drop(tx);
             }
@@ -730,6 +928,29 @@ mod tests {
         }
     }
     use futures_util::sink;
+
+    #[tokio::test(start_paused = true)]
+    async fn close_shortens_an_in_flight_write_and_prevents_new_writes_after_deadline() {
+        let (tx, mut rx) = watch::channel(None);
+        let mut ws = Box::pin(sink::unfold((), |(), _: Message| async move {
+            std::future::pending::<std::result::Result<(), std::convert::Infallible>>().await
+        }));
+        let now = tokio::time::Instant::now();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            tx.send(Some(now + Duration::from_secs(1))).unwrap();
+        });
+        assert!(!write_live(&mut ws, Message::Ping(Default::default()), &mut rx).await);
+        assert_eq!(now.elapsed(), Duration::from_secs(1));
+        assert!(
+            !write_live(
+                &mut sink::drain(),
+                Message::Ping(Default::default()),
+                &mut rx
+            )
+            .await
+        );
+    }
     #[test]
     fn stream_url_escapes_path_segments() {
         let client = OpenWatchClient::new("key", Some("https://example.com/prefix")).unwrap();
@@ -737,6 +958,23 @@ mod tests {
             client.stream_url("a/../b?#").unwrap(),
             "https://example.com/prefix/v1/streams/a%2F..%2Fb%3F%23"
         );
+        for (id, encoded) in [
+            ("a\tb", "a%09b"),
+            (".\n.", ".%0A."),
+            ("a\rb", "a%0Db"),
+            ("a+ b%", "a%2B%20b%25"),
+        ] {
+            assert_eq!(
+                client.stream_url(id).unwrap(),
+                format!("https://example.com/prefix/v1/streams/{encoded}")
+            );
+        }
+        for id in ["", " ", ".", ".."] {
+            assert!(matches!(
+                client.stream_url(id),
+                Err(OpenWatchError::InvalidConfig(_))
+            ));
+        }
     }
     #[tokio::test(start_paused = true)]
     async fn a_write_gets_its_full_budget_and_no_more() {

@@ -2,20 +2,21 @@ use super::*;
 
 struct Hold {
     deadline: Instant,
+    delay: Duration,
     client_ack: u64,
     server_ack: u64,
 }
 
 pub(super) struct ReconnectController {
     hold: Option<Hold>,
-    attached: Instant,
+    attached: Option<Instant>,
 }
 
 impl ReconnectController {
     pub(super) fn new() -> Self {
         Self {
             hold: None,
-            attached: Instant::now(),
+            attached: Some(Instant::now()),
         }
     }
     pub(super) fn server_progress(&mut self, seq: u64) {
@@ -30,52 +31,80 @@ impl ReconnectController {
     }
 
     // A short-lived connection without forward progress shares the previous deadline.
-    fn begin(&mut self, state: &mut SharedState, duration: Duration) -> Instant {
-        if self.attached.elapsed() >= duration {
+    fn begin(&mut self, state: &mut SharedState, duration: Duration) -> Result<()> {
+        if self
+            .attached
+            .take()
+            .is_some_and(|start| start.elapsed() >= duration)
+        {
             self.hold = None;
+        }
+        if self.hold.is_none() {
+            let deadline = Instant::now()
+                .checked_add(duration)
+                .ok_or_else(|| OpenWatchError::Protocol("hold_seconds out of range".into()))?;
+            self.hold = Some(Hold {
+                deadline,
+                delay: Duration::from_millis(200),
+                client_ack: state.log.replay.client_ack(),
+                server_ack: state.log.replay.server_ack(),
+            });
         }
         if state.state != StreamState::Closing && !state.state.is_terminal() {
             state.state = StreamState::Reconnecting;
         }
-        self.hold
-            .get_or_insert_with(|| Hold {
-                deadline: Instant::now() + duration,
-                client_ack: state.log.replay.client_ack(),
-                server_ack: state.log.replay.server_ack(),
-            })
-            .deadline
+        Ok(())
     }
 
     pub(super) async fn resume(
         &mut self,
         created: &CreateStreamResponse,
-        shared: &Mutex<SharedState>,
+        session: &Session,
         image_base: u64,
-    ) -> Result<Option<(WsStream, Option<u64>)>> {
-        let duration = Duration::from_secs(created.hold_seconds.max(1));
-        if Instant::now().checked_add(duration).is_none() {
-            return Err(OpenWatchError::Protocol("hold_seconds out of range".into()));
-        }
-        let deadline = self.begin(&mut shared.lock().unwrap(), duration);
-        let mut delay = Duration::from_millis(200);
-        'retry: while Instant::now() < deadline {
-            tokio::time::sleep(delay.min(deadline.saturating_duration_since(Instant::now()))).await;
+        image_write_failed: bool,
+    ) -> Result<Option<WsStream>> {
+        let shared = &session.shared;
+        let duration = Duration::try_from_secs_f64(if created.hold_seconds == 0.0 {
+            1.0
+        } else {
+            created.hold_seconds
+        })
+        .map_err(|_| OpenWatchError::Protocol("hold_seconds out of range".into()))?;
+        self.begin(&mut shared.lock().unwrap(), duration)?;
+        'retry: while let Some(hold) = &mut self.hold {
+            let deadline = hold.deadline;
+            tokio::time::sleep(
+                hold.delay
+                    .min(deadline.saturating_duration_since(Instant::now())),
+            )
+            .await;
             if Instant::now() >= deadline {
                 break;
             }
-            delay = (delay * 2).min(Duration::from_secs(3));
-            let client_ack = shared.lock().unwrap().log.replay.client_ack();
-            let mut url = build_ws_attach_url(&created.ws_url, &created.token, client_ack)?;
-            if image_base > 0 {
-                let elapsed = shared.lock().unwrap().log.elapsed_ms();
-                url.query_pairs_mut()
-                    .append_pair("image_base", &image_base.to_string())
-                    .append_pair("image_elapsed_ms", &elapsed.to_string());
-            }
+            hold.delay = (hold.delay * 2).min(Duration::from_secs(3));
+            let (client_ack, image) = {
+                let log = &shared.lock().unwrap().log;
+                let image = (image_base > 0).then(|| (image_base, log.elapsed_ms()));
+                (log.replay.client_ack(), image)
+            };
+            let url = build_ws_attach_url(&created.ws_url, &created.token, client_ack, image)?;
 
             let (mut ws, seq) = match connect_and_await_ack(url.as_str(), deadline, true).await {
                 Ok(Some(pair)) => pair,
                 Ok(None) => return Ok(None),
+                Err(OpenWatchError::Closed) => {
+                    if shared
+                        .lock()
+                        .unwrap()
+                        .log
+                        .has_pending(image_base, image_write_failed)
+                    {
+                        return Err(OpenWatchError::Transport(
+                            "closed with undelivered frames".into(),
+                        ));
+                    }
+                    return Ok(None);
+                }
                 Err(OpenWatchError::Transport(_)) => continue,
                 Err(OpenWatchError::Api {
                     status: Some(status),
@@ -83,17 +112,7 @@ impl ReconnectController {
                 }) if HTTP_RETRY_STATUSES.contains(&status) => continue,
                 Err(err) => return Err(err),
             };
-            let frames = {
-                let mut st = shared.lock().unwrap();
-                st.log.replay.apply_server_ack(seq);
-                st.log
-                    .replay
-                    .frames_from(seq)
-                    .into_iter()
-                    .cloned()
-                    .collect::<Vec<_>>()
-            };
-            let max_seq = frames.last().map(|f| f.seq);
+            let frames = shared.lock().unwrap().log.replay.resume(seq)?;
             for frame in frames {
                 let encoded = pack_vp9(frame.seq, &frame.vp9, frame.t_ms);
                 if !matches!(
@@ -106,16 +125,30 @@ impl ReconnectController {
                     .await,
                     Ok(Ok(()))
                 ) {
-                    continue 'retry;
+                    if session.after_write_failure(&mut ws, self, false).await? {
+                        self.begin(&mut shared.lock().unwrap(), duration)?;
+                        continue 'retry;
+                    }
+                    if shared
+                        .lock()
+                        .unwrap()
+                        .log
+                        .has_pending(image_base, image_write_failed)
+                    {
+                        return Err(OpenWatchError::Transport(
+                            "closed with undelivered frames".into(),
+                        ));
+                    }
+                    return Ok(None);
                 }
             }
-            self.attached = Instant::now();
+            self.attached = Some(Instant::now());
             self.server_progress(seq);
             let mut st = shared.lock().unwrap();
             if st.state == StreamState::Reconnecting {
                 st.state = StreamState::Open;
             }
-            return Ok(Some((ws, max_seq)));
+            return Ok(Some(ws));
         }
         Err(OpenWatchError::Transport(
             "failed to reconnect within hold_seconds".into(),
@@ -134,6 +167,7 @@ mod tests {
         for server_advances in [true, false] {
             reconnect.hold = Some(Hold {
                 deadline,
+                delay: Duration::from_millis(200),
                 client_ack: 2,
                 server_ack: 4,
             });

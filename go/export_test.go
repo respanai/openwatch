@@ -91,22 +91,16 @@ func (lm *locationMachine) fixtureValue(obs observation) Value {
 
 // ProcessObservation feeds a normalized observation for questionID through its
 // configured filter machine and records any emitted events.
-func (fe *FilterEngine) ProcessObservation(questionID string, obs observation, applyThrottle bool) []StreamEvent {
+func (fe *FilterEngine) ProcessObservation(questionID string, obs observation) []StreamEvent {
 	slot, ok := fe.machines[questionID]
 	if !ok {
 		return nil
 	}
 	emitted := slot.filterMachine.(interface {
-		observe(observation, bool) []StreamEvent
-	}).observe(obs, applyThrottle)
+		UpdateObs(observation) []StreamEvent
+	}).UpdateObs(obs)
 	fe.recordEvents(emitted)
 	return emitted
-}
-
-// AdmitEvent consults the throttle gate for a moment question's eventMachine.
-func (fe *FilterEngine) AdmitEvent(questionID string, t float64) bool {
-	gate, ok := fe.machines[questionID].filterMachine.(interface{ Admit(float64) bool })
-	return !ok || gate.Admit(t)
 }
 
 // FinalState returns the canonical final-state snapshot map for questionID matching
@@ -119,24 +113,29 @@ func (fe *FilterEngine) FinalState(questionID string) (map[string]any, error) {
 	return slot.filterMachine.(interface{ snapshot() map[string]any }).snapshot(), nil
 }
 
-func (sm *stateMachine) observe(obs observation, _ bool) []StreamEvent { return sm.UpdateObs(obs) }
 func (sm *stateMachine) snapshot() map[string]any {
 	return map[string]any{"value": sm.CurrentValue(), "active": sm.Active(), "since": sm.Since()}
-}
-func (em *eventMachine) observe(obs observation, gate bool) []StreamEvent {
-	return em.UpdateObs(obs, gate)
 }
 func (em *eventMachine) snapshot() map[string]any {
 	return map[string]any{"count": em.Count, "last_fired": em.LastFired}
 }
-func (cm *countMachine) observe(obs observation, _ bool) []StreamEvent { return cm.UpdateObs(obs) }
-func (cm *countMachine) snapshot() map[string]any                      { return map[string]any{"value": cm.Level} }
-func (lm *locationMachine) observe(obs observation, _ bool) []StreamEvent {
+func (cm *countMachine) snapshot() map[string]any { return map[string]any{"value": cm.Level} }
+func (lm *locationMachine) UpdateObs(obs observation) []StreamEvent {
 	lm.updateV2(lm.fixtureValue(obs), derefFloat(obs.Conf))
 	return nil
 }
 func (lm *locationMachine) snapshot() map[string]any {
-	return map[string]any{"box": lm.LastBox, "point": lm.LastPoint}
+	out := map[string]any{"box": nil, "point": nil}
+	if len(lm.points) > 0 {
+		p := lm.points[0]
+		out["point"] = [2]float64{float64(p.X), float64(p.Y)}
+	} else if len(lm.boxes) > 0 {
+		b := lm.boxes[0]
+		box := [4]float64{float64(b.X0), float64(b.Y0), float64(b.X1), float64(b.Y1)}
+		out["box"] = box
+		out["point"] = [2]float64{(box[0] + box[2]) / 2, (box[1] + box[3]) / 2}
+	}
+	return out
 }
 
 // AllStreamStates lists all canonical states in spec/protocol/state_machine.json.
@@ -181,8 +180,11 @@ func ValidStateTransition(from StreamState, event string) (StreamState, bool) {
 			return StreamStateClosing, true
 		}
 	case StreamStateClosing:
-		if event == "server_ended_or_timeout" {
+		switch event {
+		case "server_ended":
 			return StreamStateClosed, true
+		case "drain_timeout", "terminal_error", "undelivered_frames":
+			return StreamStateFailed, true
 		}
 	}
 	return "", false
@@ -274,5 +276,5 @@ func DecodeV2Frame(payload []byte) (v2Frame, error) {
 var ParseHTTPError = parseHTTPError
 
 func (fe *FilterEngine) ValidateAnswerKind(ans Answer) error {
-	return fe.validateAnswerKind(ans)
+	return validateAnswerKind(fe.machines[ans.Question].kind, ans)
 }

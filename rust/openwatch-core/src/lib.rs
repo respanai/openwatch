@@ -27,6 +27,17 @@ pub use vp9::{is_vp9_keyframe, parse_vp9_header, Vp9FrameInfo};
 pub use vp9_source::{Vp9Backend, Vp9Source, Vp9SourceOptions};
 
 #[cfg(test)]
+fn shared_spec_dir(suite: &str) -> Option<std::path::PathBuf> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    // A standalone Cargo archive cannot include the repository-level fixtures.
+    if root.join("Cargo.toml.orig").is_file() {
+        eprintln!("spec/{suite} conformance requires the OpenWatch repository");
+        return None;
+    }
+    Some(root.join("../../spec").join(suite))
+}
+
+#[cfg(test)]
 #[path = "../tests/support/vp9.rs"]
 mod fixtures;
 #[cfg(test)]

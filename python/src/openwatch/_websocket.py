@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Protocol
 
@@ -90,14 +91,30 @@ class _WebsocketsAdapter:
     async def close(self, code: int = 1000, reason: str = "") -> None:
         await self._ws.close(code=code, reason=reason)
 
+    async def wait_closed(self) -> WebSocketClosed:
+        await self._ws.wait_closed()
+        return WebSocketClosed(self._ws.close_code or 1006, self._ws.close_reason or "")
+
+
+def observe_close(ws: WebSocketConnection) -> asyncio.Task[WebSocketClosed] | None:
+    """Observe transport shutdown even when the delivery inbox blocks recv()."""
+    if isinstance(ws, _WebsocketsAdapter):
+        return asyncio.create_task(ws.wait_closed())
+    return None
+
 
 async def default_ws_connect(url: str) -> WebSocketConnection:
     from websockets.asyncio.client import connect
-    from websockets.exceptions import InvalidStatus
+    from websockets.exceptions import InvalidStatus, InvalidURI
 
     try:
-        conn = await connect(url, compression=None, ping_interval=15.0)
+        conn = await connect(url, compression=None, ping_interval=15.0, close_timeout=1.0)
+    except InvalidURI:
+        failure = OpenWatchError("invalid WebSocket URI", code="transport", retryable=True)
     except InvalidStatus as exc:
         response = exc.response
-        raise handshake_error(response.status_code, response.headers) from exc
-    return _WebsocketsAdapter(conn)
+        failure = handshake_error(response.status_code, response.headers)
+    else:
+        return _WebsocketsAdapter(conn)
+    # Do not attach the connector exception with its signed URL to the public error.
+    raise failure

@@ -12,6 +12,7 @@
  * Scenarios (selected via StreamConfig.metadata.scenario):
  *   - "normal" (default): Validates VP9 keyframe-first & monotonic seqs, answers every frame, advances server ack, handles end cleanly.
  *   - "send_image": Accepts raw JPEG/PNG binary payloads (simulating span-ingress) and answers every frame.
+ *   - "image_drop_once": Drops after the first raw image, deferring its result until reattach.
  *   - "drop_1011_once": Drops the first WebSocket with close code 1011 after 2 frames, honours ?ack= on reattach, then answers all remaining frames.
  *   - "replay_duplicate_result": Drops first WS with 1011 after 2 frames, then intentionally re-sends result seq=0 on reattach to test client deduplication.
  *   - "ack_then_drop_loop": Sends initial ack on every attach, then closes 1011 immediately to test hold-deadline termination.
@@ -19,6 +20,10 @@
  *   - "permanent_4001_on_reconnect": Drops first WS with 1011 after 1 frame, then closes reconnect with 4001 (bad token).
  *   - "clean_close_1000": Sends `ended` + close 1000 after 2 frames (verifies clients transition to closed and reject subsequent sends).
  *   - "bad_answer": Sends malformed answer values (stringified count, non-boolean yes_no, string confidence) to test strict answer validation.
+ *   - "wrong_answer_kind": Replies to a yes_no question with a valid count.
+ *   - "drop_every_replay": Closes every replay with a retryable error until the hold expires.
+ *   - "retry_during_replay": Breaks the first replay on a retryable close, then accepts the next one.
+ *   - "ambiguous_answer": Wraps two answer kinds in a single value.
  *   - "malformed_message": Sends a malformed server JSON frame (`{"type":"result","seq":0,"answers":[{"question":"q","value":null}]}`) to test message validation.
  *   - "cold_start_429": Returns HTTP 429 on first POST /v1/streams for a given cold_start_key, succeeds on second.
  *   - "one_time_token": Drops first WS with 1011 after 1 frame to force reconnect, then rejects reused token on second attach with 4001.
@@ -189,11 +194,12 @@ function inspectVp9(buf) {
   if (frameType < 0) return { ok: false, isKeyframe: false };
   const isKeyframe = frameType === 0;
   if (isKeyframe) {
-    // Expect sync code 0x49 0x83 0x42 at byte 1..3 (for profiles 0-2) plus at least 1 more byte for color/size.
-    if (buf.length < 5) return { ok: false, isKeyframe: false };
-    if (buf[1] !== 0x49 || buf[2] !== 0x83 || buf[3] !== 0x42) {
-      return { ok: false, isKeyframe: false };
-    }
+    // Profile 3 adds one reserved bit before show_existing_frame.
+    const syncStart = bitPos + 4;
+    if (buf.length * 8 < syncStart + 24 + 1) return { ok: false, isKeyframe: false };
+    let sync = 0;
+    for (let i = 0; i < 24; ++i) sync = (sync << 1) | readBit(syncStart + i);
+    if (sync !== 0x498342) return { ok: false, isKeyframe: false };
   }
   return { ok: true, isKeyframe };
 }
@@ -202,6 +208,15 @@ function buildAnswers(questions, seq, scenario) {
   return (questions || []).map((q) => {
     const kind = q.type;
     if (kind === "yes_no") {
+      if (scenario === "ambiguous_answer" && seq === 0) {
+        return { question: q.id, value: { yes_no: true, count: 3 }, confidence: 0.95, heatmap: null };
+      }
+      if (scenario === "missing_confidence") {
+        return { question: q.id, value: { yes_no: false } };
+      }
+      if (scenario === "wrong_answer_kind" && seq === 0) {
+        return { question: q.id, value: { count: 3 }, confidence: 0.95, heatmap: null };
+      }
       if (scenario === "bad_answer" && seq === 0) {
         return { question: q.id, value: { yes_no: "not_a_bool" }, confidence: "high", heatmap: null };
       }
@@ -213,7 +228,9 @@ function buildAnswers(questions, seq, scenario) {
       return { question: q.id, value: { count: countVal }, confidence: confVal, heatmap: null };
     }
     if (kind === "moment") {
-      return { question: q.id, value: { moment: seq === 1 }, confidence: 0.92, heatmap: null };
+      // A valid event before a malformed answer must not escape a rejected frame.
+      const fired = seq === 1 || (seq === 0 && ["wrong_answer_kind", "ambiguous_answer"].includes(scenario));
+      return { question: q.id, value: { moment: fired }, confidence: 0.92, heatmap: null };
     }
     if (kind && typeof kind === "object" && Array.isArray(kind.choice)) {
       const idx = seq % kind.choice.length;
@@ -250,6 +267,12 @@ function buildAnswers(questions, seq, scenario) {
   });
 }
 
+const malformedStatus = new Map([
+  ["bad_null", "null"],
+  ["bad_array", '["str_mock","open"]'],
+  ["bad_string", '"marker-private"'],
+  ["bad_json", '{"token":"marker-private'],
+]);
 const streams = new Map();
 let nextId = 1;
 const coldStartSeen = new Set();
@@ -324,6 +347,7 @@ const server = http.createServer(async (req, res) => {
         vp9_errors: rec.vp9Errors,
         image_count: rec.imageCount,
         deleted: rec.deleted,
+        delete_attempts: rec.deleteAttempts,
         status: rec.status,
       }),
     );
@@ -382,7 +406,23 @@ const server = http.createServer(async (req, res) => {
         return;
       }
     }
-    const id = `str_mock_${nextId++}`;
+    if (scenario === "array_create") {
+      res.writeHead(201, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(["other_stream", "ws://127.0.0.1/ws", "marker-private"]));
+      return;
+    }
+    if (scenario === "truncated_create") {
+      res.writeHead(201, { "Content-Type": "application/json" });
+      res.end('{"token":"marker-secret');
+      return;
+    }
+    const id = scenario === "malformed_create" ? "str_malformed" : `str_mock_${nextId++}`;
+    const blankUrl = scenario === "malformed_create" && body.metadata.blank_url === true;
+    const invalidScheme = scenario === "invalid_ws_scheme";
+    // Reattach must replace stale session parameters without losing routing hints.
+    const query = scenario === "drop_1011_once" || scenario === "image_drop_once"
+      ? "?route=a%2Bb&opaque=%ff%2f+%20;v=2&flag&token=obsolete&to%6ben=duplicate&%61ck=999&ack=888&route=&image%5Fbase=10&image_elapsed_ms=obsolete"
+      : "";
     const token = `wst_mock_${id}`;
     const record = {
       id,
@@ -403,6 +443,7 @@ const server = http.createServer(async (req, res) => {
       vp9Errors: [],
       imageCount: 0,
       deleted: false,
+      deleteAttempts: 0,
       createdAt: Date.now(),
     };
     streams.set(id, record);
@@ -410,8 +451,8 @@ const server = http.createServer(async (req, res) => {
     res.end(
       JSON.stringify({
         id,
-        ws_url: `ws://${host}:${boundPort}/v1/streams/${id}/ws`,
-        token,
+        ws_url: invalidScheme ? "https://127.0.0.1/?token=marker-query" : blankUrl ? "   " : `ws://${host}:${boundPort}/v1/streams/${id}/ws${query}`,
+        token: scenario === "malformed_create" && !blankUrl ? 1234506789 : token,
         hold_seconds: holdSeconds,
       }),
     );
@@ -420,6 +461,11 @@ const server = http.createServer(async (req, res) => {
 
   const streamMatch = pathname.match(/^\/v1\/streams\/([^/]+)$/);
   if (streamMatch) {
+    if (req.method === "GET" && malformedStatus.has(streamMatch[1])) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(malformedStatus.get(streamMatch[1]));
+      return;
+    }
     const rec = streams.get(streamMatch[1]);
     if (!rec) {
       res.writeHead(404, { "Content-Type": "application/json" });
@@ -442,8 +488,27 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (req.method === "DELETE") {
+      rec.deleteAttempts++;
+      if (rec.scenario === "malformed_create") {
+        res.writeHead(503);
+        res.end();
+        return;
+      }
+      if (["redirect_delete", "redirect_get"].includes(rec.scenario) && !url.searchParams.has("moved")) {
+        res.writeHead(rec.scenario === "redirect_get" ? 303 : 307, { Location: `http://${host}:${boundPort}${pathname}?moved=1` });
+        res.end();
+        return;
+      }
       rec.deleted = true;
       rec.status = "ended";
+      if (rec.scenario === "stall_delete_body") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.write("{");
+        // A partial response must not turn an accepted DELETE into a retry.
+        const timer = setTimeout(() => res.destroy(), 3500);
+        res.once("close", () => clearTimeout(timer));
+        return;
+      }
       res.writeHead(204);
       res.end();
       return;
@@ -514,7 +579,50 @@ server.on("upgrade", (req, socket) => {
     return;
   }
 
+  const resumeImages = rec.scenario === "image_drop_once" && rec.attachCount > 0;
+  if (rec.scenario === "drop_1011_once" || rec.scenario === "image_drop_once") {
+    const params = url.searchParams;
+    const bases = params.getAll("image_base");
+    const elapsed = params.getAll("image_elapsed_ms");
+    const validImageParams = resumeImages
+      ? bases.length === 1 && bases[0] === "1" && elapsed.length === 1 && /^[1-9][0-9]*$/.test(elapsed[0])
+      : bases.length === 0 && elapsed.length === 0;
+    const routes = params.getAll("route");
+    const raw = url.search.slice(1).split("&");
+    if (params.getAll("token").length !== 1 || params.getAll("ack").length !== 1 ||
+        !["0", "1"].includes(queryAckRaw) || !validImageParams ||
+        !raw.includes("opaque=%ff%2f+%20;v=2") || !raw.includes("flag") ||
+        routes.length !== 2 || routes[0] !== "a+b" || routes[1] !== "") {
+      sendWsClose(socket, conn, 4400, "invalid attach parameters");
+      return;
+    }
+  }
+
   rec.attachCount += 1;
+  if ((rec.scenario === "credits_with_backlog" && rec.attachCount > 1) ||
+      (rec.scenario === "credits_during_replay" && rec.attachCount > 2)) {
+    sendWsClose(socket, conn, 4001, "unexpected reattach after fatal close");
+    return;
+  }
+  if (rec.scenario === "unacked_reattach" && rec.attachCount > 1) {
+    sendWsClose(socket, conn, 1000, "closed without confirmation");
+    return;
+  }
+  if (rec.scenario === "stall_initial_ack" ||
+      (rec.scenario === "stall_reattach" && rec.attachCount > 1)) {
+    socket.once("data", () => sendWsClose(socket, conn, 1000, "cancelled"));
+    return;
+  }
+  if (rec.scenario === "invalid_initial_seq") {
+    sendWsText(socket, conn, { type: "ack", seq: -1234567890 });
+    return;
+  }
+  if (rec.scenario === "error_before_ack" ||
+      (rec.scenario === "error_on_resume" && rec.attachCount > 1)) {
+    sendWsText(socket, conn, { type: "error", code: "out_of_credits", message: "no credits" });
+    sendWsClose(socket, conn, 1000, "rejected");
+    return;
+  }
   if (rec.scenario === "fatal_on_connect_4001") {
     sendWsClose(socket, conn, 4001, "unauthorized on connect");
     return;
@@ -534,7 +642,12 @@ server.on("upgrade", (req, socket) => {
   }
   sendWsText(socket, conn, { type: "ack", seq: rec.serverAck });
 
-  if (rec.scenario === "ack_then_drop_loop") {
+  if (resumeImages && rec.attachCount === 2) {
+    // Only the second connection can deliver result 0. No timing sleeps in the clients.
+    sendWsText(socket, conn, { type: "result", seq: 0, answers: buildAnswers(rec.questions, 0, rec.scenario) });
+  }
+
+  if (["close_with_pending", "stall_reattach", "ack_then_drop_loop"].includes(rec.scenario)) {
     setTimeout(() => {
       sendWsClose(socket, conn, 1011, "repeated drop after ack");
     }, 30);
@@ -593,10 +706,18 @@ server.on("upgrade", (req, socket) => {
         }
         if (opcode === 0x2) {
           let seq;
-          if (rec.scenario === "send_image") {
+          if (rec.scenario === "send_image" || rec.scenario === "image_drop_once") {
             seq = rec.imageCount;
             rec.imageCount += 1;
             rec.receivedSeqs.push(seq);
+            if (rec.scenario === "image_drop_once" && (payload[2] !== seq || seq > 1)) {
+              sendWsClose(socket, conn, 4400, "unexpected image replay or order");
+              return;
+            }
+            if (rec.scenario === "image_drop_once" && seq === 0) {
+              sendWsClose(socket, conn, 1011, "drop before first image result");
+              return;
+            }
           } else {
             if (payload.length <= 16 || payload.length > 16 + 1024 * 1024) {
               sendWsClose(socket, conn, 4400, "invalid frame size");
@@ -618,7 +739,7 @@ server.on("upgrade", (req, socket) => {
               sendWsClose(socket, conn, 4400, "invalid vp9 header");
               return;
             }
-            if (lastAttachSeq === null && !vp9.isKeyframe) {
+            if (lastAttachSeq === null && !vp9.isKeyframe && (seq === 0 || seq !== rec.serverAck)) {
               rec.vp9Errors.push({ seq, reason: "first_frame_not_keyframe" });
               sendWsClose(socket, conn, 4400, "first frame on attach must be keyframe");
               return;
@@ -651,19 +772,44 @@ server.on("upgrade", (req, socket) => {
             return;
           }
           if (
-            (rec.scenario === "permanent_4001_on_reconnect" || rec.scenario === "one_time_token") &&
+            ["permanent_4001_on_reconnect", "one_time_token", "error_on_resume", "unacked_reattach"].includes(rec.scenario) &&
             rec.attachCount === 1
           ) {
             sendWsClose(socket, conn, 1011, "drop to force reconnect");
             return;
           }
 
+          // Withhold all acks until a full batch is buffered, then force replay.
+          if (["credits_during_replay", "retry_during_replay", "drop_every_replay"].includes(rec.scenario) && rec.attachCount === 1) {
+            if (seq === 64) sendWsClose(socket, conn, 1011, "replay batch");
+            return;
+          }
+          if (rec.scenario === "drop_every_replay" ||
+              (rec.scenario === "retry_during_replay" && rec.attachCount === 2)) {
+            sendWsClose(socket, conn, 1011, "drop mid-replay");
+            return;
+          }
           if (rec.scenario === "server_error") {
             sendWsText(socket, conn, { type: "error", code: "protocol_error", message: "invalid stream" });
             return;
           }
+          if (rec.scenario === "drop_then_failure") {
+            const drop = { type: "dropped", seq, count: 1, reason: "overloaded" };
+            sendWsText(socket, conn, drop);
+            sendWsText(socket, conn, drop);
+            sendWsText(socket, conn, { type: "ended", reason: "out_of_credits", duration_s: 1 });
+            return;
+          }
+          if (rec.scenario === "missing_payload") {
+            sendWsText(socket, conn, { type: "result", seq, latency_ms: 1 });
+            return;
+          }
           if (rec.scenario === "frame_error") {
-            sendWsText(socket, conn, { type: "result", seq, answers: [], error: "decode failed", latency_ms: 1 });
+            sendWsText(socket, conn, { type: "result", seq, error: "decode failed", latency_ms: 1 });
+            return;
+          }
+          if (rec.scenario === "invalid_ack_seq") {
+            sendWsText(socket, conn, { type: "ack", seq: -1234567890 });
             return;
           }
           if (rec.scenario === "malformed_message" && seq === 0) {
@@ -687,6 +833,26 @@ server.on("upgrade", (req, socket) => {
             sendWsText(socket, conn, { type: "result", seq, answers, latency_ms: 3.5 });
           }
 
+          // Send the terminal close immediately behind the first result, while
+          // the client still has queued writes. Leave the TCP read side open.
+          if (rec.scenario === "credits_with_backlog" || rec.scenario === "credits_during_replay") {
+            if (rec.scenario === "credits_during_replay") {
+              socket.pause();
+              setTimeout(() => socket.resume(), 250).unref();
+            }
+            conn.closed = true;
+            const close = Buffer.alloc(2);
+            close.writeUInt16BE(4402);
+            socket.write(encodeWsFrame(0x8, close));
+            socket.setTimeout(2000, () => socket.destroy());
+            return;
+          }
+
+          if (rec.scenario === "result_only_resume" && seq === 1 && rec.attachCount === 1) {
+            sendWsClose(socket, conn, 1011, "results without a frame checkpoint");
+            return;
+          }
+
           if (rec.scenario === "clean_close_1000" && rec.receivedSeqs.length >= 2) {
             rec.status = "ended";
             sendWsText(socket, conn, { type: "ended", reason: "server_closed", duration_s: 0.4 });
@@ -703,6 +869,11 @@ server.on("upgrade", (req, socket) => {
     );
   });
 });
+
+if (process.argv.includes("--exit-on-stdin-eof")) {
+  process.stdin.on("end", () => process.exit(0));
+  process.stdin.resume();
+}
 
 server.listen(port, host, () => {
   const addr = server.address();

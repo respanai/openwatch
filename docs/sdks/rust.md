@@ -132,7 +132,5 @@ This runs:
 
 ### Migrating image result handlers
 
-If you construct `FrameResult` or `ServerMsg::Result` directly, set `client_seq`
-to `None` when the input index is unknown. Exhaustive matches on `ServerMsg`
-must also handle `Dropped { count, reason }`. See the [image result
+If you construct `FrameResult` directly, set `client_seq` to `None` when the input index is unknown. See the [image result
 contract](../reference/spec.md#matching-results-to-input-images) for reconnect behavior.

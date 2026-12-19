@@ -5,23 +5,49 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
 
-// One worker owns the active socket, its reader and the replay watermark.
+// One worker owns the active socket, its reader and the replay buffer.
 type streamWorker struct {
 	*Stream
-	conn         *websocket.Conn
-	readerCancel chan struct{}
-	readCh       <-chan wsReadEvent
-	readerDone   <-chan struct{}
-	imageBase    uint64
-	reconnecting bool
-	retryWindow  reconnectWindow
-	hasReplayed  bool
-	replayedUpTo uint64
+	conn             *websocket.Conn
+	readerCancel     chan struct{}
+	readCh           <-chan wsReadEvent
+	readerDone       <-chan struct{}
+	imageBase        uint64
+	imageWriteFailed bool
+	reconnecting     bool
+	retryWindow      reconnectWindow
+}
+
+func (w *streamWorker) attach(conn *websocket.Conn) {
+	w.conn = conn
+	w.readerCancel = make(chan struct{})
+	w.readCh, w.readerDone = startWSReader(conn, w.client.pongTimeout, w.readerCancel)
+	go w.watchDrain(conn, w.readerCancel)
+}
+
+// Writes already in progress cannot observe a later Close. At the drain deadline
+// interrupt the socket itself, which is safe concurrently with Gorilla's writer.
+func (s *Stream) watchDrain(socket io.Closer, detached <-chan struct{}) {
+	select {
+	case <-detached:
+		return
+	case <-s.endReqCh:
+	}
+	timer := time.NewTimer(time.Until(s.drainDeadline))
+	defer timer.Stop()
+	select {
+	case <-detached:
+		return
+	case <-s.drainCanceled:
+	case <-timer.C:
+	}
+	_ = socket.Close()
 }
 
 func (w *streamWorker) detach() {
@@ -52,20 +78,16 @@ func (w *streamWorker) retry() {
 func (w *streamWorker) reconnect(closeCtx context.Context) bool {
 	s := w.Stream
 	w.detach()
-	next, last, err := s.resume(closeCtx, w.retryWindow.deadline, w.imageBase)
-	if closeCtx.Err() != nil || (next == nil && err == nil) {
+	deadline := w.retryWindow.deadline
+	next, seq, err := w.resume(closeCtx)
+	if errors.Is(err, ErrClosed) || closeCtx.Err() != nil {
 		if next != nil {
 			_ = next.Close()
 		}
-		s.mu.Lock()
-		pending := len(s.outbound) > 0 || s.log.replay.nextSeq > max(s.log.replay.ServerAck(), s.log.replay.ClientAck())
-		s.mu.Unlock()
-		if pending && closeCtx.Err() != nil {
-			s.transition(StreamStateFailed, fmt.Errorf("%w: closed with undelivered frames", ErrTransport))
-		} else {
-			s.transition(StreamStateClosed, nil)
-		}
-		return false
+		return w.finish(true)
+	}
+	if next == nil && err == nil {
+		return w.finish(false)
 	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -74,24 +96,33 @@ func (w *streamWorker) reconnect(closeCtx context.Context) bool {
 		s.transition(StreamStateFailed, err)
 		return false
 	}
-	if last != nil && (!w.hasReplayed || *last > w.replayedUpTo) {
-		w.replayedUpTo = *last
-		w.hasReplayed = true
+	w.attach(next)
+	w.reconnecting = false
+	s.mu.Lock()
+	frames, err := s.log.replay.Resume(seq)
+	s.mu.Unlock()
+	if err != nil {
+		s.transition(StreamStateFailed, err)
+		return false
 	}
-	w.conn = next
-	w.readerCancel = make(chan struct{})
-	w.readCh, w.readerDone = startWSReader(w.conn, s.client.pongTimeout, w.readerCancel)
+	err = replayFrames(closeCtx, next, frames, deadline)
+	if err != nil {
+		return w.writeFailed(err, time.Time{})
+	}
+	w.imageWriteFailed = false
 	w.retryWindow.attached(s.ServerAck())
 	s.transition(StreamStateOpen, nil)
-	w.reconnecting = false
 	return true
 }
 
 func (w *streamWorker) write(cmd outboundCmd, deadline time.Time) error {
-	if cmd.seq != nil && w.hasReplayed && *cmd.seq <= w.replayedUpTo {
-		return nil
-	}
-	if cmd.seq == nil {
+	payload := cmd.image
+	if f := cmd.vp9; f != nil {
+		w.mu.Lock()
+		w.log.replay.retain(*f)
+		w.mu.Unlock()
+		payload = packFrame(f.Seq, f.VP9, f.TMS)
+	} else {
 		w.imageBase++
 	}
 	if deadline.IsZero() {
@@ -100,24 +131,68 @@ func (w *streamWorker) write(cmd outboundCmd, deadline time.Time) error {
 	if err := w.conn.SetWriteDeadline(deadline); err != nil {
 		return err
 	}
-	return w.conn.WriteMessage(websocket.BinaryMessage, cmd.encoded)
+	return w.conn.WriteMessage(websocket.BinaryMessage, payload)
 }
 
-func (w *streamWorker) sendEnd(deadline time.Time) error {
+func (w *streamWorker) sendControl(msg clientMsg, deadline time.Time) error {
+	if deadline.IsZero() {
+		deadline = time.Now().Add(defaultWSWriteTimeout)
+	}
 	if err := w.conn.SetWriteDeadline(deadline); err != nil {
 		return err
 	}
-	payload, err := json.Marshal(newClientEnd())
+	payload, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
 	return w.conn.WriteMessage(websocket.TextMessage, payload)
 }
 
+// A failed write may race the reader publishing a final result and Close.
+// Give the reader a bounded chance to report the peer's reason before detach.
+func (w *streamWorker) writeFailed(err error, deadline time.Time) bool {
+	until := time.Now().Add(100 * time.Millisecond)
+	ending := !deadline.IsZero()
+	if ending && deadline.Before(until) {
+		until = deadline
+	}
+	// Process the finite backlog already in memory even if the write used up the budget.
+	for n := len(w.readCh); n > 0; n-- {
+		ev := <-w.readCh
+		if !w.receive(ev, true, ending, true) {
+			return false
+		}
+		if w.reconnecting {
+			return true
+		}
+	}
+	wait := time.Until(until)
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for {
+		select {
+		case ev, ok := <-w.readCh:
+			if !w.receive(ev, ok, ending, true) {
+				return false
+			}
+			if w.reconnecting {
+				return true
+			}
+		case <-timer.C:
+			if ending {
+				w.transition(StreamStateFailed, fmt.Errorf("%w: write failed during drain: %v", ErrTransport, err))
+				return false
+			}
+			w.retry()
+			return true
+		}
+	}
+}
+
 func (s *Stream) runLoop(initialConn *websocket.Conn) {
 	defer close(s.workerDone)
-	w := streamWorker{Stream: s, conn: initialConn, readerCancel: make(chan struct{}), retryWindow: newReconnectWindow(int64(s.created.HoldSeconds))}
-	w.readCh, w.readerDone = startWSReader(initialConn, s.client.pongTimeout, w.readerCancel)
+	w := streamWorker{Stream: s, retryWindow: newReconnectWindow(s.created.HoldSeconds)}
+	w.attach(initialConn)
 	defer func() {
 		w.detach()
 		s.mu.Lock()
@@ -125,6 +200,8 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 			s.state = StreamStateClosed
 		}
 		s.closed = true
+		s.outbound = nil
+		s.log.finish()
 		termErr := s.streamErr
 		s.mu.Unlock()
 		s.engineMu.Lock()
@@ -134,7 +211,6 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 		s.results.close(termErr)
 	}()
 
-	var lastSentAck uint64
 	var endTimer *time.Timer
 	var endTimerC <-chan time.Time
 	var drainDeadline time.Time
@@ -159,15 +235,37 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 		}
 	}()
 
+	var lastSentAck uint64
+	acknowledge := func(force bool) error {
+		seq := s.ClientAck()
+		if seq <= lastSentAck || (!force && seq-lastSentAck < 32) {
+			return nil
+		}
+		if err := w.sendControl(newClientAck(seq), drainDeadline); err != nil {
+			return err
+		}
+		lastSentAck = seq
+		return nil
+	}
 	endCh := s.endReqCh
 	outbound := s.outbound
 	for {
-		if w.reconnecting && !w.reconnect(closeCtx) {
-			return
+		if w.reconnecting {
+			if !w.reconnect(closeCtx) {
+				return
+			}
+			continue
 		}
-		if endTimer != nil && outbound != nil && len(outbound) == 0 {
-			if err := w.sendEnd(drainDeadline); err != nil {
-				s.transition(StreamStateFailed, fmt.Errorf("%w: failed to send end: %v", ErrTransport, err))
+		sendEnd := endTimer != nil && outbound != nil && len(outbound) == 0
+		if err := acknowledge(sendEnd); err != nil {
+			if !w.writeFailed(err, drainDeadline) {
+				return
+			}
+			continue
+		}
+		if sendEnd {
+			if err := w.sendControl(newClientEnd(), drainDeadline); err != nil {
+				w.writeFailed(err, drainDeadline)
 				return
 			}
 			outbound = nil
@@ -183,48 +281,49 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 			return
 
 		case <-ackTicker.C:
-			if endTimer != nil {
-				continue
+			if err := acknowledge(true); err != nil && !w.writeFailed(err, drainDeadline) {
+				return
 			}
-			s.mu.Lock()
-			curAck := s.log.replay.ClientAck()
-			s.mu.Unlock()
-			if curAck > lastSentAck {
-				payload, err := json.Marshal(newClientAck(curAck))
-				if err == nil {
-					if err := writeWithDeadline(w.conn, websocket.TextMessage, payload); err != nil {
-						w.retry()
-					} else {
-						lastSentAck = curAck
-					}
-				}
-			}
-
 		case <-pingTicker.C:
 			if endTimer != nil {
 				continue
 			}
 			if err := w.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(defaultWSWriteTimeout)); err != nil {
-				w.retry()
+				if !w.writeFailed(err, drainDeadline) {
+					return
+				}
 			}
 
 		case cmd := <-outbound:
 			if err := w.write(cmd, drainDeadline); err != nil {
-				if endTimer != nil {
-					s.transition(StreamStateFailed, fmt.Errorf("%w: failed to flush frame: %v", ErrTransport, err))
+				w.imageWriteFailed = cmd.vp9 == nil
+				if !w.writeFailed(err, drainDeadline) {
 					return
 				}
-				w.retry()
 			}
 		case ev, ok := <-w.readCh:
-			if !w.receive(ev, ok, endTimer != nil) {
+			if !w.receive(ev, ok, endTimer != nil, false) {
 				return
 			}
 		}
 	}
 }
 
-func (w *streamWorker) receive(ev wsReadEvent, ok, ending bool) bool {
+func (w *streamWorker) finish(checkDelivery bool) bool {
+	if checkDelivery {
+		w.mu.Lock()
+		pending := w.imageWriteFailed || w.log.hasPending(w.imageBase)
+		w.mu.Unlock()
+		if pending {
+			w.transition(StreamStateFailed, fmt.Errorf("%w: closed with undelivered frames", ErrTransport))
+			return false
+		}
+	}
+	w.transition(StreamStateClosed, nil)
+	return false
+}
+
+func (w *streamWorker) receive(ev wsReadEvent, ok, ending, failedWrite bool) bool {
 	s := w.Stream
 	if !ok {
 		if ending {
@@ -239,8 +338,7 @@ func (w *streamWorker) receive(ev wsReadEvent, ok, ending bool) bool {
 		if errors.As(ev.err, &ce) {
 			action := classifyCloseCode(ce.Code)
 			if action == closeActionCleanEnd {
-				s.transition(StreamStateClosed, nil)
-				return false
+				return w.finish(true)
 			}
 			if action.Retryable() && !ending {
 				w.retry()
@@ -277,10 +375,19 @@ func (w *streamWorker) receive(ev wsReadEvent, ok, ending bool) bool {
 		w.retryWindow.progress(0, newServerAck)
 	case "dropped":
 		s.mu.Lock()
+		if msg.HasDropSeq {
+			if msg.Seq < s.log.replay.ClientAck() {
+				s.mu.Unlock()
+				return true
+			}
+			s.log.replay.RecordResultReceived(msg.Seq)
+			w.retryWindow.progress(s.log.replay.ClientAck(), 0)
+		}
 		if s.droppedFrames == nil {
 			s.droppedFrames = make(map[string]uint64)
 		}
-		s.droppedFrames[msg.Reason] += msg.Count
+		total := s.droppedFrames[msg.Reason]
+		s.droppedFrames[msg.Reason] = total + min(msg.Count, ^uint64(0)-total)
 		s.mu.Unlock()
 	case "result":
 		if err := w.deliver(msg); err != nil {
@@ -288,8 +395,7 @@ func (w *streamWorker) receive(ev wsReadEvent, ok, ending bool) bool {
 			return false
 		}
 	case "ended":
-		s.transition(StreamStateClosed, nil)
-		return false
+		return w.finish(failedWrite)
 	}
 	return true
 }
@@ -297,7 +403,7 @@ func (w *streamWorker) receive(ev wsReadEvent, ok, ending bool) bool {
 func (w *streamWorker) deliver(msg *serverMsg) error {
 	s := w.Stream
 	for _, ans := range msg.Answers {
-		if err := s.engine.validateAnswerKind(ans); err != nil {
+		if err := validateAnswerKind(s.questionKinds[ans.Question], ans); err != nil {
 			return err
 		}
 	}

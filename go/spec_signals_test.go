@@ -2,11 +2,13 @@ package openwatch_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	openwatch "github.com/respanai/openwatch/go"
@@ -134,7 +136,7 @@ func parseSpecObs(defaults, raw map[string]any) openwatch.SpecObservation {
 }
 
 // runSignalCase executes every spec/signals/*.json case through the v2 FilterEngine
-// (QuestionFromWatch -> NewFilterEngineForSignal -> ProcessObservation -> AdmitEvent -> Finish -> FinalState),
+// (QuestionFromWatch -> NewFilterEngineForSignal -> ProcessObservation -> Finish -> FinalState),
 // with zero test-harness-only shortcuts.
 func runSignalCase(tc signalSpecCase) (map[string]any, error) {
 	opts, err := parseSpecOptions(tc.Options)
@@ -145,6 +147,10 @@ func runSignalCase(tc signalSpecCase) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Ungated fixtures describe raw firings without a delivery throttle.
+	if tc.Signal == "event" && !tc.Gate && opts.Throttle != nil && *opts.Throttle > 0 {
+		opts.Throttle = nil
+	}
 	engine, err := openwatch.NewFilterEngineForSignal(q, tc.Signal, opts)
 	if err != nil {
 		return nil, err
@@ -152,18 +158,8 @@ func runSignalCase(tc signalSpecCase) (map[string]any, error) {
 
 	events := make([]openwatch.StreamEvent, 0)
 	for _, raw := range tc.Observations {
-		emitted := engine.ProcessObservation(q.ID, parseSpecObs(tc.Defaults, raw), false)
+		emitted := engine.ProcessObservation(q.ID, parseSpecObs(tc.Defaults, raw))
 		events = append(events, emitted...)
-	}
-	if tc.Gate {
-		filtered := make([]openwatch.StreamEvent, 0, len(events))
-		for _, ev := range events {
-			if ev.Type == openwatch.EventFired && !engine.AdmitEvent(q.ID, ev.T) {
-				continue
-			}
-			filtered = append(filtered, ev)
-		}
-		events = filtered
 	}
 	for _, reason := range tc.Finish {
 		if reason == "" {
@@ -382,6 +378,99 @@ func TestRoundHalfToEven(t *testing.T) {
 	} {
 		if got := openwatch.RoundHalfToEven(x); got != want || math.Signbit(got) != math.Signbit(want) {
 			t.Errorf("RoundHalfToEven(%v) = %v, want %v", x, got, want)
+		}
+	}
+}
+
+func TestWireConfidenceBoundary(t *testing.T) {
+	threshold := 0.9
+	for _, tt := range []struct {
+		value  string
+		events int
+	}{{"0.9", 1}, {"0.899999999", 0}, {"0.900000001", 1}} {
+		engine, err := openwatch.NewFilterEngine([]openwatch.Question{
+			{ID: "fall", Text: "fall?", Kind: openwatch.KindMoment()},
+		}, map[string]openwatch.FilterOptions{"fall": {MinConf: &threshold}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg, err := openwatch.ParseServerMsg([]byte(`{"type":"result","seq":0,"answers":[{"question":"fall","value":{"moment":true},"confidence":` + tt.value + `}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(engine.ProcessFrame(&openwatch.FrameResult{Answers: msg.Answers})); got != tt.events {
+			t.Errorf("confidence %s: got %d events, want %d", tt.value, got, tt.events)
+		}
+	}
+}
+
+func TestFiniteCountMedian(t *testing.T) {
+	f, err := openwatch.NewFilterEngine([]openwatch.Question{{ID: "n", Text: "people?", Kind: openwatch.KindCount()}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range []float64{1e308, 1.5e308} {
+		f.ProcessFrame(&openwatch.FrameResult{T: float64(i), Answers: []openwatch.Answer{{Question: "n", Value: openwatch.ValueCount(v), Confidence: 1}}})
+	}
+	if got := f.Values()["n"]; got != 1.25e308 {
+		t.Fatalf("wrong median %v", got)
+	}
+}
+
+func TestWireRequiresLocationCoordinates(t *testing.T) {
+	for _, value := range []string{`{"points":[{}]}`, `{"points":[{"x":0,"y":null}]}`, `{"boxes":[{"x0":0,"y0":0,"x1":1}]}`, `{"boxes":[null]}`} {
+		_, err := openwatch.ParseServerMsg([]byte(`{"type":"result","seq":0,"answers":[{"question":"q","confidence":0.9,"value":` + value + `}]}`))
+		if !errors.Is(err, openwatch.ErrProtocol) {
+			t.Errorf("expected protocol error for %s, got %v", value, err)
+		}
+	}
+	for _, value := range []string{`{"points":[{"x":0,"y":0}]}`, `{"boxes":[{"x0":0,"y0":0,"x1":1,"y1":1}]}`} {
+		if _, err := openwatch.ParseServerMsg([]byte(`{"type":"result","seq":0,"answers":[{"question":"q","confidence":0.9,"value":` + value + `}]}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestEventHistoryWrap(t *testing.T) {
+	f, err := openwatch.NewFilterEngine([]openwatch.Question{{ID: "fall", Text: "fall?", Kind: openwatch.KindMoment()}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10003; i++ {
+		f.ProcessFrame(&openwatch.FrameResult{T: float64(i), Answers: []openwatch.Answer{{Question: "fall", Value: openwatch.ValueMoment(true), Confidence: 1}}})
+	}
+	ev := f.Events()
+	if len(ev) != 10000 || ev[0].T != 3 || ev[9999].T != 10002 {
+		t.Fatalf("incorrect event order or limit")
+	}
+	if !strings.HasPrefix(strings.TrimSpace(f.TimelineText()), "3.0s") {
+		t.Fatal("timeline is not chronological")
+	}
+}
+
+func TestInvalidLocationConfig(t *testing.T) {
+	for _, raw := range []string{`{"points":null}`, `{"boxes":{"heatmap":null}}`} {
+		var k openwatch.Kind
+		if err := json.Unmarshal([]byte(raw), &k); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+	for _, raw := range []string{`{"metadata":null}`, `{"res":null}`, `{"model":null}`, `{"Model":null}`, `{"Res":null}`, `{"Metadata":null}`, `{"re\u017f":null}`} {
+		var cfg openwatch.StreamConfig
+		if err := json.Unmarshal([]byte(raw), &cfg); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+}
+
+func TestOfflineQuestionValidation(t *testing.T) {
+	for _, q := range []openwatch.Question{
+		{ID: "q", Text: " ", Kind: openwatch.KindYesNo()},
+		{ID: "q", Text: "pick?", Kind: openwatch.KindChoice()},
+		{ID: "q", Text: "pick?", Kind: openwatch.KindChoice("a", "a")},
+	} {
+		if _, err := openwatch.NewFilterEngine([]openwatch.Question{q}, nil); !errors.Is(err, openwatch.ErrInvalidConfig) {
+			t.Errorf("expected invalid config for %+v, got %v", q, err)
 		}
 	}
 }
