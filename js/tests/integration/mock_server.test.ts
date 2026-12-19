@@ -36,6 +36,8 @@ interface InspectInfo {
   out_of_order_seqs: unknown[];
   vp9_errors: unknown[];
   image_count: number;
+  client_messages: { type: string; seq?: number }[];
+  attach_acks: (number | null)[];
   deleted: boolean;
   status: string;
 }
@@ -609,5 +611,72 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     } finally {
       srv.close();
     }
+  });
+
+  it("acks every 32 results without waiting for the timer, and once more before end", async () => {
+    const stream = await new OpenWatch({ apiKey: "test-key", baseUrl }).connect({
+      questions: [{ id: "door", text: "open?", type: "yes_no" }],
+    });
+    stream.sendVp9(kf);
+    for (let i = 1; i < 40; i += 1) stream.sendVp9(delta);
+    for (let seq = 0; seq < 40; seq += 1) {
+      expect((await stream.receive(3000))?.seq).toBe(seq);
+    }
+    // Closing well inside the 1 s timer leaves only the 32-result ack and the final one.
+    await stream.close();
+    expect(stream.error).toBeNull();
+    const info = await inspectStream(stream.streamId);
+    // N means "every result below N": the last result seq + 1.
+    expect(info.client_messages).toEqual([
+      { type: "ack", seq: 32 },
+      { type: "ack", seq: 40 },
+      { type: "end" },
+    ]);
+  });
+
+  it("ignores an ack_window_full warning", async () => {
+    const stream = await new OpenWatch({ apiKey: "test-key", baseUrl }).connect({
+      questions: [{ id: "door", text: "open?", type: "yes_no" }],
+      metadata: { scenario: "ack_window_warning" },
+    });
+    stream.sendVp9(kf);
+    stream.sendVp9(delta);
+    expect((await stream.receive(3000))?.seq).toBe(0);
+    expect((await stream.receive(3000))?.seq).toBe(1);
+    expect(stream.state).toBe("open");
+    await stream.close();
+    expect(stream.state).toBe("closed");
+    expect(stream.error).toBeNull();
+  });
+
+  it("treats close 4408 as final and keeps its reason", async () => {
+    const stream = await new OpenWatch({ apiKey: "test-key", baseUrl }).connect({
+      questions: [{ id: "door", text: "open?", type: "yes_no" }],
+      metadata: { scenario: "close_4408", hold_seconds: 5 },
+    });
+    stream.sendVp9(kf);
+    stream.sendVp9(delta);
+    expect((await stream.receive(3000))?.seq).toBe(0);
+    await expect(stream.receive(3000)).rejects.toThrow("no ack for 60 s");
+    expect(stream.state).toBe("failed");
+    expect(stream.error?.retryable).toBe(false);
+    await stream.close();
+    expect((await inspectStream(stream.streamId)).attach_count).toBe(1);
+  });
+
+  it("reattaches with ?ack= after a close code it does not know", async () => {
+    const stream = await new OpenWatch({ apiKey: "test-key", baseUrl }).connect({
+      questions: [{ id: "door", text: "open?", type: "yes_no" }],
+      metadata: { scenario: "unknown_close_once", hold_seconds: 5 },
+    });
+    stream.sendVp9(kf);
+    expect((await stream.receive(3000))?.seq).toBe(0);
+    stream.sendVp9(delta);
+    expect((await stream.receive(5000))?.seq).toBe(1);
+    await stream.close();
+    expect(stream.error).toBeNull();
+    const info = await inspectStream(stream.streamId);
+    expect(info.attach_count).toBe(2);
+    expect(info.attach_acks).toEqual([0, 1]);
   });
 });

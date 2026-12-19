@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.1.0a8] (unreleased)
 
+- Ack results every 32 results as well as every second, keep acking while draining, and ack once more before `end`. Close `4408` (no ack for 60 s) is final and keeps its reason; close codes this SDK does not know now reconnect within the hold window.
 - Receive deadlines now raise `TimeoutError`. A zero wait polls the queue. Only clean end returns `None`.
 - Import Where and VerifierContext from openwatch. Use selectors on signals. Custom WebSocket connectors now receive only the attachment URL.
 - Rejected states remain hidden and respect the off debounce. Brief negative samples no longer cause repeated verification.
