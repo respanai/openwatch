@@ -1015,6 +1015,13 @@ func TestN16CloseDuringReconnectStopsCleanly(t *testing.T) {
 	}
 }
 
+func TestCreateStreamRejectsNullHoldSeconds(t *testing.T) {
+	var created openwatch.CreateStreamResponse
+	if err := json.Unmarshal([]byte(`{"id":"s","hold_seconds":null}`), &created); err == nil {
+		t.Fatal("null hold_seconds accepted")
+	}
+}
+
 func TestCreateStreamAcceptsDecimalHoldSeconds(t *testing.T) {
 	var created openwatch.CreateStreamResponse
 	if err := json.Unmarshal([]byte(`{"id":"s","ws_url":"ws://localhost","token":"mock","hold_seconds":1.9}`), &created); err != nil || created.HoldSeconds != 1.9 || created.ID != "s" {

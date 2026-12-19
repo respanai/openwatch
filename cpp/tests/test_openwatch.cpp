@@ -1362,6 +1362,17 @@ void test_shared_mock_server_scenarios() {
         }
     }
 
+    {
+        auto stream = client.connect(make_scenario_config("normal").dump());
+        for (uint64_t seq = 0; seq < 33; ++seq) {
+            OW_CHECK(stream.send_vp9(seq == 0 ? kf : delta) == seq);
+            auto result = stream.receive_result(3000);
+            OW_CHECK(result && result->seq == seq);
+        }
+        stream.close();
+        OW_CHECK(mock.inspect(stream.stream_id()).at("client_ack") == 33);
+    }
+
     // 1. normal (+ max_fps never drops VP9, concurrent senders, flush on close)
     {
         auto stream = client.connect(make_scenario_config("normal").dump());

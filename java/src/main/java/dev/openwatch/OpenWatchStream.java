@@ -640,7 +640,7 @@ public final class OpenWatchStream implements AutoCloseable {
                 }
             } else if (ev instanceof SendEnd se) {
                 endingLatch = se.done();
-                if (!writer.text(current.socket(), Protocol.encodeClientEnd())) {
+                if (!acknowledge(true) || !writer.text(current.socket(), Protocol.encodeClientEnd())) {
                     return writeFailed();
                 }
             } else if (ev == current.listener()) {
@@ -689,6 +689,14 @@ public final class OpenWatchStream implements AutoCloseable {
             return true;
         }
 
+        private boolean acknowledge(boolean force) {
+            long seq = clientAck();
+            if (seq <= lastSentAck || (!force && seq - lastSentAck < 32)) return true;
+            if (!writer.text(current.socket(), Protocol.encodeClientAck(seq))) return false;
+            lastSentAck = seq;
+            return true;
+        }
+
         @Override
         public void run() {
             try {
@@ -702,26 +710,16 @@ public final class OpenWatchStream implements AutoCloseable {
                         }
                         break;
                     }
-                    // Periodic client -> server ack every 1 second.
                     long now = System.nanoTime();
                     if (endingLatch == null && !isStopping() && !current.listener().heartbeat(current.socket(), now, writer)) {
                         if (!writeFailed()) break;
                         continue;
                     }
-                    if (endingLatch == null && (now - lastAckTickNanos >= ACK_INTERVAL_NANOS)) {
-                        lastAckTickNanos = now;
-                        long curAck;
-                        synchronized (stateLock) {
-                            curAck = log.replay.clientAck();
-                        }
-                        if (curAck > lastSentAck) {
-                            if (writer.text(current.socket(), Protocol.encodeClientAck(curAck))) {
-                                lastSentAck = curAck;
-                            } else {
-                                if (!writeFailed()) break;
-                                continue;
-                            }
-                        }
+                    boolean tick = now - lastAckTickNanos >= ACK_INTERVAL_NANOS;
+                    if (tick) lastAckTickNanos = now;
+                    if (!acknowledge(tick)) {
+                        if (!writeFailed()) break;
+                        continue;
                     }
 
                     if (closeInitiated && endDeadlineNanos - System.nanoTime() <= 0) {

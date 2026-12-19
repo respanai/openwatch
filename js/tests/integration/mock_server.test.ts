@@ -296,6 +296,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
 
     const info = await inspectStream(stream.streamId);
     expect(info.deleted).toBe(true);
+    expect(info.client_ack).toBe(4);
     expect(info.vp9_errors).toEqual([]);
     expect(info.out_of_order_seqs).toEqual([]);
     expect(info.duplicate_seqs).toEqual([]);

@@ -145,6 +145,7 @@ async fn mock_scenario_normal() {
     assert!(stream.last_error().is_none());
 
     let inspected = srv.inspect(&sid).await;
+    assert_eq!(inspected["client_ack"], 3);
     assert_eq!(inspected["vp9_errors"], json!([]));
     assert_eq!(inspected["out_of_order_seqs"], json!([]));
     assert_eq!(inspected["deleted"], json!(true));

@@ -379,7 +379,7 @@ struct LiveStream::Impl {
             bool tx_backpressured = (owner.ws && owner.ws->bufferedAmount() > MAX_WS_TX_BUFFER_BYTES);
 
             std::unique_lock<std::mutex> lk(owner.loop_mu);
-            auto wake_at = ending ? end_deadline : next_ack_at;
+            auto wake_at = ending ? std::min(end_deadline, next_ack_at) : next_ack_at;
             if (tx_backpressured && !owner.outbound.empty()) {
                 wake_at = std::min(wake_at, Clock::now() + std::chrono::milliseconds(20));
             }
@@ -527,23 +527,20 @@ struct LiveStream::Impl {
             return true;
         }
 
-        bool acknowledge() {
-            if (!ending && owner.ws && Clock::now() >= next_ack_at) {
-                next_ack_at = Clock::now() + std::chrono::seconds(ACK_INTERVAL_S);
-                uint64_t cur_ack = 0;
-                {
-                    std::lock_guard<std::mutex> slk(owner.shared_mu);
-                    cur_ack = owner.log.replay.client_ack();
-                }
-                if (cur_ack > last_sent_ack) {
-                    std::string ack_txt = nlohmann::json{
-                        {"type", "ack"},
-                        {"seq", cur_ack},
-                    }.dump();
-                    if (!owner.ws->sendText(ack_txt).success) return write_failed();
-                    last_sent_ack = cur_ack;
-                }
+        bool acknowledge(bool force) {
+            if (!owner.ws) return true;
+            const auto now = Clock::now();
+            const bool tick = now >= next_ack_at;
+            if (tick) next_ack_at = now + std::chrono::seconds(ACK_INTERVAL_S);
+            uint64_t seq;
+            {
+                std::lock_guard<std::mutex> lock(owner.shared_mu);
+                seq = owner.log.replay.client_ack();
             }
+            if (seq <= last_sent_ack || (!force && !tick && seq - last_sent_ack < 32)) return true;
+            const auto text = nlohmann::json{{"type", "ack"}, {"seq", seq}}.dump();
+            if (!owner.ws->sendText(text).success) return write_failed();
+            last_sent_ack = seq;
             return true;
         }
 
@@ -561,13 +558,14 @@ struct LiveStream::Impl {
                 }
                 if (!flush(send_budget)) return;
                 if (reconnecting) continue;
+                if (!acknowledge(trigger_end)) return;
+                if (reconnecting) continue;
                 if (trigger_end && !owner.ws->sendText(R"({"type":"end"})").success) {
                     write_failed();
                     return;
                 }
                 if (ending && Clock::now() >= end_deadline)
                     throw OpenWatchError(ErrorCode::Transport, "stream drain timed out");
-                if (!acknowledge()) return;
             }
         }
     };

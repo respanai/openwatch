@@ -134,11 +134,14 @@ func (w *streamWorker) write(cmd outboundCmd, deadline time.Time) error {
 	return w.conn.WriteMessage(websocket.BinaryMessage, payload)
 }
 
-func (w *streamWorker) sendEnd(deadline time.Time) error {
+func (w *streamWorker) sendControl(msg clientMsg, deadline time.Time) error {
+	if deadline.IsZero() {
+		deadline = time.Now().Add(defaultWSWriteTimeout)
+	}
 	if err := w.conn.SetWriteDeadline(deadline); err != nil {
 		return err
 	}
-	payload, err := json.Marshal(newClientEnd())
+	payload, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
@@ -208,7 +211,6 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 		s.results.close(termErr)
 	}()
 
-	var lastSentAck uint64
 	var endTimer *time.Timer
 	var endTimerC <-chan time.Time
 	var drainDeadline time.Time
@@ -233,6 +235,18 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 		}
 	}()
 
+	var lastSentAck uint64
+	acknowledge := func(force bool) error {
+		seq := s.ClientAck()
+		if seq <= lastSentAck || (!force && seq-lastSentAck < 32) {
+			return nil
+		}
+		if err := w.sendControl(newClientAck(seq), drainDeadline); err != nil {
+			return err
+		}
+		lastSentAck = seq
+		return nil
+	}
 	endCh := s.endReqCh
 	outbound := s.outbound
 	for {
@@ -242,8 +256,15 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 			}
 			continue
 		}
-		if endTimer != nil && outbound != nil && len(outbound) == 0 {
-			if err := w.sendEnd(drainDeadline); err != nil {
+		sendEnd := endTimer != nil && outbound != nil && len(outbound) == 0
+		if err := acknowledge(sendEnd); err != nil {
+			if !w.writeFailed(err, drainDeadline) {
+				return
+			}
+			continue
+		}
+		if sendEnd {
+			if err := w.sendControl(newClientEnd(), drainDeadline); err != nil {
 				w.writeFailed(err, drainDeadline)
 				return
 			}
@@ -260,25 +281,9 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 			return
 
 		case <-ackTicker.C:
-			if endTimer != nil {
-				continue
+			if err := acknowledge(true); err != nil && !w.writeFailed(err, drainDeadline) {
+				return
 			}
-			s.mu.Lock()
-			curAck := s.log.replay.ClientAck()
-			s.mu.Unlock()
-			if curAck > lastSentAck {
-				payload, err := json.Marshal(newClientAck(curAck))
-				if err == nil {
-					if err := writeWithDeadline(w.conn, websocket.TextMessage, payload); err != nil {
-						if !w.writeFailed(err, drainDeadline) {
-							return
-						}
-					} else {
-						lastSentAck = curAck
-					}
-				}
-			}
-
 		case <-pingTicker.C:
 			if endTimer != nil {
 				continue

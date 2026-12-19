@@ -378,6 +378,7 @@ class Stream:
                 raise ValueError("invalid hold_seconds")
             self.retry = ReconnectController(hold)
             self.last_ack = self.image_base = 0
+            self.ack_due = asyncio.Event()
             self.image_write_failed = False
             self.replay_request: tuple[int, float] | None = None
             self.unsent: _OutboundCmd | None = None
@@ -577,6 +578,8 @@ class Stream:
             if kind == "ended":
                 return False
             await stream._apply_message(kind, payload)
+            if stream.client_ack - self.last_ack >= 32:
+                self.ack_due.set()
             self.retry.progress(stream.client_ack, stream.server_ack)
             return None
 
@@ -604,6 +607,18 @@ class Stream:
             if not self.stream._closed:
                 self.stream._set_state("open")
 
+        async def _wait_for_ack(self) -> None:
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(self.stream._ack_interval_s):
+                    await self.ack_due.wait()
+
+        async def _acknowledge(self, ws: WebSocketConnection) -> None:
+            self.ack_due.clear()
+            ack = self.stream.client_ack
+            if ack > self.last_ack:
+                await ws.send_text(json.dumps({"type": "ack", "seq": ack}))
+                self.last_ack = ack
+
         async def _pump(self, ws: WebSocketConnection) -> bool:
             """Run one attachment. Retain any dequeued command that lost a race with disconnect."""
             inbox = SocketInbox(MAX_RESULT_QUEUE)
@@ -611,7 +626,7 @@ class Stream:
             reader = asyncio.create_task(self._read_socket(ws, inbox))
             delivery = asyncio.create_task(self._deliver(inbox))
             command: asyncio.Task[_OutboundCmd] | None = asyncio.create_task(self._next())
-            tick = asyncio.create_task(asyncio.sleep(self.stream._ack_interval_s))
+            tick = asyncio.create_task(self._wait_for_ack())
 
             async def finish_before_retry(error: Exception) -> bool:
                 # Never cancel a verifier halfway through applying an unacknowledged result.
@@ -664,6 +679,7 @@ class Stream:
                         command = None
                         if isinstance(cmd, _OutboundEnd):
                             try:
+                                await self._acknowledge(ws)
                                 await ws.send_text(json.dumps({"type": "end"}))
                             except Exception as exc:
                                 return await finish_before_retry(exc)
@@ -681,14 +697,11 @@ class Stream:
                                 return await finish_before_retry(exc)
                             command = asyncio.create_task(self._next())
                     if tick in done:
-                        ack = self.stream._log.replay.client_ack
-                        if ack > self.last_ack:
-                            try:
-                                await ws.send_text(json.dumps({"type": "ack", "seq": ack}))
-                            except Exception as exc:
-                                return await finish_before_retry(exc)
-                            self.last_ack = ack
-                        tick = asyncio.create_task(asyncio.sleep(self.stream._ack_interval_s))
+                        try:
+                            await self._acknowledge(ws)
+                        except Exception as exc:
+                            return await finish_before_retry(exc)
+                        tick = asyncio.create_task(self._wait_for_ack())
             except asyncio.CancelledError as exc:
                 # A cancelled verifier must not turn a failed result into clean EOF.
                 # Preserve cancellation of the worker itself, including drain timeouts.

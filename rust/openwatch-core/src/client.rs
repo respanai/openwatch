@@ -757,6 +757,8 @@ async fn run_ws_loop(
         }
 
         let mut write_failed = false;
+        let mut ack_due = false;
+        let mut send_end = false;
         tokio::select! {
             _ = tokio::time::sleep_until(read_deadline), if !ending => {
                 reconnecting = true;
@@ -765,18 +767,7 @@ async fn run_ws_loop(
                 next_ping = tokio::time::Instant::now() + PING_INTERVAL;
                 write_failed = !write_live(&mut ws, Message::Ping(Default::default()), &mut close_rx).await;
             }
-            _ = ack_interval.tick(), if !ending => {
-                let cur_ack = shared.lock().unwrap().log.replay.client_ack();
-                if cur_ack > last_sent_ack {
-                    if let Ok(txt) = serde_json::to_string(&ClientMsg::Ack { seq: cur_ack }) {
-                        if write_live(&mut ws, Message::Text(txt.into()), &mut close_rx).await {
-                            last_sent_ack = cur_ack;
-                        } else {
-                            write_failed = true;
-                        }
-                    }
-                }
-            }
+            _ = ack_interval.tick() => ack_due = true,
             _ = wait_for_close(&mut close_rx), if !ending && !cmd_rx.is_closed() => {
                 // Drain every accepted frame before recv() reports end of input.
                 cmd_rx.close();
@@ -795,9 +786,8 @@ async fn run_ws_loop(
                     }
                     None if close_rx.borrow().is_some() => {
                         ending = true;
-                        if let Ok(txt) = serde_json::to_string(&ClientMsg::End) {
-                            write_failed = !write_live(&mut ws, Message::Text(txt.into()), &mut close_rx).await;
-                        }
+                        send_end = true;
+                        ack_due = true;
                     }
                     None => break,
                 }
@@ -809,7 +799,10 @@ async fn run_ws_loop(
                 } else {
                     let peer_closed = matches!(incoming, Some(Ok(Message::Close(_))));
                     match session.on_message(incoming, &mut reconnect, ending || close_requested(&close_rx)) {
-                        Ok(delivery::Action::Continue) => {}
+                        Ok(delivery::Action::Continue) => {
+                            let ack = shared.lock().unwrap().log.replay.client_ack();
+                            ack_due = ack.saturating_sub(last_sent_ack) >= 32;
+                        }
                         Ok(delivery::Action::End) => {
                             if peer_closed && shared.lock().unwrap().log.has_pending(image_base, image_write_failed) {
                                 session.fail(OpenWatchError::Transport("closed with undelivered frames".into()));
@@ -821,6 +814,21 @@ async fn run_ws_loop(
                     }
                 }
             }
+        }
+        if ack_due {
+            let seq = shared.lock().unwrap().log.replay.client_ack();
+            if seq > last_sent_ack {
+                let text = serde_json::to_string(&ClientMsg::Ack { seq }).expect("numeric ack");
+                write_failed =
+                    !write_live(&mut ws, Message::Text(text.into()), &mut close_rx).await;
+                if !write_failed {
+                    last_sent_ack = seq;
+                }
+            }
+        }
+        if send_end && !write_failed {
+            let text = serde_json::to_string(&ClientMsg::End).expect("end message");
+            write_failed = !write_live(&mut ws, Message::Text(text.into()), &mut close_rx).await;
         }
         if write_failed {
             match session

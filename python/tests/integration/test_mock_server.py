@@ -134,6 +134,7 @@ async def test_mock_scenario_normal(mock_server_url: str, monkeypatch: pytest.Mo
         assert info["vp9_errors"] == []
         assert info["out_of_order_seqs"] == []
         assert info["received_seqs"] == [0, 1, 2, 3]
+        assert info["client_ack"] == 4
 
 
 @pytest.mark.asyncio

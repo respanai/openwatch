@@ -80,20 +80,7 @@ export class Stream {
       this.log.replay.applyServerAck(meta.initialServerAck);
     }
     this.bindSocket(ws);
-    this.ackTimer = setInterval(() => {
-      if (this._state !== "open" || this.#ws.readyState !== WebSocket.OPEN) {
-        return;
-      }
-      const cur = this.log.replay.clientAck;
-      if (cur > this.lastSentAck) {
-        try {
-          this.#ws.send(JSON.stringify({ type: "ack", seq: cur }));
-          this.lastSentAck = cur;
-        } catch {
-          // Ignore send errors on closing socket.
-        }
-      }
-    }, TIMEOUTS_S.ack_interval * 1000);
+    this.ackTimer = setInterval(() => this.acknowledge(), TIMEOUTS_S.ack_interval * 1000);
     this.ackTimer.unref?.();
   }
 
@@ -211,9 +198,7 @@ export class Stream {
   }
 
   private async doClose(drainTimeoutMs: number): Promise<void> {
-    this.clearAckTimer();
     this.clearDeliveryTimer();
-
     this.retry.cancel();
 
     if (
@@ -236,8 +221,10 @@ export class Stream {
           this.drainResolve = done;
           let failure = "stream drain timed out";
           try {
-            if (this.#ws.readyState === WebSocket.OPEN)
+            if (this.#ws.readyState === WebSocket.OPEN) {
+              this.acknowledge();
               this.#ws.send(JSON.stringify({ type: "end" }));
+            }
           } catch {
             // A failed send may race pending result and close events on this socket.
             drainTimeoutMs = Math.min(drainTimeoutMs, 100);
@@ -265,6 +252,18 @@ export class Stream {
       }
     } catch {
       // The socket may have closed during shutdown.
+    }
+  }
+
+  private acknowledge(): void {
+    if (this._state !== "open" && this._state !== "closing") return;
+    const seq = this.clientAck;
+    if (seq <= this.lastSentAck || this.#ws.readyState !== WebSocket.OPEN) return;
+    try {
+      this.#ws.send(JSON.stringify({ type: "ack", seq }));
+      this.lastSentAck = seq;
+    } catch {
+      // A peer close can race this write. Keep the cursor for the next tick or attach.
     }
   }
 
@@ -366,6 +365,7 @@ export class Stream {
         // forward-compatible — ignore valid JSON objects with unrecognized string type.
         return;
       }
+      if (this.clientAck - this.lastSentAck >= 32) this.acknowledge();
     } catch (err) {
       this.transitionFailed(
         err instanceof OpenWatchError ? err : new OpenWatchError(String(err), "fatal_protocol"),

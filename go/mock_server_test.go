@@ -462,7 +462,7 @@ func TestSharedMockServerScenarios(t *testing.T) {
 			t.Fatal("unfiltered stream derived state or events")
 		}
 		ins := ms.inspect(t, stream.ID())
-		if !ins.Deleted || len(ins.OutOfOrderSeqs) != 0 || len(ins.VP9Errors) != 0 {
+		if !ins.Deleted || ins.ClientAck != 5 || len(ins.OutOfOrderSeqs) != 0 || len(ins.VP9Errors) != 0 {
 			t.Fatalf("unexpected inspect: %+v", ins)
 		}
 	})

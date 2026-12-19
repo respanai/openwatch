@@ -44,13 +44,6 @@ func buildWSAttachURL(wsURL, token string, ack, imageBase, imageElapsedMS uint64
 	return u.String(), nil
 }
 
-func writeWithDeadline(conn *websocket.Conn, msgType int, data []byte) error {
-	if err := conn.SetWriteDeadline(time.Now().Add(defaultWSWriteTimeout)); err != nil {
-		return err
-	}
-	return conn.WriteMessage(msgType, data)
-}
-
 func configureWSKeepalive(conn *websocket.Conn, pongTimeout time.Duration) {
 	if pongTimeout <= 0 {
 		pongTimeout = defaultWSPongTimeout

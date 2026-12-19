@@ -218,6 +218,7 @@ class MockServerIntegrationTest {
 
         Map<String, Object> inspected = inspectStream(streamId);
         assertEquals(Boolean.TRUE, inspected.get("deleted"));
+        assertEquals(3L, Json.asLong(inspected.get("client_ack")));
         assertEquals(List.of(), inspected.get("out_of_order_seqs"));
         assertEquals(List.of(), inspected.get("vp9_errors"));
     }
