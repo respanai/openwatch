@@ -537,9 +537,9 @@ struct LiveStream::Impl {
                 std::lock_guard<std::mutex> lock(owner.shared_mu);
                 seq = owner.log.replay.client_ack();
             }
-            if (seq <= last_sent_ack || (!force && !tick && seq - last_sent_ack < 32)) return true;
+            if (seq <= last_sent_ack || (!force && !tick && seq - last_sent_ack < ACK_EVERY_RESULTS)) return true;
             const auto text = nlohmann::json{{"type", "ack"}, {"seq", seq}}.dump();
-            if (!owner.ws->sendText(text).success) return write_failed();
+            if (!owner.ws->sendText(text).success) return false;
             last_sent_ack = seq;
             return true;
         }
@@ -552,14 +552,25 @@ struct LiveStream::Impl {
                 size_t send_budget = 0;
                 bool trigger_end = false;
                 wait(incoming, send_budget, trigger_end);
+                bool ack_failed = false;
                 for (const auto& ev : incoming) {
                     if (!dispatch(ev)) return;
                     if (reconnecting) break;
+                    // Drain this batch before handling a failed ACK. A peer close
+                    // already in the inbox may explain the failed write.
+                    if (!ack_failed && !acknowledge(false)) ack_failed = true;
+                }
+                if (reconnecting) continue;
+                if (ack_failed) {
+                    if (!write_failed()) return;
+                    continue;
                 }
                 if (!flush(send_budget)) return;
                 if (reconnecting) continue;
-                if (!acknowledge(trigger_end)) return;
-                if (reconnecting) continue;
+                if (!acknowledge(trigger_end)) {
+                    if (!write_failed()) return;
+                    continue;
+                }
                 if (trigger_end && !owner.ws->sendText(R"({"type":"end"})").success) {
                     write_failed();
                     return;

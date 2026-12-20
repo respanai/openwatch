@@ -58,8 +58,6 @@ _CLOSE_CODES: dict[int, tuple[CloseAction, str]] = {
     4029: ("fatal_protocol", "protocol_error"),
     4503: ("fatal_protocol", "protocol_error"),
 }
-for _code in (1001, 1005, 1006, 1011, 1012, 1013):
-    _CLOSE_CODES[_code] = ("reconnect", "transport")
 
 
 def classify_close_code(code: int) -> CloseDisposition:

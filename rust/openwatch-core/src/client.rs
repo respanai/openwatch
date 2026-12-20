@@ -15,10 +15,10 @@ use crate::engine::{FilterEngine, FilterOptions, StreamEvent};
 use crate::error::{error_from_http, ErrorCode, OpenWatchError, Result};
 use crate::protocol::{
     classify_close_code, response_object, ClientMsg, CloseAction, CreateStreamResponse,
-    FrameResult, Kind, ServerMsg, StreamConfig, StreamState, StreamStatus, ACK_INTERVAL_S,
-    DEFAULT_BASE_URL, END_DRAIN_TIMEOUT_S, HTTP_REQUEST_TIMEOUT_S, HTTP_RETRY_STATUSES,
-    MAX_EVENT_QUEUE, MAX_OUTBOUND_QUEUE, MAX_RESULT_QUEUE, WS_CONNECT_TIMEOUT_S,
-    WS_PING_INTERVAL_S, WS_READ_TIMEOUT_S, WS_WRITE_TIMEOUT_S,
+    FrameResult, Kind, ServerMsg, StreamConfig, StreamState, StreamStatus, ACK_EVERY_RESULTS,
+    ACK_INTERVAL_S, DEFAULT_BASE_URL, END_DRAIN_TIMEOUT_S, HTTP_REQUEST_TIMEOUT_S,
+    HTTP_RETRY_STATUSES, MAX_EVENT_QUEUE, MAX_OUTBOUND_QUEUE, MAX_RESULT_QUEUE,
+    WS_CONNECT_TIMEOUT_S, WS_PING_INTERVAL_S, WS_READ_TIMEOUT_S, WS_WRITE_TIMEOUT_S,
 };
 use crate::replay_buffer::{BufferedFrame, ReplayBuffer};
 use crate::vp9::pack_vp9;
@@ -801,7 +801,7 @@ async fn run_ws_loop(
                     match session.on_message(incoming, &mut reconnect, ending || close_requested(&close_rx)) {
                         Ok(delivery::Action::Continue) => {
                             let ack = shared.lock().unwrap().log.replay.client_ack();
-                            ack_due = ack.saturating_sub(last_sent_ack) >= 32;
+                            ack_due = ack.saturating_sub(last_sent_ack) >= ACK_EVERY_RESULTS;
                         }
                         Ok(delivery::Action::End) => {
                             if peer_closed && shared.lock().unwrap().log.has_pending(image_base, image_write_failed) {

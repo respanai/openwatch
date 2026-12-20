@@ -238,7 +238,7 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 	var lastSentAck uint64
 	acknowledge := func(force bool) error {
 		seq := s.ClientAck()
-		if seq <= lastSentAck || (!force && seq-lastSentAck < 32) {
+		if seq <= lastSentAck || (!force && seq-lastSentAck < ackEveryResults) {
 			return nil
 		}
 		if err := w.sendControl(newClientAck(seq), drainDeadline); err != nil {

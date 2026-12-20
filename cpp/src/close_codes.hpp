@@ -5,35 +5,8 @@
 
 namespace openwatch {
 
-enum class CloseAction {
-    CleanEnd,
-    Reconnect,
-    FatalAuth,
-    FatalNotFound,
-    FatalConflict,
-    FatalProtocol,
-    FatalCredits,
-};
-
-inline CloseAction classify_close_code(int code) noexcept {
-    if (detail::retryable_close(code)) return CloseAction::Reconnect;
-    switch (code) {
-        case 1000:
-            return CloseAction::CleanEnd;
-        case 4001:
-            return CloseAction::FatalAuth;
-        case 4004:
-            return CloseAction::FatalNotFound;
-        case 4009:
-            return CloseAction::FatalConflict;
-        case 4400:
-            return CloseAction::FatalProtocol;
-        case 4402:
-            return CloseAction::FatalCredits;
-        default:
-            return CloseAction::FatalProtocol;
-    }
-}
+using detail::CloseAction;
+using detail::classify_close_code;
 
 inline bool is_retryable_close_code(int code) noexcept {
     return classify_close_code(code) == CloseAction::Reconnect;

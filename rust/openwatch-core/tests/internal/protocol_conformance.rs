@@ -369,6 +369,10 @@ fn verify_state_machine(spec: &Value) {
 
     let limits = spec["limits"].as_object().expect("limits object");
     assert_eq!(
+        limits["ack_every_results"],
+        crate::protocol::ACK_EVERY_RESULTS
+    );
+    assert_eq!(
         MAX_RESULT_QUEUE as u64,
         limits["max_result_queue"]
             .as_u64()

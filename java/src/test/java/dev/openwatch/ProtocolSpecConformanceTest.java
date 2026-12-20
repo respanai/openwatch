@@ -276,6 +276,7 @@ class ProtocolSpecConformanceTest {
         Map<String, Object> limits = Json.asMap(root.get("limits"));
         assertEquals(Json.asInt(limits.get("max_result_queue")), OpenWatchStream.MAX_RESULT_QUEUE, "max_result_queue");
         assertEquals(Json.asInt(limits.get("max_event_queue")), OpenWatchStream.MAX_EVENT_QUEUE, "max_event_queue");
+        assertEquals(Json.asInt(limits.get("ack_every_results")), OpenWatchStream.ACK_EVERY_RESULTS);
         assertEquals(Json.asInt(limits.get("max_outbound_queue")), OpenWatchStream.MAX_OUTBOUND_QUEUE, "max_outbound_queue");
 
         List<Long> retryStatuses = TestSupport.toLongList(Json.asList(root.get("http_retry_statuses")));

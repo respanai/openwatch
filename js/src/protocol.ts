@@ -98,13 +98,6 @@ export function classifyCloseCode(code: number): CloseAction {
   switch (code) {
     case 1000:
       return "clean_end";
-    case 1001:
-    case 1005:
-    case 1006:
-    case 1011:
-    case 1012:
-    case 1013:
-      return "reconnect";
     case 4001:
       return "fatal_auth";
     case 4004:

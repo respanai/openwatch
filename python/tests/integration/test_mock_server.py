@@ -1495,11 +1495,13 @@ async def test_invalid_stream_json_fails_before_request(invalid: object) -> None
 async def test_acks_every_32_results_and_once_more_before_end(mock_server_url: str) -> None:
     """The cursor is acked at 32 results without waiting for the timer, and flushed before end."""
     async with OpenWatch(api_key="test-key", base_url=mock_server_url) as client:
-        stream = await client.connect(questions=_default_questions(), ack_interval_s=30.0)
+        stream = await client.connect(
+            questions=_default_questions(), ack_interval_s=30.0, metadata={"scenario": "ack_burst"}
+        )
         await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
-        for _ in range(39):
+        for _ in range(99):
             await stream.send_vp9(synthetic_vp9_delta())
-        for seq in range(40):
+        for seq in range(100):
             res = await stream.receive(wait_s=3.0)
             assert res is not None
             assert res["seq"] == seq
@@ -1509,7 +1511,9 @@ async def test_acks_every_32_results_and_once_more_before_end(mock_server_url: s
     # N means "every result below N": the last result seq + 1.
     assert info["client_messages"] == [
         {"type": "ack", "seq": 32},
-        {"type": "ack", "seq": 40},
+        {"type": "ack", "seq": 64},
+        {"type": "ack", "seq": 96},
+        {"type": "ack", "seq": 100},
         {"type": "end"},
     ]
 

@@ -239,6 +239,7 @@ var ClassifyCloseCode = classifyCloseCode
 const DefaultHTTPRequestTimeout = defaultHTTPRequestTimeout
 const DefaultWSConnectTimeout = defaultWSConnectTimeout
 const DefaultEndDrainTimeout = defaultEndDrainTimeout
+const AckEveryResults = ackEveryResults
 const DefaultAckInterval = defaultAckInterval
 const MaxResultQueueSize = maxResultQueueSize
 const MaxEventQueueSize = maxEventQueueSize

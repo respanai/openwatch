@@ -566,6 +566,7 @@ void run_protocol_state_machine_spec(const fs::path& path) {
     OW_CHECK(openwatch::MAX_RESULT_QUEUE == limits.at("max_result_queue").get<size_t>());
     OW_CHECK(openwatch::MAX_EVENT_QUEUE == limits.at("max_event_queue").get<size_t>());
     OW_CHECK(openwatch::MAX_OUTBOUND_QUEUE == limits.at("max_outbound_queue").get<size_t>());
+    OW_CHECK(openwatch::ACK_EVERY_RESULTS == limits.at("ack_every_results").get<uint64_t>());
 
     // Verify HTTP retry statuses.
     for (int s : spec.at("http_retry_statuses").get<std::vector<int>>()) {
@@ -1363,14 +1364,20 @@ void test_shared_mock_server_scenarios() {
     }
 
     {
-        auto stream = client.connect(make_scenario_config("normal").dump());
-        for (uint64_t seq = 0; seq < 33; ++seq) {
+        auto stream = client.connect(make_scenario_config("ack_burst").dump());
+        for (uint64_t seq = 0; seq < 100; ++seq) {
             OW_CHECK(stream.send_vp9(seq == 0 ? kf : delta) == seq);
+        }
+        for (uint64_t seq = 0; seq < 100; ++seq) {
             auto result = stream.receive_result(3000);
             OW_CHECK(result && result->seq == seq);
         }
         stream.close();
-        OW_CHECK(mock.inspect(stream.stream_id()).at("client_ack") == 33);
+        auto messages = mock.inspect(stream.stream_id()).at("client_messages");
+        OW_CHECK(messages.size() == 5);
+        for (int i = 0; i < 3; ++i) OW_CHECK(messages.at(i).at("seq") == 32 * (i + 1));
+        OW_CHECK(messages.at(3).at("seq") == 100);
+        OW_CHECK(messages.at(4).at("type") == "end");
     }
 
     // 1. normal (+ max_fps never drops VP9, concurrent senders, flush on close)

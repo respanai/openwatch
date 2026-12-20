@@ -28,6 +28,7 @@
  *   - "cold_start_429": Returns HTTP 429 on first POST /v1/streams for a given cold_start_key, succeeds on second.
  *   - "one_time_token": Drops first WS with 1011 after 1 frame to force reconnect, then rejects reused token on second attach with 4001.
  *   - "ack_window_warning": Sends `{"type":"warning","reason":"ack_window_full",...}` after the first result, then continues as "normal".
+ *   - "ack_burst": Coalesces 100 result messages to exercise ACK batching.
  *   - "close_4408": Closes 4408 (no ack for 60 s) after 2 frames; clients must fail without reconnecting.
  *   - "unknown_close_once": Drops the first WebSocket with an unknown close code (4777) after 2 frames; clients must reattach.
  *
@@ -850,7 +851,18 @@ server.on("upgrade", (req, socket) => {
 
           if (shouldAnswer) {
             const answers = buildAnswers(rec.questions, seq, rec.scenario);
-            sendWsText(socket, conn, { type: "result", seq, answers, latency_ms: 3.5 });
+            const result = { type: "result", seq, answers, latency_ms: 3.5 };
+            if (rec.scenario === "ack_burst") {
+              // Coalesce 100 WebSocket messages into one TCP write.
+              if (seq === 0) sendWsText(socket, conn, { type: "warning", reason: "ack_window_full" });
+              (rec.burst ??= []).push(encodeWsFrame(0x1, Buffer.from(JSON.stringify(result))));
+              if (rec.burst.length === 100) {
+                safeWrite(socket, conn, Buffer.concat(rec.burst));
+                rec.burst = [];
+              }
+            } else {
+              sendWsText(socket, conn, result);
+            }
             if (rec.scenario === "ack_window_warning" && seq === 0) {
               sendWsText(socket, conn, { type: "warning", reason: "ack_window_full", acked: rec.clientAck, window: 64 });
             }

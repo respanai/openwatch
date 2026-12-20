@@ -30,6 +30,7 @@ from openwatch.protocol import (
 )
 from openwatch.send_log import SendLog
 from openwatch.transport import (
+    ACK_EVERY_RESULTS,
     ACK_INTERVAL_S,
     DEFAULT_HOLD_SECONDS,
     END_DRAIN_TIMEOUT_S,
@@ -345,6 +346,7 @@ def test_state_machine_spec_constants_and_states() -> None:
     limits = _STATE_MACHINE_SPEC["limits"]
     assert limits["max_result_queue"] == MAX_RESULT_QUEUE
     assert limits["max_event_queue"] == MAX_EVENT_QUEUE
+    assert limits["ack_every_results"] == ACK_EVERY_RESULTS
     assert limits["max_outbound_queue"] == MAX_OUTBOUND_QUEUE
 
     assert frozenset(_STATE_MACHINE_SPEC["http_retry_statuses"]) == HTTP_RETRY_STATUSES

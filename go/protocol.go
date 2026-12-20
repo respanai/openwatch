@@ -29,6 +29,7 @@ const (
 	defaultWSConnectTimeout   = 15 * time.Second
 	defaultEndDrainTimeout    = 5 * time.Second
 	defaultAckInterval        = 1 * time.Second
+	ackEveryResults           = 32
 	defaultWSWriteTimeout     = 10 * time.Second
 	defaultWSPingInterval     = 15 * time.Second
 	defaultWSPongTimeout      = 30 * time.Second

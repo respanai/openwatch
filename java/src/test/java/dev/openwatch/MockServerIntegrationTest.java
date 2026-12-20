@@ -240,6 +240,25 @@ class MockServerIntegrationTest {
     }
 
     @Test
+    void acknowledgesBatchesBeforeEnd() throws Exception {
+        String id;
+        try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
+             OpenWatchStream stream = client.connect(configFor("ack_burst", null))) {
+            id = stream.streamId();
+            stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
+            byte[] delta = Vp9Fixtures.syntheticDelta(new byte[]{2});
+            for (int i = 1; i < 100; i++) stream.sendVp9(delta);
+            for (int i = 0; i < 100; i++) assertEquals(i, stream.receiveResult(5000).orElseThrow().seq());
+        }
+        assertEquals(List.of(
+                Map.of("type", "ack", "seq", 32L),
+                Map.of("type", "ack", "seq", 64L),
+                Map.of("type", "ack", "seq", 96L),
+                Map.of("type", "ack", "seq", 100L),
+                Map.of("type", "end")), inspectStream(id).get("client_messages"));
+    }
+
+    @Test
     void ackTimeoutKeepsReasonAndNeverReattaches() throws Exception {
         try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
              OpenWatchStream stream = client.connect(configFor("close_4408", null))) {

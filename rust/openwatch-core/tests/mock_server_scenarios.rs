@@ -252,6 +252,40 @@ async fn image_drop_once() {
 }
 
 #[tokio::test]
+async fn acknowledges_batches_before_end() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let stream = client
+        .connect(
+            scenario_config("ack_burst", door_question(), vec![]),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    stream
+        .send_vp9(synthetic_vp9_keyframe(640, 480, &[1]))
+        .unwrap();
+    for _ in 1..100 {
+        stream.send_vp9(synthetic_vp9_delta(&[2])).unwrap();
+    }
+    for seq in 0..100 {
+        let result = stream
+            .receive_result(Some(Duration::from_secs(5)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.seq, seq);
+    }
+    stream.close().await.unwrap();
+    assert_eq!(
+        srv.inspect(stream.stream_id()).await["client_messages"],
+        json!([
+           {"type":"ack","seq":32},{"type":"ack","seq":64},{"type":"ack","seq":96},{"type":"ack","seq":100},{"type":"end"}
+        ])
+    );
+}
+
+#[tokio::test]
 async fn ack_timeout_keeps_reason_and_never_reattaches() {
     let srv = SharedMockServer::start();
     let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();

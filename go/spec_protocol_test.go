@@ -430,6 +430,7 @@ func runSpecStateMachine(t *testing.T, raw []byte) {
 			MaxResultQueue   int `json:"max_result_queue"`
 			MaxEventQueue    int `json:"max_event_queue"`
 			MaxOutboundQueue int `json:"max_outbound_queue"`
+			AckEveryResults  int `json:"ack_every_results"`
 		} `json:"limits"`
 		HTTPRetryStatuses []int `json:"http_retry_statuses"`
 		Transitions       []struct {
@@ -471,6 +472,9 @@ func runSpecStateMachine(t *testing.T, raw []byte) {
 	}
 	if openwatch.MaxEventQueueSize != spec.Limits.MaxEventQueue {
 		t.Errorf("MaxEventQueueSize = %d, want %d", openwatch.MaxEventQueueSize, spec.Limits.MaxEventQueue)
+	}
+	if openwatch.AckEveryResults != spec.Limits.AckEveryResults {
+		t.Errorf("AckEveryResults = %d, want %d", openwatch.AckEveryResults, spec.Limits.AckEveryResults)
 	}
 	if openwatch.MaxOutboundQueueSize != spec.Limits.MaxOutboundQueue {
 		t.Errorf("MaxOutboundQueueSize = %d, want %d", openwatch.MaxOutboundQueueSize, spec.Limits.MaxOutboundQueue)

@@ -24,6 +24,7 @@ public final class OpenWatchStream implements AutoCloseable {
     static final int MAX_EVENT_QUEUE = 1024;
     static final int MAX_OUTBOUND_QUEUE = 1024;
     static final long ACK_INTERVAL_SECONDS = 1L;
+    static final int ACK_EVERY_RESULTS = 32;
     static final long END_DRAIN_TIMEOUT_SECONDS = 5L;
 
     private static final long ACK_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(ACK_INTERVAL_SECONDS);
@@ -691,7 +692,7 @@ public final class OpenWatchStream implements AutoCloseable {
 
         private boolean acknowledge(boolean force) {
             long seq = clientAck();
-            if (seq <= lastSentAck || (!force && seq - lastSentAck < 32)) return true;
+            if (seq <= lastSentAck || (!force && seq - lastSentAck < ACK_EVERY_RESULTS)) return true;
             if (!writer.text(current.socket(), Protocol.encodeClientAck(seq))) return false;
             lastSentAck = seq;
             return true;

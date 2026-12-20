@@ -22,6 +22,7 @@ pub const WS_READ_TIMEOUT_S: u64 = 30;
 pub const WS_WRITE_TIMEOUT_S: u64 = 10;
 pub const END_DRAIN_TIMEOUT_S: u64 = 5;
 pub const ACK_INTERVAL_S: u64 = 1;
+pub(crate) const ACK_EVERY_RESULTS: u64 = 32;
 pub const DEFAULT_HOLD_SECONDS: u64 = 60;
 pub const MAX_RESULT_QUEUE: usize = 1024;
 pub const MAX_EVENT_QUEUE: usize = 1024;

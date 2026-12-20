@@ -89,12 +89,16 @@ func startSharedMockServer(t *testing.T) *sharedMockServer {
 }
 
 type mockInspect struct {
-	DeleteAttempts             int      `json:"delete_attempts"`
-	ID                         string   `json:"id"`
-	Scenario                   string   `json:"scenario"`
-	AttachCount                int      `json:"attach_count"`
-	ServerAck                  uint64   `json:"server_ack"`
-	AttachAcks                 []uint64 `json:"attach_acks"`
+	DeleteAttempts int      `json:"delete_attempts"`
+	ID             string   `json:"id"`
+	Scenario       string   `json:"scenario"`
+	AttachCount    int      `json:"attach_count"`
+	ServerAck      uint64   `json:"server_ack"`
+	AttachAcks     []uint64 `json:"attach_acks"`
+	ClientMessages []struct {
+		Type string `json:"type"`
+		Seq  uint64 `json:"seq"`
+	} `json:"client_messages"`
 	ClientAck                  uint64   `json:"client_ack"`
 	ReceivedSeqs               []uint64 `json:"received_seqs"`
 	DuplicateSeqs              []uint64 `json:"duplicate_seqs"`
@@ -498,7 +502,44 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		}
 	})
 
+	t.Run("ack_burst", func(t *testing.T) {
+		ms.reset(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		s, err := newClient(t).Connect(ctx, scenarioCfg("ack_burst", nil), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 100; i++ {
+			frame := delta
+			if i == 0 {
+				frame = kf
+			}
+			if _, err = s.SendVP9(frame); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := uint64(0); i < 100; i++ {
+			r, err := s.ReceiveResult(ctx)
+			if err != nil || r.Seq != i {
+				t.Fatalf("result %d: %v %v", i, r, err)
+			}
+		}
+		if err = s.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		messages := ms.inspect(t, s.ID()).ClientMessages
+		if len(messages) != 5 || messages[4].Type != "end" {
+			t.Fatalf("unexpected messages: %v", messages)
+		}
+		for i, seq := range []uint64{32, 64, 96, 100} {
+			if messages[i].Type != "ack" || messages[i].Seq != seq {
+				t.Fatalf("unexpected ack: %v", messages)
+			}
+		}
+	})
 	t.Run("close_4408", func(t *testing.T) {
+		ms.reset(t)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		stream, err := newClient(t).Connect(ctx, scenarioCfg("close_4408", nil), nil)

@@ -895,20 +895,22 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   it("acks every 32 results without waiting for the timer, and once more before end", async () => {
     const stream = await new OpenWatch({ apiKey: "test-key", baseUrl }).connect({
       questions: [{ id: "door", text: "open?", type: "yes_no" }],
+      metadata: { scenario: "ack_burst" },
     });
     stream.sendVp9(kf);
-    for (let i = 1; i < 40; i += 1) stream.sendVp9(delta);
-    for (let seq = 0; seq < 40; seq += 1) {
+    for (let i = 1; i < 100; i += 1) stream.sendVp9(delta);
+    for (let seq = 0; seq < 100; seq += 1) {
       expect((await stream.receive(3000))?.seq).toBe(seq);
     }
-    // Closing well inside the 1 s timer leaves only the 32-result ack and the final one.
     await stream.close();
     expect(stream.error).toBeNull();
     const info = await inspectStream(stream.streamId);
     // N means "every result below N": the last result seq + 1.
     expect(info.client_messages).toEqual([
       { type: "ack", seq: 32 },
-      { type: "ack", seq: 40 },
+      { type: "ack", seq: 64 },
+      { type: "ack", seq: 96 },
+      { type: "ack", seq: 100 },
       { type: "end" },
     ]);
   });

@@ -7,6 +7,8 @@
 
 namespace openwatch {
 
+constexpr uint64_t ACK_EVERY_RESULTS = 32;
+
 OpenWatchError error_from_http(int status, const std::string& body);
 
 inline ErrorCode error_code_from_api(const std::string& code, std::optional<int> status = std::nullopt) {

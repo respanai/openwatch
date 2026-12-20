@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import time
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -123,7 +124,8 @@ class Stream:
         self._log = SendLog(replay)
         self._dropped_frames: dict[str, int] = {}
         self._ws_connect = ws_connect
-        self._ack_interval_s = max(0.05, float(ack_interval_s))
+        # Keep custom intervals safely below the gateway's 60-second ACK timeout.
+        self._ack_interval_s = min(30.0, max(0.05, float(ack_interval_s)))
         self._ws_connect_timeout_s = max(0.05, float(ws_connect_timeout_s))
         self._max_fps = max_fps
         self._last_paced: float | None = None
@@ -376,7 +378,9 @@ class Stream:
         def __init__(self, stream: Stream) -> None:
             self.stream = stream
             self.retry = ReconnectController(stream._created.hold_seconds)
-            self.last_ack = self.image_base = 0
+            self.ack_cursor = self.image_base = 0
+            # Delivery may finish several batches before the socket writer runs.
+            self.ack_batches: deque[int] = deque(maxlen=MAX_RESULT_QUEUE // ACK_EVERY_RESULTS)
             self.ack_due = asyncio.Event()
             self.image_write_failed = False
             self.replay_request: tuple[int, float] | None = None
@@ -437,6 +441,10 @@ class Stream:
                 except Exception:
                     continue
 
+                # The attach URL already carried this result cursor.
+                self.ack_batches.clear()
+                self.ack_due.clear()
+                self.ack_cursor = self.stream.client_ack
                 self.replay_request = ack_seq, deadline
                 return new_ws
             if self.stream._closed:
@@ -573,7 +581,9 @@ class Stream:
             if kind == "ended":
                 return False
             await stream._apply_message(kind, payload)
-            if stream.client_ack - self.last_ack >= ACK_EVERY_RESULTS:
+            if stream.client_ack - self.ack_cursor >= ACK_EVERY_RESULTS:
+                self.ack_cursor = stream.client_ack
+                self.ack_batches.append(self.ack_cursor)
                 self.ack_due.set()
             self.retry.progress(stream.client_ack, stream.server_ack)
             return None
@@ -609,10 +619,13 @@ class Stream:
 
         async def _acknowledge(self, ws: WebSocketConnection) -> None:
             self.ack_due.clear()
-            ack = self.stream.client_ack
-            if ack > self.last_ack:
+            batches = list(self.ack_batches)
+            self.ack_batches.clear()
+            if self.stream.client_ack > self.ack_cursor:
+                self.ack_cursor = self.stream.client_ack
+                batches.append(self.ack_cursor)
+            for ack in batches:
                 await ws.send_text(json.dumps({"type": "ack", "seq": ack}))
-                self.last_ack = ack
 
         async def _pump(self, ws: WebSocketConnection) -> bool:
             """Run one attachment. Retain any dequeued command that lost a race with disconnect."""
