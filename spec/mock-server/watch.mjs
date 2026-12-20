@@ -246,5 +246,7 @@ export function relayPacket(packet, encoding, rec, answers, send, reject) {
     if (rec.model === "mock:delayed") setTimeout(() => send(result), 30);
     else send(result);
   }
-  send({ type: "input_ack", next: rec.inputNext });
+  // The two-segment test must send both units before receiving any credit.
+  if (rec.model !== "mock:window" || rec.inputNext % 2 === 0)
+    send({ type: "input_ack", next: rec.inputNext });
 }

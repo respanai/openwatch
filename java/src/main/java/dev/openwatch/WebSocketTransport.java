@@ -158,7 +158,11 @@ final class WebSocketTransport {
         return url.toString();
     }
 
-    record Attachment(WebSocket socket, long ack, StreamListener listener) implements AutoCloseable {
+    record Attachment(WebSocket socket, long ack, StreamListener listener, InputWindow window) implements AutoCloseable {
+        Attachment(WebSocket socket, long ack, StreamListener listener) {
+            this(socket, ack, listener, null);
+        }
+
         // A failed transport must not spend the reconnect budget flushing a close frame.
         void discard() {
             listener.dispose();
@@ -220,7 +224,8 @@ final class WebSocketTransport {
                                 throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
                                         "gateway did not accept " + encoding);
                             }
-                            Attachment attachment = new Attachment(ws, message.requireAck(), listener);
+                            Attachment attachment = new Attachment(ws, message.requireAck(), listener,
+                                    encoding == null ? null : InputWindow.negotiate(message.fields()));
                             accepted = true;
                             return attachment;
                         }

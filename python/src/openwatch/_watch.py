@@ -66,6 +66,52 @@ class WatchGateway:
     cleanup: Callable[[str], Awaitable[None]]
 
 
+class _InputWindow:
+    """Keep only sizes in flight. Result ACKs have an independent cursor."""
+
+    def __init__(self, ack: dict[str, Any]) -> None:
+        if "input_window" not in ack and "input_window_bytes" not in ack:
+            self.units, self.limit = 1, MAX_UNIT
+        else:
+            units, limit = ack.get("input_window"), ack.get("input_window_bytes")
+            if (
+                type(units) is not int
+                or not 1 <= units <= 32
+                or type(limit) is not int
+                or not MAX_UNIT <= limit <= 2 * MAX_UNIT
+            ):
+                raise invalid("invalid relay input window")
+            self.units, self.limit = units, limit
+        self._sizes: list[int] = []
+        self._sent = self._used = 0
+
+    @property
+    def empty(self) -> bool:
+        return not self._sizes
+
+    @property
+    def full(self) -> bool:
+        return len(self._sizes) == self.units or self._used == self.limit
+
+    def reserve(self, size: int) -> int | None:
+        if not 0 < size <= MAX_UNIT:
+            raise bad("invalid input size")
+        if self.full or self._used + size > self.limit:
+            return None
+        self._sizes.append(size)
+        self._used += size
+        self._sent += 1
+        return self._sent - 1
+
+    def acknowledge(self, cursor: object) -> None:
+        last = self._sent - len(self._sizes)
+        if type(cursor) is not int or not last < cursor <= self._sent:
+            raise invalid("invalid input ACK")
+        count = cursor - last
+        self._used -= sum(self._sizes[:count])
+        del self._sizes[:count]
+
+
 async def _relay(
     client: OpenWatch,
     first: Unit,
@@ -74,7 +120,7 @@ async def _relay(
     results: Results,
     gateway: WatchGateway,
 ) -> AsyncGenerator[dict[str, Any]]:
-    """One outstanding compressed input. Output ACKs have their own cursor."""
+    """Forward compressed units within the negotiated frame and payload limits."""
     creds = StreamCredentials(await client.create_stream(config))
     ws = None
     try:
@@ -95,20 +141,32 @@ async def _relay(
             raise OpenWatchError(
                 "gateway does not accept " + first.encoding, code="unsupported_encoding"
             )
-        # One unit in flight. Keep consuming late results even while the
-        # camera pauses or the next playlist segment is still downloading.
-        index = 0
-        sending: asyncio.Future[Unit | bytes | Path | None] | None = (
-            asyncio.get_running_loop().create_future()
-        )
-        sending.set_result(first)
+        window = _InputWindow(ack)
+        pending: Unit | None = first
+        reading: asyncio.Future[Unit | bytes | Path | None] | None = None
         receiving = asyncio.create_task(ws.recv())
-        ending = False
+        ending = eof = False
         try:
             while True:
+                if pending is not None:
+                    index = window.reserve(len(pending.data))
+                    if index is not None:
+                        async with asyncio.timeout(30):
+                            await ws.send_bytes(
+                                struct.pack(">QQB", index, pending.timestamp, pending.flags)
+                                + pending.data
+                            )
+                        pending = None
+                # At most one read ahead, including a unit blocked on byte credit.
+                if not eof and reading is None and pending is None and not window.full:
+                    reading = asyncio.ensure_future(anext(source, None))
+                if eof and window.empty and not ending:
+                    ending = True
+                    async with asyncio.timeout(30):
+                        await ws.send_text('{"type":"end"}')
                 waiting: set[asyncio.Future[Any]] = {receiving}
-                if sending is not None:
-                    waiting.add(sending)
+                if reading is not None:
+                    waiting.add(reading)
                 async with asyncio.timeout(30):
                     ready, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
                 if receiving in ready:
@@ -118,41 +176,25 @@ async def _relay(
                             raise invalid("premature end of stream")
                         return
                     if msg.get("type") == "input_ack":
-                        if (
-                            sending is not None
-                            or ending
-                            or type(msg.get("next")) is not int
-                            or msg.get("next") != index
-                        ):
-                            raise invalid("invalid input ACK")
-                        sending = asyncio.ensure_future(anext(source, None))
+                        window.acknowledge(msg.get("next"))
                     elif kind == "result":
                         async with asyncio.timeout(30):
                             await ws.send_text(json.dumps({"type": "ack", "seq": results.next}))
                         yield msg
                     receiving = asyncio.create_task(ws.recv())
-                if sending is not None and sending in ready:
-                    item = sending.result()
-                    sending = None
-                    async with asyncio.timeout(30):
-                        if item is None:
-                            ending = True
-                            await ws.send_text('{"type":"end"}')
-                        else:
-                            if (
-                                not isinstance(item, Unit)
-                                or item.encoding != first.encoding
-                                or not 0 < len(item.data) <= MAX_UNIT
-                            ):
-                                raise bad("invalid or changing stream format")
-                            await ws.send_bytes(
-                                struct.pack(">QQB", index, item.timestamp, item.flags) + item.data
-                            )
-                            index += 1
+                if reading is not None and reading in ready:
+                    item = reading.result()
+                    reading = None
+                    if item is None:
+                        eof = True
+                    elif not isinstance(item, Unit) or item.encoding != first.encoding:
+                        raise bad("invalid or changing stream format")
+                    else:
+                        pending = item
         finally:
             tasks: list[asyncio.Future[Any]] = [receiving]
-            if sending is not None:
-                tasks.append(sending)
+            if reading is not None:
+                tasks.append(reading)
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)

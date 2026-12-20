@@ -315,7 +315,9 @@ final class Watch {
         private final WebSocketTransport.Attachment link;
         private final WebSocketTransport.Writer writer = new WebSocketTransport.Writer();
         private final Thread receiver;
-        private long index, acknowledged;
+        private final Thread acknowledger;
+        private long pendingAck;
+        private final InputWindow window;
         private boolean ending, stopped;
         private Throwable failure;
 
@@ -337,25 +339,83 @@ final class Watch {
                 client.deleteStreamBestEffort(id);
                 throw failure;
             }
+            window = link.window();
             receiver = new Thread(this::receive, "openwatch-relay");
             receiver.setDaemon(true);
+            acknowledger = new Thread(this::sendAcks, "openwatch-relay-acks");
+            acknowledger.setDaemon(true);
             receiver.start();
+            acknowledger.start();
         }
 
-        synchronized boolean send(byte[] bytes, long pts, int flags) throws IOException, InterruptedException {
-            if (stopped) return check();
+        boolean send(byte[] bytes, long pts, int flags) throws IOException, InterruptedException {
             if (bytes.length == 0 || bytes.length > LIMIT) throw new IOException("invalid segment size");
-            var packet = ByteBuffer.allocate(17 + bytes.length).putLong(index++).putLong(pts).put((byte)flags).put(bytes);
-            if (!writer.binary(link.socket(), packet.array())) throw new IOException("segment send failed");
-            return awaitProgress();
+            long sequence;
+            synchronized (this) {
+                if (!awaitCapacity(() -> window.fits(bytes.length))) return false;
+                sequence = window.reserve(bytes.length);
+            }
+            var packet = ByteBuffer.allocate(17 + bytes.length).putLong(sequence)
+                    .putLong(pts).put((byte)flags).put(bytes);
+            // The JDK allows only one pending data write. Serialize writes separately
+            // so a blocked socket never prevents input ACKs or cancellation.
+            boolean sent;
+            synchronized (writer) {
+                sent = writer.binary(link.socket(), packet.array());
+            }
+            return checkWrite(sent);
         }
 
-        synchronized void finish() throws IOException, InterruptedException {
-            if (!stopped) {
+        void finish() throws IOException, InterruptedException {
+            synchronized (this) {
+                if (!awaitCapacity(window::empty)) return;
                 ending = true;
-                if (!writer.text(link.socket(), Protocol.encodeClientEnd())) throw new IOException("end send failed");
             }
-            awaitProgress();
+            boolean sent;
+            synchronized (writer) {
+                sent = writer.text(link.socket(), Protocol.encodeClientEnd());
+            }
+            synchronized (this) {
+                if (!checkWrite(sent)) return;
+                // The receiver enforces an idle deadline even during long final drains.
+                while (!stopped) wait();
+                check();
+            }
+        }
+
+        private synchronized boolean checkWrite(boolean sent) throws IOException, InterruptedException {
+            if (!sent) {
+                long deadline = System.nanoTime() + Duration.ofMillis(100).toNanos();
+                while (!stopped && deadline > System.nanoTime())
+                    java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(this, deadline - System.nanoTime());
+                if (check()) throw new IOException("relay write failed");
+                return false;
+            }
+            return check();
+        }
+
+        // Only the newest cumulative ACK matters. Keep the receiver free to read
+        // credits, errors and cancellation while a binary write owns the socket.
+        private void sendAcks() {
+            try {
+                for (;;) {
+                    long seq;
+                    synchronized (this) {
+                        while (pendingAck == 0 && !stopped) wait();
+                        if (stopped) return;
+                        seq = pendingAck;
+                        pendingAck = 0;
+                    }
+                    synchronized (writer) {
+                        if (!writer.text(link.socket(), Protocol.encodeClientAck(seq))) {
+                            link.listener().onError(link.socket(), new IOException("result ack failed"));
+                            return;
+                        }
+                    }
+                }
+            } catch (InterruptedException close) {
+                Thread.currentThread().interrupt();
+            }
         }
 
         private synchronized boolean check() throws IOException {
@@ -366,18 +426,17 @@ final class Watch {
             return !stopped;
         }
 
-        private boolean awaitProgress() throws IOException, InterruptedException {
-            long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
-            while (!stopped && (ending || acknowledged != index)) {
-                // The receiver already enforces an idle deadline on every
-                // message. A long, active final drain may exceed one minute.
-                if (ending) {
-                    wait();
-                    continue;
+        // Reset the idle deadline only when an input ACK has actually freed credit.
+        private boolean awaitCapacity(java.util.function.BooleanSupplier available)
+                throws IOException, InterruptedException {
+            while (!stopped && !available.getAsBoolean()) {
+                int pending = window.pending();
+                long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+                while (!stopped && window.pending() == pending) {
+                    long remaining = deadline - System.nanoTime();
+                    if (remaining <= 0) throw new IOException("relay input ack timed out");
+                    java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(this, remaining);
                 }
-                long remaining = deadline - System.nanoTime();
-                if (remaining <= 0) throw new IOException("relay timed out");
-                java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(this, remaining);
             }
             return check();
         }
@@ -393,18 +452,16 @@ final class Watch {
                     switch (message.type()) {
                         case "input_ack" -> {
                             synchronized (this) {
-                                if (acknowledged == index || !Long.valueOf(index).equals(Json.asLong(message.fields().get("next"))))
-                                    throw new IOException("unexpected input ack");
-                                acknowledged = index;
+                                window.acknowledge(message.fields().get("next"));
                                 notifyAll();
                             }
                         }
                         case "result", "dropped" -> {
                             if (!deliver(message)) return;
                             Long seq = Json.asLong(message.fields().get("seq"));
-                            synchronized (this) {
-                                if (seq != null && !writer.text(link.socket(), Protocol.encodeClientAck(seq + 1)))
-                                    throw new IOException("result ack failed");
+                            if (seq != null) synchronized (this) {
+                                pendingAck = Math.max(pendingAck, seq + 1);
+                                notifyAll();
                             }
                         }
                         case "ended" -> {
@@ -422,6 +479,7 @@ final class Watch {
                 synchronized (this) {
                     failure = error;
                     stopped = true;
+                    writer.beginDrain(System.nanoTime());
                     notifyAll();
                 }
                 if (source != null) {
@@ -433,11 +491,14 @@ final class Watch {
 
         public void close() {
             receiver.interrupt();
+            acknowledger.interrupt();
             link.close();
             boolean interrupted = false;
-            while (receiver.isAlive()) {
-                try { receiver.join(); }
-                catch (InterruptedException e) { interrupted = true; }
+            for (Thread thread : new Thread[]{receiver, acknowledger}) {
+                while (thread.isAlive()) {
+                    try { thread.join(); }
+                    catch (InterruptedException e) { interrupted = true; }
+                }
             }
             if (interrupted) Thread.currentThread().interrupt();
             client.deleteStreamBestEffort(id);

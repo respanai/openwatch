@@ -1480,3 +1480,31 @@ async fn watch_images() {
         .unwrap();
     assert_eq!(n, 5, "GIF should use video upload");
 }
+
+#[tokio::test]
+async fn watch_input_window() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let source = format!("{}/source/live.m3u8", srv.url());
+    for model in ["mock:window", "mock:single", "mock:bad-window"] {
+        let mut config = scenario_config("normal", door_question(), vec![]);
+        config.model = model.into();
+        let mut n = 0;
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(4),
+            client.watch(&source, config, |_| {
+                n += 1;
+                true
+            }),
+        )
+        .await
+        .expect("window stalled");
+        if model == "mock:bad-window" {
+            assert!(matches!(outcome, Err(OpenWatchError::Protocol(_))));
+            assert_eq!(n, 0);
+        } else {
+            outcome.unwrap();
+            assert_eq!(n, 2, "{model}");
+        }
+    }
+}

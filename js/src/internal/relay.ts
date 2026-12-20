@@ -8,9 +8,63 @@ import type { OpenWatch } from "../api.js";
 
 type RelayEvent = MessageEvent | { packet: Packet | undefined };
 
+/** Retain only sizes, never payloads. Input credits are independent of result ACKs. */
+export class InputWindow {
+  readonly #units: number;
+  readonly #bytes: number;
+  readonly #sizes: number[] = [];
+  #sent = 0;
+  #used = 0;
+
+  constructor({ input_window: units, input_window_bytes: bytes }: Record<string, unknown>) {
+    if (units === undefined && bytes === undefined) {
+      this.#units = 1;
+      this.#bytes = maxSegment;
+      return;
+    }
+    if (
+      typeof units !== "number" ||
+      !Number.isInteger(units) ||
+      units < 1 ||
+      units > 32 ||
+      typeof bytes !== "number" ||
+      !Number.isInteger(bytes) ||
+      bytes < maxSegment ||
+      bytes > 2 * maxSegment
+    )
+      invalid("Invalid relay input window");
+    this.#units = units;
+    this.#bytes = bytes;
+  }
+  get empty() {
+    return !this.#sizes.length;
+  }
+  get full() {
+    return this.#sizes.length === this.#units || this.#used === this.#bytes;
+  }
+  reserve(size: number) {
+    if (!size || size > maxSegment) invalid("Invalid relay packet");
+    if (this.full || this.#used + size > this.#bytes) return;
+    this.#sizes.push(size);
+    this.#used += size;
+    return this.#sent++;
+  }
+  acknowledge(next: unknown) {
+    const last = this.#sent - this.#sizes.length;
+    if (
+      typeof next !== "number" ||
+      !Number.isSafeInteger(next) ||
+      next <= last ||
+      next > this.#sent
+    )
+      invalid("Invalid relay acknowledgement");
+    for (const size of this.#sizes.splice(0, next - last)) this.#used -= size;
+  }
+}
+
 function pack(packet: Packet, index: number) {
   const { bytes, pts, flags } = packet;
-  if (!bytes.length || bytes.length > maxSegment) invalid("Invalid relay packet");
+
   const wire = new Uint8Array(17 + bytes.length);
   const header = new DataView(wire.buffer);
   header.setBigUint64(0, BigInt(index));
@@ -50,7 +104,7 @@ export async function* relay(
       attachWsUrl(session.ws_url, session.token, 0) +
       "&" +
       new URLSearchParams({ encoding, res: String(res), fps: String(fps) }).toString();
-    ws = await openWebSocketAndAwaitAck(
+    const { socket, window } = await openWebSocketAndAwaitAck(
       url,
       gateway.handshake,
       (socket, ack, msg) => {
@@ -63,38 +117,30 @@ export async function* relay(
         socket.addEventListener("error", () =>
           inbox.close(new OpenWatchError("Relay transport error", "transport_error")),
         );
-        return socket;
+        return { socket, window: new InputWindow(msg) };
       },
       undefined,
       signal,
     );
-    let endSent = false;
-    let next = 0,
-      waiting = false;
-    inbox.push({ packet: first });
+    ws = socket;
+    let pending: Packet | undefined = first;
+    let reading = false,
+      eof = false,
+      endSent = false;
     for (;;) {
       signal.throwIfAborted();
-      const event = await inbox.receive(gateway.timeout);
-      signal.throwIfAborted();
-      if (!event) return;
-      if ("packet" in event) {
-        if (!event.packet) {
-          endSent = true;
-          ws.send(JSON.stringify({ type: "end" }));
-        } else {
-          if (event.packet.encoding !== encoding) invalid("Source changed codec");
-          waiting = true;
-          ws.send(pack(event.packet, next++));
+      if (pending) {
+        if (pending.encoding !== encoding) invalid("Source changed codec");
+        const index = window.reserve(pending.bytes.length);
+        if (index !== undefined) {
+          ws.send(pack(pending, index));
+          pending = undefined;
         }
-        continue;
       }
-      if (typeof event.data !== "string") invalid("Expected a relay message");
-      const msg = parseServerMessage(event.data);
-      if (msg.type === "input_ack") {
-        if (!waiting || msg.next !== next) invalid("Invalid relay acknowledgement");
-        waiting = false;
-        // Only one source read may be pending. A stalled camera must not
-        // withhold results or a terminal message from the gateway.
+      // Keep at most one read ahead, including a packet waiting on byte credit.
+      // The socket can still deliver results and errors while the camera stalls.
+      if (!reading && !pending && !eof && !window.full) {
+        reading = true;
         void rest.next().then(
           (part) => inbox.push({ packet: part.done ? undefined : part.value }),
           (error: unknown) =>
@@ -104,6 +150,24 @@ export async function* relay(
                 : new OpenWatchError("Source read failed", "capture_failed"),
             ),
         );
+      }
+      if (eof && window.empty && !endSent) {
+        endSent = true;
+        ws.send(JSON.stringify({ type: "end" }));
+      }
+      const event = await inbox.receive(gateway.timeout);
+      signal.throwIfAborted();
+      if (!event) return;
+      if ("packet" in event) {
+        reading = false;
+        pending = event.packet;
+        eof = !pending;
+        continue;
+      }
+      if (typeof event.data !== "string") invalid("Expected a relay message");
+      const msg = parseServerMessage(event.data);
+      if (msg.type === "input_ack") {
+        window.acknowledge(msg.next);
         continue;
       }
       const row = decode(event.data);

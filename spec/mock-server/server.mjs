@@ -663,7 +663,14 @@ server.on("upgrade", (req, socket) => {
   }
   const encoding = url.searchParams.get("encoding");
   const relay = ["h264", "h265", "mpegts", "fmp4"].includes(encoding);
-  sendWsText(socket, conn, { type: "ack", seq: rec.serverAck, ...(relay && rec.model !== "mock:legacy" ? { encoding, input_next: rec.inputNext ?? 0 } : {}) });
+  const window = rec.model === "mock:single" ? {} : {
+    input_window: rec.model === "mock:bad-window" ? 33 : 8,
+    input_window_bytes: 16777216,
+  };
+  sendWsText(socket, conn, {
+    type: "ack", seq: rec.serverAck,
+    ...(relay && rec.model !== "mock:legacy" ? { encoding, input_next: rec.inputNext ?? 0, ...window } : {}),
+  });
 
   if (resumeImages && rec.attachCount === 2) {
     // Only the second connection can deliver result 0. No timing sleeps in the clients.

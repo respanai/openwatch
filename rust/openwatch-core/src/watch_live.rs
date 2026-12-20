@@ -12,24 +12,66 @@ struct Unit {
 }
 
 impl Unit {
-    fn packet(self, index: u64) -> Result<Message> {
-        if self.data.is_empty() || self.data.len() > MAX_UNIT {
-            return Err(invalid("invalid compressed packet size"));
-        }
+    fn packet(self, index: u64) -> Message {
         let mut packet = Vec::with_capacity(self.data.len() + 17);
         packet.extend_from_slice(&index.to_be_bytes());
         packet.extend_from_slice(&self.pts.to_be_bytes());
         packet.push(self.flags);
         packet.extend_from_slice(&self.data);
-        Ok(Message::Binary(packet.into()))
+        Message::Binary(packet.into())
     }
 }
 
-fn validate_hello(text: &str, encoding: &str) -> Result<()> {
+// Track only unacknowledged payload sizes. Inference results and input
+// credits progress independently, and one ack can release several units.
+struct Window {
+    limit: usize,
+    bytes_left: usize,
+    sent: u64,
+    sizes: std::collections::VecDeque<usize>,
+}
+impl Window {
+    fn can_read(&self) -> bool {
+        self.sizes.len() < self.limit && self.bytes_left > 0
+    }
+    fn reserve(&mut self, n: usize) -> Option<u64> {
+        if !self.can_read() || n > self.bytes_left {
+            return None;
+        }
+        let index = self.sent;
+        self.sizes.push_back(n);
+        self.sent += 1;
+        self.bytes_left -= n;
+        Some(index)
+    }
+    fn acknowledge(&mut self, next: u64) -> Result<()> {
+        let previous = self.sent - self.sizes.len() as u64;
+        if next <= previous || next > self.sent {
+            return Err(protocol("invalid input acknowledgement"));
+        }
+        self.bytes_left += self
+            .sizes
+            .drain(..(next - previous) as usize)
+            .sum::<usize>();
+        Ok(())
+    }
+}
+
+fn validate_hello(text: &str, encoding: &str) -> Result<Window> {
     #[derive(Deserialize)]
     struct Hello {
         encoding: String,
         input_next: u64,
+        #[serde(default, deserialize_with = "present_integer")]
+        input_window: Option<usize>,
+        #[serde(default, deserialize_with = "present_integer")]
+        input_window_bytes: Option<usize>,
+    }
+    // Missing both fields is legacy negotiation. Explicit null is invalid.
+    fn present_integer<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> std::result::Result<Option<usize>, D::Error> {
+        <usize as serde::Deserialize>::deserialize(d).map(Some)
     }
     match ServerMsg::parse(text)? {
         ServerMsg::Error { code, message } => {
@@ -42,10 +84,25 @@ fn validate_hello(text: &str, encoding: &str) -> Result<()> {
     if hello.encoding != encoding || hello.input_next != 0 {
         return Err(protocol("gateway did not accept compressed input"));
     }
-    Ok(())
+    let (limit, bytes_left) = match (hello.input_window, hello.input_window_bytes) {
+        (None, None) => (1, MAX_UNIT),
+        (Some(n @ 1..=32), Some(capacity)) if (MAX_UNIT..=2 * MAX_UNIT).contains(&capacity) => {
+            (n, capacity)
+        }
+        _ => return Err(protocol("invalid compressed input window")),
+    };
+    Ok(Window {
+        limit,
+        bytes_left,
+        sent: 0,
+        sizes: std::collections::VecDeque::with_capacity(limit),
+    })
 }
 
-async fn read_text(ws: &mut WsStream) -> Result<String> {
+type Incoming = std::result::Result<Message, tokio_tungstenite::tungstenite::Error>;
+async fn read_text(
+    ws: &mut (impl futures_util::Stream<Item = Incoming> + Unpin),
+) -> Result<String> {
     timeout(READ_TIMEOUT, async {
         loop {
             match ws.next().await {
@@ -62,11 +119,87 @@ async fn read_text(ws: &mut WsStream) -> Result<String> {
     .map_err(|_| transport("compressed stream timed out"))?
 }
 
-async fn write(ws: &mut WsStream, msg: Message) -> Result<()> {
-    if send_message(ws, msg).await {
-        Ok(())
-    } else {
-        Err(transport("compressed stream write failed"))
+// Keep the current send pinned while receiving results. Cancelling a partial
+// send and retrying it could duplicate a packet. One cumulative result ACK
+// suffices even if multiple results arrive while the socket is backpressured.
+async fn drive_relay(
+    ws: impl Sink<Message> + futures_util::Stream<Item = Incoming> + Unpin,
+    units: impl futures_util::Stream<Item = Result<Unit>>,
+    mut window: Window,
+    mut results: Results<impl FnMut(FrameResult) -> bool>,
+) -> Result<()> {
+    let (mut writer, mut reader) = ws.split();
+    futures_util::pin_mut!(units);
+    let mut staged: Option<Unit> = None;
+    let mut ack = 0;
+    let (mut eof, mut end_sent) = (false, false);
+    loop {
+        let outbound = if ack != 0 {
+            let seq = std::mem::take(&mut ack);
+            Some(Message::Text(
+                serde_json::json!({"type":"ack","seq":seq})
+                    .to_string()
+                    .into(),
+            ))
+        } else if let Some(unit) = staged.take() {
+            if let Some(index) = window.reserve(unit.data.len()) {
+                Some(unit.packet(index))
+            } else {
+                staged = Some(unit);
+                None
+            }
+        } else if eof && !end_sent && window.sizes.is_empty() {
+            end_sent = true;
+            Some(Message::Text(r#"{"type":"end"}"#.into()))
+        } else {
+            None
+        };
+        let writing = outbound.is_some();
+        let write = async {
+            if let Some(msg) = outbound {
+                if !send_message(&mut writer, msg).await {
+                    // Preserve a terminal error or clean end already in flight.
+                    sleep(FAILED_WRITE_GRACE).await;
+                    return Err(transport("compressed stream write failed"));
+                }
+            }
+            Ok(())
+        };
+        tokio::pin!(write);
+        loop {
+            let text = tokio::select! {
+                status = &mut write, if writing => {
+                    status?;
+                    break;
+                }
+                incoming = read_text(&mut reader) => incoming?,
+                input = units.try_next(), if !writing && staged.is_none() && !eof && window.can_read() => {
+                    staged = input?;
+                    eof = staged.is_none();
+                    if staged.as_ref().is_some_and(|unit|unit.data.is_empty() || unit.data.len() > MAX_UNIT) {
+                        return Err(invalid("invalid compressed packet size"));
+                    }
+                    break;
+                }
+            };
+            match results.deliver(&text)? {
+                Delivery::End if !end_sent => return Err(protocol("premature stream end")),
+                Delivery::End | Delivery::Stop => return Ok(()),
+                Delivery::Ack(seq) => ack = ack.max(seq),
+                Delivery::Continue => {
+                    let msg: serde_json::Value = response_object(&text, "input ack")?;
+                    if msg["type"] == "input_ack" {
+                        let next = msg["next"]
+                            .as_u64()
+                            .ok_or_else(|| protocol("missing input cursor"))?;
+                        window.acknowledge(next)?;
+                    }
+                }
+            }
+            if !writing {
+                break;
+            }
+        }
     }
 }
 
@@ -97,57 +230,8 @@ impl OpenWatchClient {
             .await
             .map_err(|_| transport("attach timed out"))?
             .map_err(|_| transport("cannot attach compressed input"))?;
-            validate_hello(&read_text(&mut ws).await?, encoding)?;
-            let mut results = Results::new(config, cb);
-            futures_util::pin_mut!(units);
-            // Poll the source only after input_ack, but always receive results.
-            // Pinning the stream keeps a delayed source read alive across messages.
-            let (mut index, mut pending, mut eof) = (0u64, false, false);
-            loop {
-                let text = tokio::select! {
-                    incoming = read_text(&mut ws) => incoming?,
-                    input = units.try_next(), if !pending && !eof => {
-                        let msg = match input? {
-                            Some(unit) => {
-                                let msg = unit.packet(index)?;
-                                index += 1;
-                                pending = true;
-                                msg
-                            }
-                            None => {
-                                eof = true;
-                                Message::Text(r#"{"type":"end"}"#.into())
-                            }
-                        };
-                        write(&mut ws, msg).await?;
-                        continue
-                    }
-                };
-                match results.deliver(&text)? {
-                    Delivery::End if !eof => return Err(protocol("premature stream end")),
-                    Delivery::End | Delivery::Stop => return Ok(()),
-                    Delivery::Ack(seq) => {
-                        write(
-                            &mut ws,
-                            Message::Text(
-                                serde_json::json!({"type":"ack","seq":seq})
-                                    .to_string()
-                                    .into(),
-                            ),
-                        )
-                        .await?
-                    }
-                    Delivery::Continue => {
-                        let msg: serde_json::Value = response_object(&text, "input ack")?;
-                        if msg["type"] == "input_ack" {
-                            if !pending || msg["next"].as_u64() != Some(index) {
-                                return Err(protocol("invalid input acknowledgement"));
-                            }
-                            pending = false;
-                        }
-                    }
-                }
-            }
+            let window = validate_hello(&read_text(&mut ws).await?, encoding)?;
+            drive_relay(ws, units, window, Results::new(config, cb)).await
         }
         .await;
         if let Some(task) = cleanup.rollback() {
@@ -362,5 +446,98 @@ mod tests {
             .is_err());
         }
         assert!(validate_hello(r#"{"type":"ack","seq":0,"encoding":"h264"}"#, "h264").is_err());
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    fn hello(fields: &str) -> Result<Window> {
+        let input = format!(r#"{{"type":"ack","seq":0,"encoding":"h265","input_next":0{fields}}}"#);
+        validate_hello(&input, "h265")
+    }
+    #[tokio::test]
+    async fn reads_during_blocked_send() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+        for failure in [false, true] {
+            let (client, mut peer) = tokio::io::duplex(64);
+            let ws = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+            // A single byte proves the write started, but the packet cannot
+            // fit in the pipe. Keep the read half open until the callback runs.
+            let task = tokio::spawn(async move {
+                peer.read_u8().await.unwrap();
+                let msg = if failure {
+                    r#"{"type":"error","message":"camera rejected"}"#
+                } else {
+                    r#"{"type":"result","seq":0,"answers":[]}"#
+                };
+                peer.write_all(&[0x81, msg.len() as u8]).await.unwrap();
+                peer.write_all(msg.as_bytes()).await.unwrap();
+                peer
+            });
+            let units = futures_util::stream::iter([Ok(Unit {
+                data: vec![0; 1024],
+                pts: 0,
+                flags: 1,
+            })]);
+            let results = Results::new(StreamConfig::default(), |_| false);
+            let result = timeout(
+                Duration::from_secs(2),
+                drive_relay(ws, units, hello("").unwrap(), results),
+            )
+            .await
+            .expect("result blocked behind a pending send");
+            if failure {
+                assert!(result.unwrap_err().to_string().contains("camera rejected"));
+            } else {
+                result.unwrap()
+            }
+            drop(task.await.unwrap());
+        }
+    }
+    #[test]
+    fn window_handshake() {
+        let mut legacy = hello("").unwrap();
+        assert_eq!(legacy.reserve(1), Some(0));
+        assert!(!legacy.can_read());
+        for fields in [
+            r#","input_window":8"#,
+            r#","input_window_bytes":16777216"#,
+            r#","input_window":null,"input_window_bytes":null"#,
+            r#","input_window":8.0,"input_window_bytes":16777216"#,
+            r#","input_window":8,"input_window_bytes":"16777216""#,
+            r#","input_window":0,"input_window_bytes":16777216"#,
+            r#","input_window":33,"input_window_bytes":16777216"#,
+            r#","input_window":8,"input_window_bytes":16777215"#,
+            r#","input_window":8,"input_window_bytes":33554433"#,
+        ] {
+            assert!(hello(fields).is_err(), "accepted {fields}");
+        }
+    }
+    #[test]
+    fn credit_tracks_count_and_payload_only() {
+        let mut w = hello(r#","input_window":8,"input_window_bytes":16777216"#).unwrap();
+        assert_eq!(w.reserve(MAX_UNIT - 17), Some(0));
+        assert_eq!(w.reserve(18), None);
+        assert_eq!(w.reserve(17), Some(1));
+        assert!(!w.can_read());
+        assert!(w.acknowledge(3).is_err());
+        w.acknowledge(1).unwrap();
+        assert_eq!(w.bytes_left, MAX_UNIT - 17);
+        assert!(w.acknowledge(1).is_err());
+        assert_eq!(w.reserve(5), Some(2));
+        w.acknowledge(3).unwrap();
+        assert_eq!(w.bytes_left, MAX_UNIT);
+        assert!(w.acknowledge(2).is_err());
+        let mut w = hello(r#","input_window":32,"input_window_bytes":33554432"#).unwrap();
+        for cycle in 1..=3 {
+            for i in 1..=32 {
+                assert_eq!(w.reserve(i), Some((cycle - 1) * 32 + i as u64 - 1))
+            }
+            assert_eq!(w.reserve(1), None);
+            w.acknowledge(32 * cycle).unwrap();
+            assert_eq!(w.bytes_left, 2 * MAX_UNIT);
+        }
     }
 }

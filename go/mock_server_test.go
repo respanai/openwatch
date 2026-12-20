@@ -234,6 +234,24 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		}
 	})
 
+	t.Run("watch_input_window", func(t *testing.T) {
+		c := newClient(t)
+		for _, model := range []string{"mock:window", "mock:single", "mock:bad-window"} {
+			cfg := scenarioCfg("normal", nil)
+			cfg.Model = model
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			count := 0
+			err := c.Watch(ctx, ms.url+"/source/live.m3u8", cfg, func(*openwatch.FrameResult) error { count++; return nil })
+			cancel()
+			if model == "mock:bad-window" {
+				if !errors.Is(err, openwatch.ErrProtocol) || count != 0 {
+					t.Errorf("invalid window: %d results, %v", count, err)
+				}
+			} else if err != nil || count != 2 {
+				t.Errorf("%s: %d results, %v", model, count, err)
+			}
+		}
+	})
 	t.Run("watch_delayed_result", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()

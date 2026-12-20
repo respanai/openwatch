@@ -37,3 +37,8 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
+
+[[test]]
+name = "watch_loopback"
+path = "tests/watch_loopback.rs"
+harness = false

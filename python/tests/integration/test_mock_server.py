@@ -165,6 +165,26 @@ async def test_watch_local(mock_server_url: str) -> None:
         assert [r["t"] async for r in rows] == [0, 0.2, 0.4, 0.6, 0.8]
 
 
+@pytest.mark.parametrize("model", ["mock:window", "mock:single"])
+async def test_watch_cumulative_input_acks(mock_server_url: str, model: str) -> None:
+    async with OpenWatch(api_key="test", base_url=mock_server_url) as client, asyncio.timeout(3):
+        rows = client.watch(
+            mock_server_url + "/source/live.m3u8", questions=_default_questions(), model=model
+        )
+        assert [row["seq"] async for row in rows] == [0, 1]
+
+
+async def test_watch_rejects_invalid_window(mock_server_url: str) -> None:
+    async with OpenWatch(api_key="test", base_url=mock_server_url) as client:
+        rows = client.watch(
+            mock_server_url + "/source/live.m3u8",
+            questions=_default_questions(),
+            model="mock:bad-window",
+        )
+        with pytest.raises(OpenWatchError, match="invalid relay input window"):
+            await anext(rows)
+
+
 async def test_watch_legacy_rejection(mock_server_url: str) -> None:
     async with OpenWatch(api_key="test", base_url=mock_server_url) as client:
         rows = client.watch(

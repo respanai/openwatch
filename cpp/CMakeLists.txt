@@ -141,6 +141,8 @@ option(OPENWATCH_BUILD_TESTS "Build OpenWatch C++ tests" ${_openwatch_is_top_lev
 if(OPENWATCH_BUILD_TESTS)
     enable_testing()
     add_executable(test_openwatch tests/test_openwatch.cpp)
+    add_executable(watch_e2e EXCLUDE_FROM_ALL tests/watch_e2e.cpp)
+    target_link_libraries(watch_e2e PRIVATE openwatch::openwatch)
     target_link_libraries(test_openwatch PRIVATE nlohmann_json::nlohmann_json openwatch::openwatch ixwebsocket::ixwebsocket)
     target_compile_definitions(test_openwatch PRIVATE
         OPENWATCH_SPEC_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../spec"

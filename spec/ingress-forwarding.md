@@ -1,8 +1,8 @@
 # Ingress changes for original media forwarding
 
-This is the proposed contract implemented by the six development SDKs and their
-[loopback gateway](mock-server/watch.mjs). The existing gateway cannot yet
-accept compressed live input. Deploy and verify the receiver before advertising
+This contract is implemented in the six development SDKs, the
+[loopback gateway](mock-server/watch.mjs) and the development Ingress Worker
+and container. Public gateway support has not been verified. Deploy and verify the receiver before advertising
 that path. The published alpha.8 SDKs do not negotiate it.
 
 ## What crosses the network
@@ -26,7 +26,7 @@ references. Users who want to sample before upload can opt into local VP9.
 | Local file or finite HTTP video, including animated GIF | Original file bytes | Keep the single upload and multipart job APIs |
 | Explicit local VP9 or existing VP9 frames | Existing v2 frame header and raw VP9 | Keep the fast path unchanged |
 
-The first four rows are the launch blockers for compressed live input. Supporting
+The first four rows use the compressed live attachment. Supporting
 video files in a batch decoder does not enable a continuous WebSocket decoder.
 HLS playlists, RTP, RTMP, SRT, WHIP and camera passwords are outside this wire
 contract. For now, SDKs reject unsupported live encodings. Local VP9 remains
@@ -43,13 +43,14 @@ For example, a camera can use this query suffix.
 &encoding=h264&fps=5&res=640
 ```
 
+Use integer `fps` from 1 to 30 and `res` from 64 to 1920 for this attachment.
 Route `h264`, `h265`, `mpegts` and `fmp4` explicitly before image sniffing or
 VP9 passthrough. Reject unsupported combinations before accepting the body.
 Authenticate the existing stream once before allocating a decoder. The first
 server message must confirm the selected input and the initial input cursor.
 
 ```json
-{"type":"ack","seq":0,"encoding":"h264","input_next":0}
+{"type":"ack","seq":0,"encoding":"h264","input_next":0,"input_window":8,"input_window_bytes":16777216}
 ```
 
 A missing or different encoding, or a nonzero cursor on a new attachment, is
@@ -84,27 +85,31 @@ index gaps, bad sizes and invalid headers explicitly.
 
 ## 3. Separate input flow control from model results
 
-Send an input acknowledgement as soon as a validated unit enters a bounded
-queue. One unit is outstanding per sender. Waiting for VP9 output before
-acknowledging can deadlock the decoder on its first packet or init segment.
+The receiver grants a sliding window of up to 8 unacknowledged units and
+16 MiB of unacknowledged payload, excluding the headers. Both limits apply
+simultaneously. The SDK reserves credit before each write. When either
+limit would be exceeded, it continues reading results while waiting for
+credit. A new attachment can advertise 1–32 units and 16–32 MiB. When
+both fields are absent, the SDK uses one unit and 16 MiB. A partial or
+invalid announcement fails the handshake.
+
+After validating input and writing it to the decoder pipe, Ingress can
+acknowledge several units at once. It sends credit after four writes or
+about 4 ms, whichever comes first. It never waits for a decoded frame.
+For example, this message releases input indices 0 through 3.
 
 ```json
-{"type":"input_ack","next":1}
+{"type":"input_ack","next":4}
 ```
 
-Each input can produce zero, one or many answers. Allow results before and
-after input acknowledgements. Existing result acknowledgements use
-`{"type":"ack","seq":N}` and cover results below N. Keep these two counters
-independent. Limit queue bytes and outstanding output. Apply backpressure
-before reaching the limit and report failures explicitly. Never silently
-drop a referenced compressed frame.
+Each acknowledgement must advance the input cursor without exceeding
+the number of units sent. The sender refunds the exact payload lengths
+in that range. At EOF, wait for all input credit before sending `end`.
 
-This first version has a throughput limit. With one outstanding unit, a
-50 ms acknowledgement round trip caps a camera at roughly 20 access units
-per second. At 30 fps that creates a backlog even if inference runs at 5 fps.
-Measure end-to-end ACK latency and queue age under load. If the target
-network cannot sustain the source rate, negotiate a bounded window of
-in-flight bytes and units in both SDKs and Ingress before enabling that rate.
+One input may produce zero, one or many results. Result acknowledgements
+`{"type":"ack","seq":N}` cover output sequences below N. Keep these two
+counters independent. The container pauses after 32 VP9 outputs awaiting
+model results. Never silently drop a referenced compressed frame.
 
 ## 4. Sample and transcode once
 
@@ -121,12 +126,12 @@ start. Return the output position in `video_ms` on result messages so uneven
 sampling is represented correctly. SDKs fall back to the nominal sample clock
 where the field is absent.
 
-The existing image route assigns arrival times and processes individual images.
-Its current `fps` parameter sets encoder and replay settings. Keep explicit
-snapshot submissions one-for-one. A future live-image sampling option needs
-a separate opt-in and an explicit disposition for each skipped `client_seq`.
-SDKs waiting for one answer per image must never hang. Do not change legacy
-image behavior globally.
+The transparent image route still delivers ordinary snapshots one-for-one.
+A live image producer can opt into arrival-time sampling with `sample_fps=5`.
+Each skipped input gets `{"type":"dropped","reason":"sampled","count":1,"client_seq":N}`.
+Only enable this for consumers handling skipped indices. The SDK image
+helpers leave sampling off. The separate `fps` parameter on this path sets
+encoder and replay settings.
 
 ## 5. Finish and recover
 

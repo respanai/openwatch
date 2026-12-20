@@ -5,6 +5,7 @@
 #include "../src/protocol.hpp"
 #include "../src/replay_buffer.hpp"
 #include "../src/send_log.hpp"
+#include "../src/input_window.hpp"
 #include "../src/reconnect_window.hpp"
 #include "../src/close_codes.hpp"
 #include <nlohmann/json.hpp>
@@ -574,6 +575,50 @@ void run_protocol_state_machine_spec(const fs::path& path) {
     }
 
     std::cout << "[PASS] spec/protocol/state_machine.json (states, timeouts, limits, retry statuses)\n";
+}
+
+void test_relay_input_window() {
+    using openwatch::detail::InputWindow;
+    InputWindow legacy(json::object());
+    OW_CHECK(legacy.reserve(1) == 0 && !legacy.fits(1));
+    legacy.acknowledge(1u);
+    OW_CHECK(legacy.empty());
+    for (auto invalid : {
+        R"({"input_window":8})", R"({"input_window_bytes":16777216})",
+        R"({"input_window":null,"input_window_bytes":null})",
+        R"({"input_window":8.0,"input_window_bytes":16777216})",
+        R"({"input_window":0,"input_window_bytes":16777216})",
+        R"({"input_window":33,"input_window_bytes":16777216})",
+        R"({"input_window":8,"input_window_bytes":16777215})",
+        R"({"input_window":8,"input_window_bytes":33554433})"}) {
+        try {
+            InputWindow window(json::parse(invalid));
+            OW_CHECK(false);
+        } catch (const openwatch::OpenWatchError& error) {
+            OW_CHECK(error.code() == openwatch::ErrorCode::Protocol);
+        }
+    }
+    constexpr size_t cap = 16 << 20;
+    InputWindow window(json::parse(R"({"input_window":8,"input_window_bytes":16777216})"));
+    OW_CHECK(window.fits(cap));
+    OW_CHECK(window.reserve(cap - 10) == 0);
+    OW_CHECK(window.reserve(3) == 1);
+    OW_CHECK(window.reserve(7) == 2);
+    OW_CHECK(!window.fits(1));
+    window.acknowledge(2u);
+    OW_CHECK(window.fits(cap - 7) && !window.fits(cap - 6));
+    for (size_t i = 3; i < 10; ++i) OW_CHECK(window.reserve(1) == i);
+    OW_CHECK(!window.fits(1));
+    for (const auto& invalid : json::array({nullptr, "3", 3.0, 1u, 2u, 11u})) {
+        try {
+            window.acknowledge(invalid);
+            OW_CHECK(false);
+        } catch (const openwatch::OpenWatchError& error) {
+            OW_CHECK(error.code() == openwatch::ErrorCode::Protocol);
+        }
+    }
+    window.acknowledge(10u);
+    OW_CHECK(window.empty() && window.fits(cap));
 }
 
 void test_vp9_source() {
@@ -1228,12 +1273,25 @@ void test_shared_mock_server_scenarios() {
         count = 0;
         client.watch(mock.url() + "/source/stalled.ts", cfg.dump(), [&](const auto&) { ++count; return false; });
         OW_CHECK(count == 1 && std::chrono::steady_clock::now() - start < std::chrono::seconds(6));
-        cfg["model"] = "mock:legacy";
-        try {
-            client.watch(mock.url() + "/source/live.m3u8", cfg.dump(), [](const auto&) { return true; });
-            OW_CHECK(false);
-        } catch (const openwatch::OpenWatchError& error) {
-            OW_CHECK(error.code() == openwatch::ErrorCode::Protocol);
+        const auto live = mock.url() + "/source/live.m3u8";
+        // The windowed peer waits for segment two before acknowledging both.
+        for (auto model : {"mock:window", "mock:single"}) {
+            cfg["model"] = model;
+            uint64_t seq = 0;
+            client.watch(live, cfg.dump(), [&](const auto& result) {
+                OW_CHECK(result.seq == seq++);
+                return true;
+            });
+            OW_CHECK(seq == 2);
+        }
+        for (auto model : {"mock:legacy", "mock:bad-window"}) {
+            cfg["model"] = model;
+            try {
+                client.watch(live, cfg.dump(), [](const auto&) { return true; });
+                OW_CHECK(false);
+            } catch (const openwatch::OpenWatchError& error) {
+                OW_CHECK(error.code() == openwatch::ErrorCode::Protocol);
+            }
         }
     }
     for (auto model : {"mock:large", "mock:truncated", "mock:error"}) {
@@ -2512,6 +2570,7 @@ int main() {
     std::cout << "OpenWatch Pure C++17 SDK Test Suite (v" << openwatch::version() << ")\n";
     OW_CHECK(!openwatch::version().empty());
     test_base_url_precedence();
+    test_relay_input_window();
     test_vp9_source();
     test_all_protocol_specs_autodiscovered();
     test_all_signal_specs_autodiscovered_via_v2_engine();

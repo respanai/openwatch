@@ -1,4 +1,5 @@
 #include "protocol.hpp"
+#include "input_window.hpp"
 #include "openwatch/vp9_source.hpp"
 #include "transport.hpp"
 
@@ -335,7 +336,7 @@ class Relay {
     std::deque<std::string> queue;
     size_t queued_bytes = 0;
     bool closed = false;
-    uint64_t index = 0, acknowledged = 0;
+    detail::InputWindow window;
     ix::WebSocket socket;
     std::thread receiver;
     std::exception_ptr failure;
@@ -360,8 +361,7 @@ class Relay {
                 auto message = read();
                 if (message.type == "input_ack") {
                     std::lock_guard<std::mutex> lock(mutex);
-                    require(acknowledged != index && message.fields["next"] == index, "unexpected input ack");
-                    acknowledged = index;
+                    window.acknowledge(message.fields["next"]);
                     ready.notify_all();
                 } else if (message.type == "ended") {
                     std::lock_guard<std::mutex> lock(mutex);
@@ -384,12 +384,15 @@ class Relay {
         ready.notify_all();
     }
 
-    bool progress() {
-        std::unique_lock<std::mutex> lock(mutex);
-        // read() enforces an idle deadline per message, including while draining.
-        if (ending) ready.wait(lock, [&] { return stopped; });
-        else require(ready.wait_for(lock, 60s, [&] { return stopped || acknowledged == index; }),
-                     "relay timeout");
+    // Bound idle time between ACKs, even when several are needed to free enough bytes.
+    template<class Ready>
+    bool await_capacity(std::unique_lock<std::mutex>& lock, Ready available) {
+        while (!stopped && !available()) {
+            const auto pending = window.pending();
+            require(ready.wait_for(lock, 60s, [&] {
+                return stopped || window.pending() < pending;
+            }), "relay input ack timeout");
+        }
         if (failure) std::rethrow_exception(failure);
         return !stopped;
     }
@@ -433,6 +436,7 @@ public:
             require(first.type == "ack" && first.fields["seq"] == 0 && first.fields["encoding"] == encoding &&
                     first.fields["input_next"].is_number_unsigned() && first.fields["input_next"] == 0,
                     "gateway refused relay encoding");
+            window = detail::InputWindow(first.fields);
             receiver = std::thread(&Relay::receive, this);
         } catch (...) { cleanup(); throw; }
     }
@@ -450,27 +454,38 @@ public:
         packet.reserve(17 + payload.size());
         uint64_t seq;
         {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (failure) std::rethrow_exception(failure);
-            if (stopped) return false;
-            seq = index++;
+            std::unique_lock<std::mutex> lock(mutex);
+            if (!await_capacity(lock, [&] { return window.fits(payload.size()); })) return false;
+            seq = window.reserve(payload.size());
         }
         for (uint64_t value : {seq, pts})
             for (int shift = 56; shift >= 0; shift -= 8) packet += static_cast<char>(value >> shift);
         packet += static_cast<char>(flags);
         packet += payload;
-        require(socket.sendBinary(packet).success, "segment send failed");
-        return progress();
+        const bool sent = socket.sendBinary(packet).success;
+        // A receiver error or a handler returning false takes precedence over
+        // the concurrent socket write failing.
+        std::unique_lock<std::mutex> lock(mutex);
+        if (!sent) ready.wait_for(lock, 100ms, [&] { return stopped; });
+        if (failure) std::rethrow_exception(failure);
+        if (stopped) return false;
+        require(sent, "segment send failed");
+        return true;
     }
     void finish() {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (failure) std::rethrow_exception(failure);
-            if (stopped) return;
-            ending = true;
-        }
-        require(socket.sendText(R"({"type":"end"})").success, "end send failed");
-        progress();
+        std::unique_lock<std::mutex> lock(mutex);
+        if (!await_capacity(lock, [&] { return window.empty(); })) return;
+        ending = true;
+        lock.unlock();
+        const bool sent = socket.sendText(R"({"type":"end"})").success;
+        lock.lock();
+        if (!sent) ready.wait_for(lock, 100ms, [&] { return stopped; });
+        if (failure) std::rethrow_exception(failure);
+        if (stopped) return;
+        require(sent, "end send failed");
+        // read() enforces an idle deadline per message during final drain.
+        ready.wait(lock, [&] { return stopped; });
+        if (failure) std::rethrow_exception(failure);
     }
 };
 

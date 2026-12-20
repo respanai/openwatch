@@ -178,6 +178,23 @@ class MockServerIntegrationTest {
     }
 
     @Test
+    void negotiatedRelayWindow() throws Exception {
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            var cfg = configFor("normal", null);
+            String url = baseUrl + "/source/live.m3u8";
+            // The windowed peer waits for segment two before acknowledging both.
+            for (String model : List.of("mock:window", "mock:single")) {
+                var results = new java.util.ArrayList<Protocol.FrameResult>();
+                client.watch(url, cfg.withModel(model), results::add);
+                assertEquals(List.of(0L, 1L), results.stream().map(Protocol.FrameResult::seq).toList());
+            }
+            var error = assertThrows(OpenWatchException.class, () ->
+                    client.watch(url, cfg.withModel("mock:bad-window"), result -> true));
+            assertEquals(OpenWatchException.ErrorCode.PROTOCOL, error.code());
+        }
+    }
+
+    @Test
     void watchSources() throws Exception {
         try (var client = new OpenWatchClient("test-key", baseUrl)) {
             var cfg = configFor("normal", null);

@@ -216,6 +216,26 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     expect(count).toBeGreaterThan(0);
   });
 
+  it.each(["mock:window", "mock:single"])(
+    "honors cumulative input ACKs and drains %s credits",
+    async (model) => {
+      const client = new OpenWatch({ apiKey: "test", baseUrl, httpTimeoutMs: 2000 });
+      const seq = [];
+      for await (const row of client.watch(baseUrl + "/source/live.m3u8", { questions, model }))
+        seq.push(row.seq);
+      expect(seq).toEqual([0, 1]);
+    },
+  );
+
+  it("rejects an oversized relay window at handshake", async () => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl });
+    const rows = client.watch(baseUrl + "/source/live.m3u8", {
+      questions,
+      model: "mock:bad-window",
+    });
+    await expect(rows.next()).rejects.toThrow("Invalid relay input window");
+  });
+
   it("rejects a gateway without the compressed codec echo", async () => {
     const client = new OpenWatch({ apiKey: "test", baseUrl });
     const rows = client.watch(baseUrl + "/source/live.m3u8", { questions, model: "mock:legacy" });
