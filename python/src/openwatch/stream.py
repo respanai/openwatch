@@ -612,16 +612,20 @@ class Stream:
             if not self.stream._closed:
                 self.stream._set_state("open")
 
-        async def _wait_for_ack(self) -> None:
-            with contextlib.suppress(TimeoutError):
+        async def _wait_for_ack(self) -> bool:
+            """Only a timer expiry should flush an incomplete batch."""
+            try:
                 async with asyncio.timeout(self.stream._ack_interval_s):
                     await self.ack_due.wait()
+                return False
+            except TimeoutError:
+                return True
 
-        async def _acknowledge(self, ws: WebSocketConnection) -> None:
+        async def _acknowledge(self, ws: WebSocketConnection, *, force: bool) -> None:
             self.ack_due.clear()
             batches = list(self.ack_batches)
             self.ack_batches.clear()
-            if self.stream.client_ack > self.ack_cursor:
+            if force and self.stream.client_ack > self.ack_cursor:
                 self.ack_cursor = self.stream.client_ack
                 batches.append(self.ack_cursor)
             for ack in batches:
@@ -687,7 +691,7 @@ class Stream:
                         command = None
                         if isinstance(cmd, _OutboundEnd):
                             try:
-                                await self._acknowledge(ws)
+                                await self._acknowledge(ws, force=True)
                                 await ws.send_text(json.dumps({"type": "end"}))
                             except Exception as exc:
                                 return await finish_before_retry(exc)
@@ -706,7 +710,7 @@ class Stream:
                             command = asyncio.create_task(self._next())
                     if tick in done:
                         try:
-                            await self._acknowledge(ws)
+                            await self._acknowledge(ws, force=tick.result())
                         except Exception as exc:
                             return await finish_before_retry(exc)
                         tick = asyncio.create_task(self._wait_for_ack())

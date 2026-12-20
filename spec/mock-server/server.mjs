@@ -852,11 +852,11 @@ server.on("upgrade", (req, socket) => {
           if (shouldAnswer) {
             const answers = buildAnswers(rec.questions, seq, rec.scenario);
             const result = { type: "result", seq, answers, latency_ms: 3.5 };
-            if (rec.scenario === "ack_burst") {
-              // Coalesce 100 WebSocket messages into one TCP write.
+            if (rec.scenario === "ack_burst" || rec.scenario === "ack_split") {
+              // Coalesce 100 replies into one write, or stop after 33 to leave a partial batch.
               if (seq === 0) sendWsText(socket, conn, { type: "warning", reason: "ack_window_full" });
               (rec.burst ??= []).push(encodeWsFrame(0x1, Buffer.from(JSON.stringify(result))));
-              if (rec.burst.length === 100) {
+              if (seq === 99 || (rec.scenario === "ack_split" && seq === 32)) {
                 safeWrite(socket, conn, Buffer.concat(rec.burst));
                 rec.burst = [];
               }

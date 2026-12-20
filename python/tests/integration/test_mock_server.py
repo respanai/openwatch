@@ -1492,19 +1492,25 @@ async def test_invalid_stream_json_fails_before_request(invalid: object) -> None
     assert caught.value.__context__ is None
 
 
-async def test_acks_every_32_results_and_once_more_before_end(mock_server_url: str) -> None:
+@pytest.mark.parametrize("scenario", ["ack_burst", "ack_split"])
+async def test_acks_every_32_results_and_once_more_before_end(
+    mock_server_url: str, scenario: str
+) -> None:
     """The cursor is acked at 32 results without waiting for the timer, and flushed before end."""
     async with OpenWatch(api_key="test-key", base_url=mock_server_url) as client:
         stream = await client.connect(
-            questions=_default_questions(), ack_interval_s=30.0, metadata={"scenario": "ack_burst"}
+            questions=_default_questions(), ack_interval_s=30.0, metadata={"scenario": scenario}
         )
         await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
-        for _ in range(99):
-            await stream.send_vp9(synthetic_vp9_delta())
-        for seq in range(100):
-            res = await stream.receive(wait_s=3.0)
-            assert res is not None
-            assert res["seq"] == seq
+        start = 0
+        for stop in [33, 100] if scenario == "ack_split" else [100]:
+            for _ in range(max(start, 1), stop):
+                await stream.send_vp9(synthetic_vp9_delta())
+            for seq in range(start, stop):
+                res = await stream.receive(wait_s=3.0)
+                assert res is not None
+                assert res["seq"] == seq
+            start = stop
         await stream.close()
         assert stream.error is None
         info = await _inspect(mock_server_url, stream.stream_id)
