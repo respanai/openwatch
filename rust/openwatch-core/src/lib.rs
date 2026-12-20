@@ -11,6 +11,7 @@
 mod client;
 mod engine;
 mod error;
+mod image_resend;
 mod media_runtime;
 mod protocol;
 mod replay_buffer;

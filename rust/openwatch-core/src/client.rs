@@ -734,7 +734,6 @@ async fn run_ws_loop(
     let mut next_ping = tokio::time::Instant::now() + PING_INTERVAL;
     let mut read_deadline = tokio::time::Instant::now() + READ_TIMEOUT;
     let mut last_sent_ack: u64 = 0;
-    let mut image_base: u64 = 0;
     let mut image_write_failed = false;
     let mut ending = false;
     let mut reconnecting = false;
@@ -749,7 +748,7 @@ async fn run_ws_loop(
             drop(ws); // Release the previous attachment before opening the next one.
             let resumed = tokio::select! {
                 _ = wait_for_close(&mut close_rx) => break,
-                res = reconnect.resume(&created, &session, image_base, image_write_failed) => res,
+                res = reconnect.resume(&created, &session, image_write_failed) => res,
             };
             match resumed {
                 Ok(Some(socket)) => {
@@ -791,7 +790,7 @@ async fn run_ws_loop(
                         write_failed = !write_live(&mut ws, Message::Binary(encoded.into()), &mut close_rx).await;
                     }
                     Some(OutboundCmd::Image(bytes)) => {
-                        image_base += 1;
+                        shared.lock().unwrap().log.images.record_sent(bytes.clone());
                         write_failed = !write_live(&mut ws, Message::Binary(bytes.into()), &mut close_rx).await;
                         image_write_failed = write_failed;
                     }
@@ -815,7 +814,7 @@ async fn run_ws_loop(
                             ack_due = ack.saturating_sub(last_sent_ack) >= ACK_EVERY_RESULTS;
                         }
                         Ok(delivery::Action::End) => {
-                            if peer_closed && shared.lock().unwrap().log.has_pending(image_base, image_write_failed) {
+                            if peer_closed && shared.lock().unwrap().log.has_pending(image_write_failed) {
                                 session.fail(OpenWatchError::Transport("closed with undelivered frames".into()));
                             }
                             break;
@@ -852,12 +851,7 @@ async fn run_ws_loop(
             {
                 Ok(true) => reconnecting = true,
                 Ok(false) => {
-                    if shared
-                        .lock()
-                        .unwrap()
-                        .log
-                        .has_pending(image_base, image_write_failed)
-                    {
+                    if shared.lock().unwrap().log.has_pending(image_write_failed) {
                         session.fail(OpenWatchError::Transport(
                             "closed with undelivered frames".into(),
                         ));
@@ -876,11 +870,7 @@ async fn run_ws_loop(
         && close_requested(&close_rx)
         && !shared.lock().unwrap().state.is_terminal()
         && reconnecting
-        && (shared
-            .lock()
-            .unwrap()
-            .log
-            .has_pending(image_base, image_write_failed))
+        && shared.lock().unwrap().log.has_pending(image_write_failed)
     {
         session.fail(OpenWatchError::Transport(
             "stream closed with undelivered frames".into(),

@@ -275,6 +275,43 @@ async fn image_drop_once() {
     assert_eq!(info["received_seqs"], json!([0, 1]));
 }
 
+/// Images written after the gateway's last one are resent from the oldest unanswered.
+#[tokio::test]
+async fn image_lost_in_transit() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let config = scenario_config("image_lost_in_transit", door_question(), vec![]);
+    let stream = client.connect(config, BTreeMap::new()).await.unwrap();
+    assert_eq!(
+        stream.send_image(vec![0xff, 0xd8, 0, 0xff, 0xd9]).unwrap(),
+        Some(0)
+    );
+    let first = stream
+        .receive_result(Some(Duration::from_secs(3)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.client_seq, Some(0));
+    for index in 1..4u64 {
+        let image = vec![0xff, 0xd8, index as u8, 0xff, 0xd9];
+        assert_eq!(stream.send_image(image).unwrap(), Some(index));
+    }
+    let mut answered = Vec::new();
+    for _ in 0..3 {
+        let result = stream
+            .receive_result(Some(Duration::from_secs(3)))
+            .await
+            .unwrap()
+            .unwrap();
+        answered.push(result.client_seq);
+    }
+    assert_eq!(answered, vec![Some(1), Some(2), Some(3)]);
+    stream.close().await.unwrap();
+    let info = srv.inspect(stream.stream_id()).await;
+    assert_eq!(info["attach_count"], 2);
+    assert_eq!(info["received_seqs"], json!([0, 1, 2, 3]));
+}
+
 #[tokio::test]
 async fn acknowledges_batches_before_end() {
     let srv = SharedMockServer::start();
