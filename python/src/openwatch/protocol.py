@@ -53,14 +53,21 @@ _CLOSE_CODES: dict[int, tuple[CloseAction, str]] = {
     4009: ("fatal_conflict", "already_attached"),
     4400: ("fatal_protocol", "bad_frame"),
     4402: ("fatal_credits", "out_of_credits"),
+    4408: ("fatal_protocol", "ack_timeout"),
+    4413: ("fatal_protocol", "buffer_full"),
+    4029: ("fatal_protocol", "protocol_error"),
+    4503: ("fatal_protocol", "protocol_error"),
 }
 for _code in (1001, 1005, 1006, 1011, 1012, 1013):
     _CLOSE_CODES[_code] = ("reconnect", "transport")
 
 
 def classify_close_code(code: int) -> CloseDisposition:
-    """Classify a WebSocket close code using the shared protocol policy."""
-    action, error_code = _CLOSE_CODES.get(code, ("fatal_protocol", "protocol_error"))
+    """Classify a WebSocket close code using the shared protocol policy.
+
+    A code this SDK does not know reconnects, so a newer server can add codes.
+    """
+    action, error_code = _CLOSE_CODES.get(code, ("reconnect", "transport"))
     return CloseDisposition(code, action, action == "reconnect", error_code)
 
 

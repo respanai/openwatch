@@ -636,12 +636,11 @@ impl CloseAction {
 pub const fn classify_close_code(code: u16) -> CloseAction {
     match code {
         1000 => CloseAction::CleanEnd,
-        1001 | 1005 | 1006 | 1011 | 1012 | 1013 => CloseAction::Reconnect,
         4001 => CloseAction::FatalAuth,
         4004 => CloseAction::FatalNotFound,
         4009 => CloseAction::FatalConflict,
-        4400 => CloseAction::FatalProtocol,
+        4029 | 4400 | 4408 | 4413 | 4503 => CloseAction::FatalProtocol,
         4402 => CloseAction::FatalCredits,
-        _ => CloseAction::FatalProtocol,
+        _ => CloseAction::Reconnect,
     }
 }

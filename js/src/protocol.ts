@@ -31,6 +31,8 @@ export const LIMITS = {
   max_result_queue: 1024,
   max_event_queue: 1024,
   max_outbound_queue: 1024,
+  /** Ack after this many new results even when `ack_interval` has not passed. */
+  ack_every_results: 32,
 } as const;
 
 /** Canonical Span-03 v2 retryable HTTP statuses (`spec/protocol/state_machine.json`). */
@@ -110,11 +112,16 @@ export function classifyCloseCode(code: number): CloseAction {
     case 4009:
       return "fatal_conflict";
     case 4400:
+    case 4408: // no ack for 60 s
+    case 4413:
+    case 4029:
+    case 4503:
       return "fatal_protocol";
     case 4402:
       return "fatal_credits";
     default:
-      return "fatal_protocol";
+      // A newer server may add codes; reattach within the hold window.
+      return "reconnect";
   }
 }
 

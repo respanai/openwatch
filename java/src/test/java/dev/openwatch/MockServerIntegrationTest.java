@@ -240,8 +240,28 @@ class MockServerIntegrationTest {
     }
 
     @Test
-    void scenarioDrop1011OnceReplaysAndZeroDuplicates() throws Exception {
-        Protocol.StreamConfig config = configFor("drop_1011_once", null);
+    void ackTimeoutKeepsReasonAndNeverReattaches() throws Exception {
+        try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
+             OpenWatchStream stream = client.connect(configFor("close_4408", null))) {
+            stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
+            assertTrue(stream.receiveResult(5000).isPresent());
+            stream.sendVp9(Vp9Fixtures.syntheticDelta(new byte[]{2}));
+            var err = assertThrows(OpenWatchException.class, () -> stream.receiveResult(5000));
+            assertEquals(4408, err.wsCloseCode());
+            assertFalse(err.isRetryable());
+            assertTrue(err.getMessage().contains("no ack for 60 s"));
+            assertEquals(1L, Json.asLong(inspectStream(stream.streamId()).get("attach_count")));
+        }
+    }
+
+    @Test
+    void retryableClosesReplayWithoutDuplicates() throws Exception {
+        checkReplay("drop_1011_once");
+        checkReplay("unknown_close_once");
+    }
+
+    private void checkReplay(String scenario) throws Exception {
+        Protocol.StreamConfig config = configFor(scenario, null);
         byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1});
         byte[] delta = Vp9Fixtures.syntheticDelta(new byte[]{2});
 
@@ -253,7 +273,7 @@ class MockServerIntegrationTest {
             Optional<Protocol.FrameResult> r0 = stream.receiveResult(5_000);
             assertTrue(r0.isPresent() && r0.get().seq() == 0L);
 
-            stream.sendVp9(delta); // seq 1 triggers 1011 drop
+            stream.sendVp9(delta); // seq 1 triggers a disconnect
             Thread.sleep(50);
             stream.sendVp9(delta); // seq 2 during reconnect
             stream.sendVp9(delta); // seq 3 during reconnect
@@ -268,7 +288,7 @@ class MockServerIntegrationTest {
         }
 
         Map<String, Object> inspected = inspectStream(streamId);
-        assertTrue(Json.asLong(inspected.get("attach_count")) >= 2L);
+        assertEquals(List.of(0L, 1L), inspected.get("attach_acks"));
         assertEquals(List.of(), inspected.get("post_reconnect_duplicate_seqs"));
         assertEquals(List.of(), inspected.get("out_of_order_seqs"));
         assertEquals(List.of(), inspected.get("vp9_errors"));

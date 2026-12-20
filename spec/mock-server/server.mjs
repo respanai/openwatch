@@ -27,6 +27,12 @@
  *   - "malformed_message": Sends a malformed server JSON frame (`{"type":"result","seq":0,"answers":[{"question":"q","value":null}]}`) to test message validation.
  *   - "cold_start_429": Returns HTTP 429 on first POST /v1/streams for a given cold_start_key, succeeds on second.
  *   - "one_time_token": Drops first WS with 1011 after 1 frame to force reconnect, then rejects reused token on second attach with 4001.
+ *   - "ack_window_warning": Sends `{"type":"warning","reason":"ack_window_full",...}` after the first result, then continues as "normal".
+ *   - "close_4408": Closes 4408 (no ack for 60 s) after 2 frames; clients must fail without reconnecting.
+ *   - "unknown_close_once": Drops the first WebSocket with an unknown close code (4777) after 2 frames; clients must reattach.
+ *
+ * `/_inspect` also reports `client_messages` (every client text message, in order) and
+ * `attach_acks` (the `?ack=` of every attach).
  *
  * Endpoints:
  *   GET  /healthz
@@ -346,6 +352,8 @@ const server = http.createServer(async (req, res) => {
         out_of_order_seqs: rec.outOfOrderSeqs,
         vp9_errors: rec.vp9Errors,
         image_count: rec.imageCount,
+        client_messages: rec.clientMessages,
+        attach_acks: rec.attachAcks,
         deleted: rec.deleted,
         delete_attempts: rec.deleteAttempts,
         status: rec.status,
@@ -442,6 +450,8 @@ const server = http.createServer(async (req, res) => {
       outOfOrderSeqs: [],
       vp9Errors: [],
       imageCount: 0,
+      clientMessages: [],
+      attachAcks: [],
       deleted: false,
       deleteAttempts: 0,
       createdAt: Date.now(),
@@ -599,6 +609,7 @@ server.on("upgrade", (req, socket) => {
   }
 
   rec.attachCount += 1;
+  rec.attachAcks.push(queryAckRaw === null ? null : queryAck);
   if ((rec.scenario === "credits_with_backlog" && rec.attachCount > 1) ||
       (rec.scenario === "credits_during_replay" && rec.attachCount > 2)) {
     sendWsClose(socket, conn, 4001, "unexpected reattach after fatal close");
@@ -682,6 +693,7 @@ server.on("upgrade", (req, socket) => {
             sendWsClose(socket, conn, 4400, "invalid json");
             return;
           }
+          rec.clientMessages.push(msg.type === "ack" ? { type: "ack", seq: msg.seq } : { type: msg.type });
           if (msg.type === "ack" && typeof msg.seq === "number") {
             rec.clientAck = Math.max(rec.clientAck, msg.seq);
           } else if (msg.type === "end") {
@@ -771,6 +783,14 @@ server.on("upgrade", (req, socket) => {
             sendWsClose(socket, conn, 1011, "simulated gpu move");
             return;
           }
+          if (rec.scenario === "unknown_close_once" && rec.attachCount === 1 && rec.receivedSeqs.length >= 2) {
+            sendWsClose(socket, conn, 4777, "a close code this SDK does not know");
+            return;
+          }
+          if (rec.scenario === "close_4408" && rec.receivedSeqs.length >= 2) {
+            sendWsClose(socket, conn, 4408, 'no ack for 60 s; send {"type":"ack"} at least every 64 results');
+            return;
+          }
           if (
             ["permanent_4001_on_reconnect", "one_time_token", "error_on_resume", "unacked_reattach"].includes(rec.scenario) &&
             rec.attachCount === 1
@@ -831,6 +851,9 @@ server.on("upgrade", (req, socket) => {
           if (shouldAnswer) {
             const answers = buildAnswers(rec.questions, seq, rec.scenario);
             sendWsText(socket, conn, { type: "result", seq, answers, latency_ms: 3.5 });
+            if (rec.scenario === "ack_window_warning" && seq === 0) {
+              sendWsText(socket, conn, { type: "warning", reason: "ack_window_full", acked: rec.clientAck, window: 64 });
+            }
           }
 
           // Send the terminal close immediately behind the first result, while

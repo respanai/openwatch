@@ -288,6 +288,9 @@ for (const file of discoveredFiles) {
           expect(action === "reconnect").toBe(c.retryable);
         });
       }
+      it("reconnects on close codes this SDK does not know", () => {
+        for (const code of [1002, 4005, 4777]) expect(classifyCloseCode(code)).toBe("reconnect");
+      });
     });
   } else if (file === "http_errors.json") {
     HANDLED_FILES.add(file);

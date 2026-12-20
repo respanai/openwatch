@@ -9,7 +9,13 @@ namespace openwatch {
 
 namespace detail {
 constexpr bool retryable_close(int code) noexcept {
-    return code == 1001 || code == 1005 || code == 1006 || code == 1011 || code == 1012 || code == 1013;
+    switch (code) {
+        case 1000: case 4001: case 4004: case 4009: case 4029:
+        case 4400: case 4402: case 4408: case 4413: case 4503:
+            return false;
+        default:
+            return true;
+    }
 }
 } // namespace detail
 

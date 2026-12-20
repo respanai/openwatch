@@ -1490,3 +1490,75 @@ async def test_invalid_stream_json_fails_before_request(invalid: object) -> None
     assert caught.value.code == "invalid_config"
     assert "private" not in str(caught.value)
     assert caught.value.__context__ is None
+
+
+async def test_acks_every_32_results_and_once_more_before_end(mock_server_url: str) -> None:
+    """The cursor is acked at 32 results without waiting for the timer, and flushed before end."""
+    async with OpenWatch(api_key="test-key", base_url=mock_server_url) as client:
+        stream = await client.connect(questions=_default_questions(), ack_interval_s=30.0)
+        await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
+        for _ in range(39):
+            await stream.send_vp9(synthetic_vp9_delta())
+        for seq in range(40):
+            res = await stream.receive(wait_s=3.0)
+            assert res is not None
+            assert res["seq"] == seq
+        await stream.close()
+        assert stream.error is None
+        info = await _inspect(mock_server_url, stream.stream_id)
+    # N means "every result below N": the last result seq + 1.
+    assert info["client_messages"] == [
+        {"type": "ack", "seq": 32},
+        {"type": "ack", "seq": 40},
+        {"type": "end"},
+    ]
+
+
+async def test_ack_window_warning_does_not_end_the_stream(mock_server_url: str) -> None:
+    async with OpenWatch(api_key="test-key", base_url=mock_server_url) as client:
+        stream = await client.connect(
+            questions=_default_questions(), metadata={"scenario": "ack_window_warning"}
+        )
+        await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
+        await stream.send_vp9(synthetic_vp9_delta())
+        assert [(await stream.receive(wait_s=3.0) or {}).get("seq") for _ in range(2)] == [0, 1]
+        assert stream.state == "open"
+        await stream.close()
+        assert stream.state == "closed"
+        assert stream.error is None
+
+
+async def test_close_4408_is_final_and_keeps_its_reason(mock_server_url: str) -> None:
+    async with OpenWatch(api_key="test-key", base_url=mock_server_url) as client:
+        stream = await client.connect(
+            questions=_default_questions(), metadata={"scenario": "close_4408", "hold_seconds": 5}
+        )
+        await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
+        await stream.send_vp9(synthetic_vp9_delta())
+        assert (await stream.receive(wait_s=3.0) or {}).get("seq") == 0
+        with pytest.raises(OpenWatchError) as exc:
+            await stream.receive(wait_s=3.0)
+        assert exc.value.code == "ack_timeout"
+        assert not exc.value.retryable
+        assert "no ack for 60 s" in str(exc.value)
+        assert stream.state == "failed"
+        await stream.close()
+        info = await _inspect(mock_server_url, stream.stream_id)
+        assert info["attach_count"] == 1
+
+
+async def test_unknown_close_code_reattaches_with_the_ack_cursor(mock_server_url: str) -> None:
+    async with OpenWatch(api_key="test-key", base_url=mock_server_url) as client:
+        stream = await client.connect(
+            questions=_default_questions(),
+            metadata={"scenario": "unknown_close_once", "hold_seconds": 5},
+        )
+        await stream.send_vp9(synthetic_vp9_keyframe(640, 480))
+        assert (await stream.receive(wait_s=3.0) or {}).get("seq") == 0
+        await stream.send_vp9(synthetic_vp9_delta())
+        assert (await stream.receive(wait_s=5.0) or {}).get("seq") == 1
+        await stream.close()
+        assert stream.error is None
+        info = await _inspect(mock_server_url, stream.stream_id)
+    assert info["attach_count"] == 2
+    assert info["attach_acks"] == [0, 1]

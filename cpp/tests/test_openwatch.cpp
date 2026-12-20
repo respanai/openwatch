@@ -1448,9 +1448,26 @@ void test_shared_mock_server_scenarios() {
         OW_CHECK(info.at("received_seqs") == json::array({0, 1}));
     }
 
-    // 2. drop_1011_once
     {
-        auto stream = client.connect(make_scenario_config("drop_1011_once").dump());
+        auto stream = client.connect(make_scenario_config("close_4408").dump());
+        stream.send_vp9(kf);
+        OW_CHECK(stream.receive_result(3000).has_value());
+        stream.send_vp9(delta);
+        bool timed_out = false;
+        try {
+            (void)stream.receive_result(5000);
+        } catch (const openwatch::OpenWatchError& err) {
+            OW_CHECK(err.ws_close_code() == 4408 && !err.retryable());
+            OW_CHECK(std::string(err.what()).find("no ack for 60 s") != std::string::npos);
+            timed_out = true;
+        }
+        OW_CHECK(timed_out);
+        OW_CHECK(mock.inspect(stream.stream_id()).at("attach_count") == 1);
+        stream.close();
+    }
+
+    for (const auto* scenario : {"drop_1011_once", "unknown_close_once"}) {
+        auto stream = client.connect(make_scenario_config(scenario).dump());
         std::string sid = stream.stream_id();
         OW_CHECK(stream.send_vp9(kf) == 0);
         auto r0 = stream.receive_result(3000);
@@ -1461,7 +1478,7 @@ void test_shared_mock_server_scenarios() {
         OW_CHECK(!std::get<bool>(answer.value));
         OW_CHECK(answer.confidence == 0.95);
 
-        OW_CHECK(stream.send_vp9(delta) == 1); // triggers 1011 drop
+        OW_CHECK(stream.send_vp9(delta) == 1); // triggers a disconnect
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
         OW_CHECK(stream.send_vp9(delta) == 2);
         OW_CHECK(stream.send_vp9(delta) == 3);
@@ -1469,17 +1486,17 @@ void test_shared_mock_server_scenarios() {
         std::vector<uint64_t> seqs;
         for (int i = 0; i < 3; ++i) {
             auto r = stream.receive_result(5000);
-            OW_CHECK_MSG(r.has_value(), "missing result in drop_1011_once at " + std::to_string(i));
+            OW_CHECK_MSG(r.has_value(), "missing result after reattach at " + std::to_string(i));
             seqs.push_back(r->seq);
         }
         OW_CHECK((seqs == std::vector<uint64_t>{1, 2, 3}));
         stream.close();
 
         json info = mock.inspect(sid);
-        OW_CHECK(info.at("attach_count").get<int>() >= 2);
+        OW_CHECK(info.at("attach_acks") == json::array({0, 1}));
         OW_CHECK(info.at("vp9_errors").empty());
         OW_CHECK(info.at("out_of_order_seqs").empty());
-        std::cout << "[PASS] mock-server scenario: drop_1011_once\n";
+        std::cout << "[PASS] mock-server scenario: " << scenario << "\n";
     }
 
     // 3. replay_duplicate_result

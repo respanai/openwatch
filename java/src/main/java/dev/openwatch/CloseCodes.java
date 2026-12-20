@@ -41,13 +41,12 @@ final class CloseCodes {
     public static CloseAction classify(int code) {
         return switch (code) {
             case 1000 -> CloseAction.CLEAN_END;
-            case 1001, 1005, 1006, 1011, 1012, 1013 -> CloseAction.RECONNECT;
             case 4001 -> CloseAction.FATAL_AUTH;
             case 4004 -> CloseAction.FATAL_NOT_FOUND;
             case 4009 -> CloseAction.FATAL_CONFLICT;
-            case 4400 -> CloseAction.FATAL_PROTOCOL;
+            case 4029, 4400, 4408, 4413, 4503 -> CloseAction.FATAL_PROTOCOL;
             case 4402 -> CloseAction.FATAL_CREDITS;
-            default -> CloseAction.FATAL_PROTOCOL;
+            default -> CloseAction.RECONNECT;
         };
     }
 

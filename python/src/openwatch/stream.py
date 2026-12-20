@@ -31,6 +31,7 @@ from .signals import Signal
 from .signals.verify import VerifierContext
 from .timeline import Timeline
 from .transport import (
+    ACK_EVERY_RESULTS,
     ACK_INTERVAL_S,
     END_DRAIN_TIMEOUT_S,
     MAX_EVENT_QUEUE,
@@ -85,7 +86,7 @@ class Stream:
       -> ``closed`` | ``failed``)
     * VP9 header validation and keyframe-first enforcement on :meth:`send_vp9`
     * Raw JPEG/PNG/WebP forwarding for edge transcoders via :meth:`send_image`
-    * Keyframe-aligned :class:`ReplayBuffer` and periodic (~1 s) client acks
+    * Keyframe-aligned replay, with acks every 32 results, every second and before end
     * Reconnect replay without duplicating queued frames or duplicate results
     * Persistent ``hold_seconds`` reconnect deadline and fail-fast on fatal close codes
     * Bounded queues (1024) preserving terminal ``StateEnded`` events and errors
@@ -572,7 +573,7 @@ class Stream:
             if kind == "ended":
                 return False
             await stream._apply_message(kind, payload)
-            if stream.client_ack - self.last_ack >= 32:
+            if stream.client_ack - self.last_ack >= ACK_EVERY_RESULTS:
                 self.ack_due.set()
             self.retry.progress(stream.client_ack, stream.server_ack)
             return None

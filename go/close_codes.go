@@ -30,8 +30,6 @@ func closePolicy(code int) closeDisposition {
 	switch code {
 	case 1000:
 		return closeDisposition{closeActionCleanEnd, ErrorTypeUnknown, "ws_1000"}
-	case 1001, 1005, 1006, 1011, 1012, 1013:
-		return closeDisposition{closeActionReconnect, ErrorTypeTransport, ErrorCodeTransport}
 	case 4001:
 		return closeDisposition{closeActionFatalAuth, ErrorTypeAuth, ErrorCodeUnauthorized}
 	case 4004:
@@ -42,8 +40,10 @@ func closePolicy(code int) closeDisposition {
 		return closeDisposition{closeActionFatalProtocol, ErrorTypeProtocol, ErrorCodeBadFrame}
 	case 4402:
 		return closeDisposition{closeActionFatalCredits, ErrorTypeOutOfCredits, ErrorCodeOutOfCredits}
-	default:
+	case 4029, 4408, 4413, 4503:
 		return closeDisposition{closeActionFatalProtocol, ErrorTypeProtocol, ErrorCode(fmt.Sprintf("ws_%d", code))}
+	default:
+		return closeDisposition{closeActionReconnect, ErrorTypeTransport, ErrorCodeTransport}
 	}
 }
 

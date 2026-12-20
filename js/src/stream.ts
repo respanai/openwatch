@@ -365,7 +365,7 @@ export class Stream {
         // forward-compatible — ignore valid JSON objects with unrecognized string type.
         return;
       }
-      if (this.clientAck - this.lastSentAck >= 32) this.acknowledge();
+      if (this.clientAck - this.lastSentAck >= LIMITS.ack_every_results) this.acknowledge();
     } catch (err) {
       this.transitionFailed(
         err instanceof OpenWatchError ? err : new OpenWatchError(String(err), "fatal_protocol"),

@@ -94,6 +94,7 @@ type mockInspect struct {
 	Scenario                   string   `json:"scenario"`
 	AttachCount                int      `json:"attach_count"`
 	ServerAck                  uint64   `json:"server_ack"`
+	AttachAcks                 []uint64 `json:"attach_acks"`
 	ClientAck                  uint64   `json:"client_ack"`
 	ReceivedSeqs               []uint64 `json:"received_seqs"`
 	DuplicateSeqs              []uint64 `json:"duplicate_seqs"`
@@ -497,43 +498,72 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		}
 	})
 
-	t.Run("drop_1011_once", func(t *testing.T) {
-		ms.reset(t)
-		client := newClient(t)
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Run("close_4408", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-
-		stream, err := client.Connect(ctx, scenarioCfg("drop_1011_once", nil), nil)
+		stream, err := newClient(t).Connect(ctx, scenarioCfg("close_4408", nil), nil)
 		if err != nil {
-			t.Fatalf("Connect: %v", err)
+			t.Fatal(err)
 		}
-		if _, err := stream.SendVP9(kf); err != nil {
-			t.Fatalf("SendVP9(0): %v", err)
+		defer stream.Close(ctx)
+		if _, err = stream.SendVP9(kf); err != nil {
+			t.Fatal(err)
 		}
-		r0, err := stream.ReceiveResult(ctx)
-		if err != nil || r0.Seq != 0 {
-			t.Fatalf("ReceiveResult(0) = (%+v, %v)", r0, err)
+		if _, err = stream.ReceiveResult(ctx); err != nil {
+			t.Fatal(err)
 		}
-		// seq 1 triggers 1011 drop; send seq 2 and 3 as well.
-		for i := 1; i <= 3; i++ {
-			if _, err := stream.SendVP9(delta); err != nil {
-				t.Fatalf("SendVP9(%d): %v", i, err)
-			}
+		if _, err = stream.SendVP9(delta); err != nil {
+			t.Fatal(err)
 		}
-		for i := uint64(1); i <= 3; i++ {
-			r, err := stream.ReceiveResult(ctx)
-			if err != nil || r.Seq != i {
-				t.Fatalf("ReceiveResult(%d) = (%+v, %v)", i, r, err)
-			}
+		_, err = stream.ReceiveResult(ctx)
+		var failure *openwatch.APIError
+		if !errors.As(err, &failure) || failure.WSCode != 4408 || failure.Retryable() || !strings.Contains(failure.Message, "no ack for 60 s") {
+			t.Fatalf("expected terminal ACK timeout, got %v", err)
 		}
-		if err := stream.Close(ctx); err != nil {
-			t.Fatalf("Close: %v", err)
-		}
-		ins := ms.inspect(t, stream.ID())
-		if ins.AttachCount != 2 || len(ins.PostReconnectDuplicateSeqs) != 0 || len(ins.OutOfOrderSeqs) != 0 || len(ins.VP9Errors) != 0 {
-			t.Fatalf("unexpected inspect: %+v", ins)
+		if ms.inspect(t, stream.ID()).AttachCount != 1 {
+			t.Fatal("retried ACK timeout")
 		}
 	})
+
+	for _, scenario := range []string{"drop_1011_once", "unknown_close_once"} {
+		t.Run(scenario, func(t *testing.T) {
+			ms.reset(t)
+			client := newClient(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			stream, err := client.Connect(ctx, scenarioCfg(scenario, nil), nil)
+			if err != nil {
+				t.Fatalf("Connect: %v", err)
+			}
+			if _, err := stream.SendVP9(kf); err != nil {
+				t.Fatalf("SendVP9(0): %v", err)
+			}
+			r0, err := stream.ReceiveResult(ctx)
+			if err != nil || r0.Seq != 0 {
+				t.Fatalf("ReceiveResult(0) = (%+v, %v)", r0, err)
+			}
+			// seq 1 triggers a disconnect; send seq 2 and 3 as well.
+			for i := 1; i <= 3; i++ {
+				if _, err := stream.SendVP9(delta); err != nil {
+					t.Fatalf("SendVP9(%d): %v", i, err)
+				}
+			}
+			for i := uint64(1); i <= 3; i++ {
+				r, err := stream.ReceiveResult(ctx)
+				if err != nil || r.Seq != i {
+					t.Fatalf("ReceiveResult(%d) = (%+v, %v)", i, r, err)
+				}
+			}
+			if err := stream.Close(ctx); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			ins := ms.inspect(t, stream.ID())
+			if !slices.Equal(ins.AttachAcks, []uint64{0, 1}) || ins.AttachCount != 2 || len(ins.PostReconnectDuplicateSeqs) != 0 || len(ins.OutOfOrderSeqs) != 0 || len(ins.VP9Errors) != 0 {
+				t.Fatalf("unexpected inspect: %+v", ins)
+			}
+		})
+	}
 
 	t.Run("replay_duplicate_result", func(t *testing.T) {
 		ms.reset(t)

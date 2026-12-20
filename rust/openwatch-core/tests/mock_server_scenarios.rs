@@ -252,12 +252,41 @@ async fn image_drop_once() {
 }
 
 #[tokio::test]
-async fn mock_scenario_drop_1011_once() {
+async fn ack_timeout_keeps_reason_and_never_reattaches() {
     let srv = SharedMockServer::start();
     let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
     let stream = client
         .connect(
-            scenario_config("drop_1011_once", door_question(), vec![]),
+            scenario_config("close_4408", door_question(), vec![]),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    let wait = Some(Duration::from_secs(5));
+    stream
+        .send_vp9(synthetic_vp9_keyframe(640, 480, &[1]))
+        .unwrap();
+    assert_eq!(stream.receive_result(wait).await.unwrap().unwrap().seq, 0);
+    stream.send_vp9(synthetic_vp9_delta(&[2])).unwrap();
+    let err = stream.receive_result(wait).await.unwrap_err();
+    assert!(!err.is_retryable());
+    assert!(err.to_string().contains("no ack for 60 s"), "{err}");
+    assert_eq!(srv.inspect(stream.stream_id()).await["attach_count"], 1);
+    stream.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn retryable_closes_replay_without_duplicates() {
+    check_replay("drop_1011_once").await;
+    check_replay("unknown_close_once").await;
+}
+
+async fn check_replay(scenario: &str) {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let stream = client
+        .connect(
+            scenario_config(scenario, door_question(), vec![]),
             BTreeMap::new(),
         )
         .await
@@ -275,7 +304,7 @@ async fn mock_scenario_drop_1011_once() {
         .unwrap();
     assert_eq!(r0.seq, 0);
 
-    stream.send_vp9(delta.clone()).unwrap(); // seq 1 -> triggers 1011 drop
+    stream.send_vp9(delta.clone()).unwrap(); // seq 1 -> triggers a disconnect
     tokio::time::sleep(Duration::from_millis(30)).await;
     stream.send_vp9(delta).unwrap(); // seq 2 -> sent after/during reconnect
 
@@ -291,7 +320,7 @@ async fn mock_scenario_drop_1011_once() {
     assert_eq!(got, vec![1, 2]);
 
     let inspected = srv.inspect(&sid).await;
-    assert!(inspected["attach_count"].as_u64().unwrap() >= 2);
+    assert_eq!(inspected["attach_acks"], json!([0, 1]));
     assert_eq!(inspected["post_reconnect_duplicate_seqs"], json!([]));
     assert_eq!(inspected["vp9_errors"], json!([]));
     assert_eq!(inspected["out_of_order_seqs"], json!([]));

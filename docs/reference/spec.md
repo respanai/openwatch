@@ -12,7 +12,7 @@ single shared specification directory in CI.
 - [`spec/protocol/`](../../spec/protocol/) — Shared Span-03 protocol v2 wire & lifecycle contract:
   - [`vp9.json`](../../spec/protocol/vp9.json) — VP9 uncompressed header inspection, `seq:u64 | t_ms:u64 | VP9` binary framing, and invalid wire rejection.
   - [`replay_buffer.json`](../../spec/protocol/replay_buffer.json) — Keyframe-first invariant, mid-GOP ack snapping, replay snapping, monotonic `client_ack`, and GOP-aligned capacity eviction.
-  - [`close_codes.json`](../../spec/protocol/close_codes.json) — Canonical WebSocket close-code policy (`1000`, `1001`, `1006`, `1011`, `4001`, `4004`, `4009`, `4400`, `4402`).
+  - [`close_codes.json`](../../spec/protocol/close_codes.json) — Canonical WebSocket close-code policy (`1000`, `1001`, `1006`, `1011`, `4001`, `4004`, `4009`, `4400`, `4402`, `4408`, `4413`). A code not listed reconnects within the hold window.
   - [`http_errors.json`](../../spec/protocol/http_errors.json) — HTTP status and error-code mapping to typed SDK errors and retryability.
   - [`state_machine.json`](../../spec/protocol/state_machine.json) — Explicit connection state machine (`connecting`, `open`, `reconnecting`, `closing`, `closed`, `failed`) and reconnect invariants.
   - [`questions.json`](../../spec/protocol/questions.json) — Serialization and validation vectors for all 6 Span-03 protocol v2 question kinds.
@@ -21,7 +21,15 @@ single shared specification directory in CI.
   Supports all 12 cross-SDK scenarios: `normal`, `send_image`, `drop_1011_once`,
   `replay_duplicate_result`, `ack_then_drop_loop`, `fatal_on_connect_4001`,
   `permanent_4001_on_reconnect`, `clean_close_1000`, `bad_answer`, `malformed_message`,
-  `cold_start_429`, and `one_time_token`.
+  `cold_start_429`, `one_time_token`, `ack_window_warning`, `close_4408` and `unknown_close_once`.
+
+## Acks
+
+The SDK acks results with `{"type":"ack","seq":N}`, where `N` is the last result's
+`seq` plus one: it has every result below `N`. It acks every second or every 32
+results, whichever comes first, keeps acking while draining, acks once more before
+`{"type":"end"}`, and reattaches with `?ack=N`. A `warning` message such as
+`ack_window_full` never ends the stream. Close `4408` (no ack for 60 s) is final.
 
 ## VP9 streaming protocol v2
 
