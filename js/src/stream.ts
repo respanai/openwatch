@@ -144,7 +144,7 @@ export class Stream {
   }
 
   /**
-   * Push a raw JPEG/PNG/WebP image frame to an image-capable gateway.
+   * Push one encoded image to an image-capable gateway.
    *
    * Skips local VP9 header validation so the edge container transcodes frames to VP9.
    * Frames sent during a reconnect are queued (bounded by `LIMITS.max_outbound_queue`)

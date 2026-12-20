@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -190,6 +191,16 @@ public:
 
     /// `DELETE /v1/streams/{id}` — terminate and clean up a stream.
     void delete_stream(const std::string& stream_id) const;
+
+    /// Forward a file, HTTP(S) source or RTSP camera. Return false from
+    /// on_result to stop early. Compressed streams serialize callbacks on a receiver thread.
+    void watch(const std::string& input, const std::string& config_json,
+               const std::function<bool(const FrameResult&)>& on_result, bool encode_locally = false) const;
+
+    /// Pull one encoded image at a time until next returns an empty optional.
+    void watch_images(const std::function<std::optional<std::vector<uint8_t>>()>& next,
+                      const std::string& config_json,
+                      const std::function<bool(const FrameResult&)>& on_result) const;
 
     /// Create a stream via `POST /v1/streams` and attach to its v2 WebSocket.
     LiveStream connect(

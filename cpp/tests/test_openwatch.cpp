@@ -5,6 +5,7 @@
 #include "../src/protocol.hpp"
 #include "../src/replay_buffer.hpp"
 #include "../src/send_log.hpp"
+#include "../src/input_window.hpp"
 #include "../src/reconnect_window.hpp"
 #include "../src/close_codes.hpp"
 #include <nlohmann/json.hpp>
@@ -574,6 +575,50 @@ void run_protocol_state_machine_spec(const fs::path& path) {
     }
 
     std::cout << "[PASS] spec/protocol/state_machine.json (states, timeouts, limits, retry statuses)\n";
+}
+
+void test_relay_input_window() {
+    using openwatch::detail::InputWindow;
+    InputWindow legacy(json::object());
+    OW_CHECK(legacy.reserve(1) == 0 && !legacy.fits(1));
+    legacy.acknowledge(1u);
+    OW_CHECK(legacy.empty());
+    for (auto invalid : {
+        R"({"input_window":8})", R"({"input_window_bytes":16777216})",
+        R"({"input_window":null,"input_window_bytes":null})",
+        R"({"input_window":8.0,"input_window_bytes":16777216})",
+        R"({"input_window":0,"input_window_bytes":16777216})",
+        R"({"input_window":33,"input_window_bytes":16777216})",
+        R"({"input_window":8,"input_window_bytes":16777215})",
+        R"({"input_window":8,"input_window_bytes":33554433})"}) {
+        try {
+            InputWindow window(json::parse(invalid));
+            OW_CHECK(false);
+        } catch (const openwatch::OpenWatchError& error) {
+            OW_CHECK(error.code() == openwatch::ErrorCode::Protocol);
+        }
+    }
+    constexpr size_t cap = 16 << 20;
+    InputWindow window(json::parse(R"({"input_window":8,"input_window_bytes":16777216})"));
+    OW_CHECK(window.fits(cap));
+    OW_CHECK(window.reserve(cap - 10) == 0);
+    OW_CHECK(window.reserve(3) == 1);
+    OW_CHECK(window.reserve(7) == 2);
+    OW_CHECK(!window.fits(1));
+    window.acknowledge(2u);
+    OW_CHECK(window.fits(cap - 7) && !window.fits(cap - 6));
+    for (size_t i = 3; i < 10; ++i) OW_CHECK(window.reserve(1) == i);
+    OW_CHECK(!window.fits(1));
+    for (const auto& invalid : json::array({nullptr, "3", 3.0, 1u, 2u, 11u})) {
+        try {
+            window.acknowledge(invalid);
+            OW_CHECK(false);
+        } catch (const openwatch::OpenWatchError& error) {
+            OW_CHECK(error.code() == openwatch::ErrorCode::Protocol);
+        }
+    }
+    window.acknowledge(10u);
+    OW_CHECK(window.empty() && window.fits(cap));
 }
 
 void test_vp9_source() {
@@ -1165,6 +1210,104 @@ json make_scenario_config(
 void test_shared_mock_server_scenarios() {
     NodeMockServer mock;
     openwatch::OpenWatchClient client("test-key", mock.url());
+    if (const auto* video = std::getenv("OPENWATCH_WATCH_VIDEO")) {
+        for (bool stop_early : {false, true}) {
+            uint64_t count = 0;
+            client.watch(video, make_scenario_config("normal").dump(), [&](const auto& result) {
+                OW_CHECK(result.seq == count && result.t == count / 5.0);
+                OW_CHECK(!result.answers.empty());
+                ++count;
+                return !stop_early;
+            });
+            OW_CHECK(count == (stop_early ? 1u : 5u));
+        }
+    }
+    auto cfg = make_scenario_config("normal");
+    if (std::getenv("OPENWATCH_RTSP_TEST")) {
+        ix::HttpClient http(false);
+        auto resp = http.get(mock.url() + "/source/rtsp", http.createRequest());
+        OW_CHECK(resp && resp->statusCode == 200);
+        for (auto codec : {"h264", "h265", "mjpeg"}) {
+            auto camera = resp->body.substr(0, resp->body.rfind('/') + 1) + codec;
+            int count = 0;
+            client.watch(camera, cfg.dump(), [&](const auto&) { ++count; return true; });
+            OW_CHECK(count == 2);
+        }
+    }
+    if (auto video = std::getenv("OPENWATCH_WATCH_VIDEO")) {
+        int count = 0;
+        client.watch(video, cfg.dump(), [&](const auto& frame) {
+            OW_CHECK(frame.t == count / 5.0);
+            ++count;
+            return true;
+        }, true);
+        OW_CHECK(count == 5);
+    }
+    for (const auto& [source, expected] : std::map<std::string,int>{{"clip.mp4",5},{"photo.jpg",1},
+            {"camera.mjpg",2},{"thumbnail.mjpg",2},{"master.m3u8",2},{"init.m3u8",2}}) {
+        int count = 0;
+        client.watch(mock.url() + "/source/" + source, cfg.dump(), [&](const auto&) {
+            ++count;
+            return true;
+        });
+        OW_CHECK(count == expected);
+    }
+    {
+        const std::vector<std::string> signatures = {"\xff\xd8\xff", "\x89PNG\r\n\x1a\n",
+            "RIFF0000WEBP", "GIF89a", "BM", std::string("II*\0",4), "0000ftypavif", "0000ftypheic", "0000ftypmif1"};
+        size_t sent = 0, received = 0;
+        client.watch_images([&]() -> std::optional<std::vector<uint8_t>> {
+            OW_CHECK(sent == received);
+            if (sent == signatures.size()) return std::nullopt;
+            const auto& bytes = signatures[sent++];
+            return std::vector<uint8_t>(bytes.begin(), bytes.end());
+        }, cfg.dump(), [&](const auto&) { ++received; return true; });
+        OW_CHECK(received == signatures.size());
+    }
+    {
+        int count = 0;
+        client.watch(mock.url() + "/source/live.ts", cfg.dump(), [&](const auto&) { ++count; return true; });
+        OW_CHECK(count > 0);
+        cfg["model"] = "mock:delayed";
+        auto start = std::chrono::steady_clock::now();
+        count = 0;
+        client.watch(mock.url() + "/source/stalled.ts", cfg.dump(), [&](const auto&) { ++count; return false; });
+        OW_CHECK(count == 1 && std::chrono::steady_clock::now() - start < std::chrono::seconds(6));
+        const auto live = mock.url() + "/source/live.m3u8";
+        // The windowed peer waits for segment two before acknowledging both.
+        for (auto model : {"mock:window", "mock:single"}) {
+            cfg["model"] = model;
+            uint64_t seq = 0;
+            client.watch(live, cfg.dump(), [&](const auto& result) {
+                OW_CHECK(result.seq == seq++);
+                return true;
+            });
+            OW_CHECK(seq == 2);
+        }
+        for (auto model : {"mock:legacy", "mock:bad-window"}) {
+            cfg["model"] = model;
+            try {
+                client.watch(live, cfg.dump(), [](const auto&) { return true; });
+                OW_CHECK(false);
+            } catch (const openwatch::OpenWatchError& error) {
+                OW_CHECK(error.code() == openwatch::ErrorCode::Protocol);
+            }
+        }
+    }
+    for (auto model : {"mock:large", "mock:truncated", "mock:error"}) {
+        cfg["model"] = model;
+        int count = 0;
+        bool failed = false;
+        try {
+            client.watch(mock.url() + "/source/clip.mp4", cfg.dump(), [&](const auto& result) {
+                OW_CHECK(result.t == count / 5.0);
+                ++count;
+                return true;
+            });
+        } catch (const openwatch::OpenWatchError&) { failed = true; }
+        OW_CHECK(failed == (cfg["model"] != "mock:large"));
+        OW_CHECK(count == 5);
+    }
     auto kf = fixtures::synthetic_vp9_keyframe(640, 480, {1, 2});
     auto delta = fixtures::synthetic_vp9_delta({3, 4});
 
@@ -2427,6 +2570,7 @@ int main() {
     std::cout << "OpenWatch Pure C++17 SDK Test Suite (v" << openwatch::version() << ")\n";
     OW_CHECK(!openwatch::version().empty());
     test_base_url_precedence();
+    test_relay_input_window();
     test_vp9_source();
     test_all_protocol_specs_autodiscovered();
     test_all_signal_specs_autodiscovered_via_v2_engine();

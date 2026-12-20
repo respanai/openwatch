@@ -41,6 +41,7 @@
  *   GET  /_inspect/{stream_id}
  */
 
+import { imageBytes, relayPacket, resetVideos, source, video } from "./watch.mjs";
 import crypto from "node:crypto";
 import http from "node:http";
 
@@ -324,6 +325,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && pathname === "/_reset") {
+    resetVideos();
     streams.clear();
     coldStartSeen.clear();
     res.writeHead(204);
@@ -331,6 +333,12 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (pathname.startsWith("/source/")) return source(url, req, res);
+  if (pathname.startsWith("/v1/videos")) {
+    if (!hasBearerAuth(req)) return res.writeHead(401).end();
+    try { return await video(url, req, res, buildAnswers); }
+    catch { res.destroy(); return; }
+  }
   const inspectMatch = pathname.match(/^\/_inspect\/([^/]+)$/);
   if (req.method === "GET" && inspectMatch) {
     const rec = streams.get(inspectMatch[1]);
@@ -438,6 +446,7 @@ const server = http.createServer(async (req, res) => {
       token,
       scenario,
       holdSeconds,
+      model: body.model,
       questions: body.questions || [],
       timestamps: new Map(),
       status: "open",
@@ -652,7 +661,16 @@ server.on("upgrade", (req, socket) => {
   if (rec.scenario === "server_error") {
     sendWsText(socket, conn, { type: "dropped", reason: "overload", count: 1 });
   }
-  sendWsText(socket, conn, { type: "ack", seq: rec.serverAck });
+  const encoding = url.searchParams.get("encoding");
+  const relay = ["h264", "h265", "mpegts", "fmp4"].includes(encoding);
+  const window = rec.model === "mock:single" ? {} : {
+    input_window: rec.model === "mock:bad-window" ? 33 : 8,
+    input_window_bytes: 16777216,
+  };
+  sendWsText(socket, conn, {
+    type: "ack", seq: rec.serverAck,
+    ...(relay && rec.model !== "mock:legacy" ? { encoding, input_next: rec.inputNext ?? 0, ...window } : {}),
+  });
 
   if (resumeImages && rec.attachCount === 2) {
     // Only the second connection can deliver result 0. No timing sleeps in the clients.
@@ -718,7 +736,10 @@ server.on("upgrade", (req, socket) => {
           return;
         }
         if (opcode === 0x2) {
+          if (relay) return relayPacket(payload, encoding, rec, buildAnswers,
+            msg => sendWsText(socket,conn,msg), () => sendWsClose(socket,conn,4400,"bad compressed packet"));
           let seq;
+          if (rec.scenario === "normal" && imageBytes(payload)) rec.scenario = "send_image";
           if (rec.scenario === "send_image" || rec.scenario === "image_drop_once") {
             seq = rec.imageCount;
             rec.imageCount += 1;
@@ -910,6 +931,8 @@ if (process.argv.includes("--exit-on-stdin-eof")) {
   process.stdin.resume();
 }
 
+import {startCamera} from "./rtsp.mjs";
+await startCamera();
 server.listen(port, host, () => {
   const addr = server.address();
   boundPort = typeof addr === "object" && addr ? addr.port : port;

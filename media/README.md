@@ -1,10 +1,7 @@
 # OpenWatch Media
 
-The optional native GStreamer worker, `openwatch-gst-vp9`, that `Vp9Source` uses to read RTSP cameras and local video
-files and produce raw VP9 frames. All six SDKs can use it, with FFmpeg as a fallback.
+The SDKs use a shared GStreamer process for RTSP camera capture and optional local VP9 encoding. The worker can either extract compressed H.264, H.265 or JPEG from RTP, or decode and encode video to VP9. Camera credentials stay on the client.
 
-How to install it, pick a backend, build it from source and stream from each SDK: see
-[Capture with Vp9Source](../docs/guides/vp9-source.md), also at
-[openwatch.dev](https://openwatch.dev/docs/guides/vp9-source/).
+See [capture and installation](../docs/guides/vp9-source.md) for runtime discovery, offline builds and local tests. See the [compressed forwarding contract](../spec/ingress-forwarding.md) for the required gateway changes.
 
-This folder holds the worker's source (`gst_vp9.cpp`, `CMakeLists.txt`) and its release packaging (`packaging/`).
+The worker lives in [gst_vp9.cpp](gst_vp9.cpp). [Packaging](packaging/) builds platform wheels, npm packages and native archives from the same payload.

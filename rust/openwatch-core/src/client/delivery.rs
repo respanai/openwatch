@@ -134,7 +134,7 @@ impl Session {
         Ok(Action::Continue)
     }
 }
-fn validate_answers(
+pub(super) fn validate_answers(
     answers: &[crate::protocol::Answer],
     question_kinds: &BTreeMap<String, Kind>,
 ) -> Result<()> {

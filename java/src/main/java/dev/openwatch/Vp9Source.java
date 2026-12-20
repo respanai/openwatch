@@ -39,7 +39,8 @@ public final class Vp9Source implements AutoCloseable {
     private final Process process;
     private final DataInputStream input;
     private final Backend backend;
-    private byte[] first;
+    private final String codec;
+    private Packet first;
     private boolean closed;
 
     public Vp9Source(String source) throws IOException {
@@ -47,6 +48,25 @@ public final class Vp9Source implements AutoCloseable {
     }
 
     public Vp9Source(String source, Backend mode, int fps, int res, int keyint) throws IOException {
+        this(open(source, mode, fps, res, keyint));
+    }
+
+    private Vp9Source(Capture capture) {
+        backend = capture.backend();
+        process = capture.process();
+        input = capture.input();
+        first = capture.first();
+        codec = capture.codec();
+    }
+
+    static Vp9Source copy(String source) throws IOException {
+        return new Vp9Source(start(Backend.GSTREAMER,
+                List.of(MediaRuntime.executable(), "copy", "0", "0", source), true));
+    }
+
+    String codec() { return codec; }
+
+    private static Capture open(String source, Backend mode, int fps, int res, int keyint) throws IOException {
         if (source == null || source.isEmpty() || source.indexOf(0) >= 0 || mode == null ||
                 fps < 1 || fps > 240 || res < 64 || res > 8192 || keyint < 1 || keyint > 65535) {
             throw new IllegalArgumentException("Invalid VP9 source or capture settings");
@@ -56,10 +76,9 @@ public final class Vp9Source implements AutoCloseable {
             capture = ffmpeg(source, fps, res, keyint);
         } else {
             try {
-                String worker = System.getenv("OPENWATCH_MEDIA_BIN");
-                if (worker == null || worker.isEmpty()) worker = "openwatch-gst-vp9";
+                String worker = MediaRuntime.executable();
                 capture = start(Backend.GSTREAMER, List.of(worker,
-                        Integer.toString(fps), Integer.toString(res), Integer.toString(keyint), source));
+                        Integer.toString(fps), Integer.toString(res), Integer.toString(keyint), source), false);
             } catch (IOException error) {
                 if (mode == Backend.GSTREAMER || Thread.currentThread().isInterrupted()) {
                     throw error;
@@ -72,13 +91,11 @@ public final class Vp9Source implements AutoCloseable {
                 }
             }
         }
-        backend = capture.backend();
-        process = capture.process();
-        input = capture.input();
-        first = capture.first();
+        return capture;
     }
 
-    private record Capture(Backend backend, Process process, DataInputStream input, byte[] first) {}
+    record Packet(byte[] bytes, long pts) {}
+    private record Capture(Backend backend, Process process, DataInputStream input, Packet first, String codec) {}
 
     private static Capture ffmpeg(String source, int fps, int res, int keyint) throws IOException {
         var args = new ArrayList<>(List.of("ffmpeg", "-nostdin", "-v", "error"));
@@ -92,10 +109,10 @@ public final class Vp9Source implements AutoCloseable {
         args.addAll(List.of("-an", "-vf", scale, "-pix_fmt", "yuv420p", "-c:v", "libvpx-vp9",
                 "-g", Integer.toString(keyint), "-deadline", "realtime", "-cpu-used", "8",
                 "-lag-in-frames", "0", "-auto-alt-ref", "0", "-flush_packets", "1", "-f", "ivf", "pipe:1"));
-        return start(Backend.FFMPEG, args);
+        return start(Backend.FFMPEG, args, false);
     }
 
-    private static Capture start(Backend backend, List<String> args) throws IOException {
+    private static Capture start(Backend backend, List<String> args, boolean copy) throws IOException {
         Process proc = new ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.DISCARD).start();
         DataInputStream data = new DataInputStream(proc.getInputStream());
         var timeout = WATCHDOG.schedule(() -> proc.destroyForcibly(), 20, TimeUnit.SECONDS);
@@ -103,36 +120,37 @@ public final class Vp9Source implements AutoCloseable {
             proc.getOutputStream().close();
             byte[] header = new byte[32];
             data.readFully(header);
-            if (!new String(header, 0, 12, StandardCharsets.US_ASCII).equals("DKIF\0\0 \0VP90")) {
-                throw new IOException("Invalid VP9 IVF header");
+            String codec = new String(header, 8, 4, StandardCharsets.US_ASCII);
+            if (!new String(header, 0, 8, StandardCharsets.US_ASCII).equals("DKIF\0\0 \0")
+                    || (copy ? !List.of("H264","H265","MJPG").contains(codec) : !codec.equals("VP90"))) {
+                throw new IOException("Invalid media worker header");
             }
-            byte[] frame = readFrame(data, true);
-            return new Capture(backend, proc, data, frame);
+            return new Capture(backend, proc, data, readFrame(data, true, copy), codec);
         } catch (IOException | RuntimeException error) {
             try { stop(proc); } finally { data.close(); }
-            throw new IOException(backend + " failed to produce an initial VP9 keyframe", error);
+            throw new IOException(backend + " failed to produce an initial media frame", error);
         } finally {
             timeout.cancel(false);
         }
     }
 
-    private static byte[] readFrame(DataInputStream input, boolean first) throws IOException {
+    private static Packet readFrame(DataInputStream input, boolean first, boolean copy) throws IOException {
         int low = input.read();
         if (low < 0 && !first) {
             return null;
         }
         int size = low | (input.readUnsignedByte() << 8) | (input.readUnsignedByte() << 16)
                 | (input.readUnsignedByte() << 24);
-        if (size <= 0 || size > Vp9.MAX_VP9_FRAME_BYTES) {
+        if (size <= 0 || size > (copy ? Watch.LIMIT : Vp9.MAX_VP9_FRAME_BYTES)) {
             throw new IOException("Invalid IVF frame size");
         }
-        input.readLong(); // timestamp
+        long pts = Long.reverseBytes(input.readLong());
         byte[] frame = new byte[size];
         input.readFully(frame);
-        if (first && !Vp9.parseHeader(frame).isKeyframe()) {
+        if (first && !copy && !Vp9.parseHeader(frame).isKeyframe()) {
             throw new IOException("Expected initial VP9 keyframe");
         }
-        return frame;
+        return new Packet(frame, pts);
     }
 
     public Backend backend() {
@@ -141,17 +159,22 @@ public final class Vp9Source implements AutoCloseable {
 
     /** Returns null at clean end of file. Encoder errors are never treated as EOF. */
     public byte[] nextFrame() throws IOException {
+        var packet = nextPacket();
+        return packet == null ? null : packet.bytes();
+    }
+
+    Packet nextPacket() throws IOException {
         if (closed) {
             return null;
         }
         if (first != null) {
-            byte[] frame = first;
+            Packet frame = first;
             first = null;
             return frame;
         }
         var timeout = WATCHDOG.schedule(() -> process.destroyForcibly(), 20, TimeUnit.SECONDS);
         try {
-            byte[] frame = readFrame(input, false);
+            Packet frame = readFrame(input, false, !codec.equals("VP90"));
             if (frame == null) {
                 if (process.waitFor() != 0) {
                     throw new IOException(backend + " capture failed");

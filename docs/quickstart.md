@@ -1,48 +1,155 @@
 # Quickstart
 
-Use a gateway with Span-03 protocol v2 and image transcoding enabled. Set `RESPAN_API_KEY` in your server environment and put a JPEG named `door.jpg` in your working directory.
+Ask Span-03 to count animals and flag arrivals in the same video. You can also ask [yes/no, choice, point and box questions](concepts/watches.md). Each result includes the frame time in seconds and the model's answers. Filters are opt-in.
+
+> **Source preview** · Build this checkout to use `watch()`. For the published alpha.8 SDKs see [sending VP9 on an existing stream](guides/vp9-source.md#send-frames-to-an-existing-stream).
+
+Set `RESPAN_API_KEY` on your server. Save a clip as `wildlife.mp4`. The SDK sends the original file to the video upload endpoint. Use [local VP9](guides/vp9-source.md) to reduce upload bandwidth or to send a camera stream to a gateway that only accepts images and VP9.
 
 ## Python
 
-Install `openwatch==0.1.0a7` in Python 3.11 or newer.
+From the repository root, install the checkout with its platform runtime on Python 3.11 or newer.
+
+```sh
+python -m pip install -e ./python
+```
 
 ```python
 import asyncio
-from pathlib import Path
 from openwatch import OpenWatch
 
+questions = [
+    {"id": "animals", "text": "How many animals are visible?", "type": "count"},
+    {"id": "arrival", "text": "An animal enters the scene", "type": "moment"},
+]
+
 async def main():
-    questions = [{"id": "door", "text": "Is the door open?", "type": "yes_no"}]
-    async with OpenWatch() as client, await client.connect(questions=questions) as stream:
-        await stream.send_image(Path("door.jpg").read_bytes())
-        print(await stream.receive(wait_s=15))
+    async with OpenWatch() as client:
+        async for result in client.watch("wildlife.mp4", questions=questions):
+            print(result["t"], result["answers"])
 
 asyncio.run(main())
 ```
 
+If you stop early, leave the client context to close the stream. For a long-lived shared client, wrap the watch iterator in `contextlib.aclosing` when breaking early.
+
 ## TypeScript
 
-Install `openwatch@0.1.0-alpha.7` in Node.js 22.4 or newer.
+From the repository root, build the local package with Node.js 22.4 or newer.
+
+```sh
+(cd js && npm ci && npm run build)
+```
+
+Run the example inside `js/` using a TypeScript runner. The package resolves its own name there.
 
 ```ts
-import { readFile } from "node:fs/promises";
-import { OpenWatch } from "openwatch";
+import { OpenWatch, type Question } from "openwatch";
 
 const client = new OpenWatch();
-const stream = await client.connect({
-  questions: [{ id: "door", text: "Is the door open?", type: "yes_no" }],
-});
-try {
-  stream.sendImage(await readFile("door.jpg"));
-  console.log(await stream.receive(15_000));
-} finally {
-  await stream.close();
+const questions: Question[] = [
+  { id: "animals", text: "How many animals are visible?", type: "count" },
+  { id: "arrival", text: "An animal enters the scene", type: "moment" },
+];
+
+for await (const result of client.watch("wildlife.mp4", { questions })) {
+  console.log(result.t, result.answers);
 }
 ```
 
-The timeout is in seconds in Python and milliseconds in TypeScript. For continuous video, run a consumer alongside your capture loop. See [local VP9](guides/local-vp9.md) and [browser authentication](guides/browser-proxy.md).
+In the browser, pass a playing video element, a canvas or a `MediaStream` to `client.watch(source, { questions, signal })`. The default captures JPEG frames. For local VP9, use a secure context with WebCodecs support. Use an [authenticated backend proxy](guides/browser-proxy.md). Breaking the loop closes the encoder. Your application owns the camera tracks. Pass an `AbortSignal` to interrupt capture.
 
-## Migrating from alpha.7 to the development branch
+## Go, Java, Rust and C++
+
+Build the SDK from this checkout. See [media setup](guides/vp9-source.md#install-openwatch-media) for offline and development builds. These examples use an initialized client. Return `false` to stop early in Java, Rust and C++. In Go, cancel the context or return an error.
+
+### Go
+
+```go
+cfg := openwatch.NewStreamConfig(openwatch.Question{
+    ID: "animals", Text: "How many animals are visible?", Kind: openwatch.KindCount(),
+})
+return client.Watch(ctx, "wildlife.mp4", cfg, func(r *openwatch.FrameResult) error {
+    fmt.Println(r.T, r.Answers)
+    return nil
+})
+```
+
+### Java
+
+```java
+var config = Protocol.StreamConfig.of(
+    Protocol.Question.count("animals", "How many animals are visible?"));
+client.watch("wildlife.mp4", config, result -> {
+    System.out.println(result.answers());
+    return true;
+});
+```
+
+### Rust
+
+```rust
+use openwatch::{Kind, Question, StreamConfig};
+
+let config = StreamConfig {
+    questions: vec![Question {
+        id: "animals".into(),
+        text: "How many animals are visible?".into(),
+        kind: Kind::Count,
+    }],
+    ..Default::default()
+};
+client.watch("wildlife.mp4", config, |result| {
+    println!("{:?}", result.answers);
+    true
+}).await?;
+```
+
+### C++
+
+```cpp
+const auto config = R"({
+    "questions": [{"id":"animals","text":"How many animals are visible?","type":"count"}]
+})";
+client.watch("wildlife.mp4", config, [](const openwatch::FrameResult& result) {
+    for (const auto& answer : result.answers) {
+        if (const auto* count = std::get_if<double>(&answer.value))
+            std::cout << result.t << "s, " << *count << " animals\n";
+    }
+    return true;
+});
+```
+
+## Capture settings and other inputs
+
+`watch()` accepts original video files, still images, HTTP MJPEG, RTSP cameras and supported HLS playlists. The SDK connects to the source locally. The gateway never needs a camera URL. Only open trusted URLs and playlists. A playlist can reference additional hosts on your network.
+
+| Input | Default behavior |
+|---|---|
+| Local video or finite HTTP video | Upload the original file. Switch to multipart when required, then read the job results. |
+| JPEG, PNG, WebP, image sequence or MJPEG | Send images over the image stream. Each submitted image is an input. |
+| RTSP H.264 or H.265 | Use the native worker to remove RTP framing and forward compressed access units. |
+| Unencrypted HLS or continuous HTTP TS | Read TS packets or fragmented MP4 segments locally and forward them. |
+| Browser capture | Sample JPEG images. A browser cannot open an RTSP socket. |
+
+**Gateway availability.** H.264, H.265, MPEG-TS and fragmented MP4 live forwarding require the [compressed input handshake](../spec/ingress-forwarding.md). This is a source preview. An older gateway will fail negotiation before any compressed data is sent. Use a current worker built from this checkout to test RTSP forwarding. Alpha.8 workers support local VP9 only. Encrypted playlists, partial-only low latency HLS and byte-range HLS are outside the shared SDK contract.
+
+### Encode a local file or RTSP camera as VP9
+
+| SDK | Local encoding option |
+|---|---|
+| Python | `client.watch(source, questions=questions, encode_locally=True)` |
+| Node.js | `client.watch(source, { questions, encodeLocally: true })` |
+| Go | `client.WatchWithOptions(ctx, source, cfg, openwatch.WatchOptions{EncodeLocally: true}, onResult)` |
+| Java | `client.watch(source, config, true, onResult)` |
+| Rust | `client.watch_with_options(source, config, openwatch::WatchOptions { encode_locally: true }, on_result).await` |
+| C++ | `client.watch(source, config, on_result, true)` |
+
+Video sampling defaults to 5 fps. Forwarded files use the video endpoint's sampling clock. For local encoding, the SDK samples and scales before VP9 encoding. File timestamps follow the sampled video timeline. Live streams use elapsed time. Python and TypeScript accept `fps` on `watch()`. Use [Vp9Source](guides/vp9-source.md) for custom capture settings in other languages. The existing image endpoint processes individual submissions without resampling them. Pace image submissions at the source if needed.
+
+Use `connect()` for direct packets, [filters](concepts/filters.md) and [image input](guides/sources-and-formats.md).
+
+## Migrating from alpha.7 to alpha.8
 
 Live streams now return raw results by default across all six SDKs. If you rely on events, values, verifiers or the timeline, include each relevant question ID in [filters](concepts/filters.md). For example, `{"door": {}}` restores default filtering for `door` only.
 

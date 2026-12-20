@@ -103,6 +103,30 @@ fn door_question() -> Vec<Question> {
 }
 
 #[tokio::test]
+async fn watch_video() {
+    let Ok(path) = std::env::var("OPENWATCH_WATCH_VIDEO") else {
+        return;
+    };
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    for stop_early in [false, true] {
+        let mut count = 0;
+        let config = scenario_config("normal", door_question(), vec![]);
+        client
+            .watch(&path, config, |result| {
+                assert_eq!(result.seq, count);
+                assert_eq!(result.t, count as f64 / 5.0);
+                assert!(!result.answers.is_empty());
+                count += 1;
+                !stop_early
+            })
+            .await
+            .unwrap();
+        assert_eq!(count, if stop_early { 1 } else { 5 });
+    }
+}
+
+#[tokio::test]
 async fn mock_scenario_normal() {
     let srv = SharedMockServer::start();
     let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
@@ -1258,5 +1282,229 @@ async fn fatal_close_code_survives_drain() {
             stream.receive_event(poll).await.unwrap_err().error_type(),
             "out_of_credits"
         );
+    }
+}
+
+#[tokio::test]
+async fn watch_forwarded_sources() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let cfg = scenario_config("normal", door_question(), vec![]);
+    for (name, n) in [
+        ("live.ts", 2),
+        ("photo.jpg", 1),
+        ("camera.mjpg", 2),
+        ("clip.mp4", 5),
+        ("live.m3u8", 2),
+        ("init.m3u8", 2),
+        ("master.m3u8", 2),
+    ] {
+        let mut count = 0;
+        client
+            .watch(
+                &format!("{}/source/{name}", srv.url()),
+                cfg.clone(),
+                |frame| {
+                    assert_eq!(frame.seq, count);
+                    assert!(!frame.answers.is_empty());
+                    count += 1;
+                    true
+                },
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(count, n, "{name}");
+    }
+    let mut large = cfg.clone();
+    large.model = "mock:large".into();
+    let mut n = 0;
+    client
+        .watch(&format!("{}/source/clip.mp4", srv.url()), large, |_| {
+            n += 1;
+            true
+        })
+        .await
+        .unwrap();
+    assert_eq!(n, 5);
+    let mut legacy = cfg.clone();
+    legacy.model = "mock:legacy".into();
+    let error = client
+        .watch(&format!("{}/source/live.m3u8", srv.url()), legacy, |_| {
+            panic!("sent without encoding negotiation")
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, OpenWatchError::Protocol(_)));
+    let Ok(path) = std::env::var("OPENWATCH_WATCH_VIDEO") else {
+        return;
+    };
+    for model in ["mock:error", "mock:truncated", "mock:large"] {
+        let mut cfg = cfg.clone();
+        cfg.model = model.into();
+        let mut count = 0;
+        let result = client
+            .watch(&path, cfg, |frame| {
+                assert_eq!(frame.seq, count);
+                assert_eq!(frame.t, count as f64 / 5.0);
+                count += 1;
+                true
+            })
+            .await;
+        assert_eq!(count, 5, "{model}: {result:?}");
+        assert_eq!(result.is_ok(), model == "mock:large", "{model}: {result:?}");
+    }
+}
+
+#[tokio::test]
+async fn watch_media() {
+    if std::env::var("OPENWATCH_RTSP_TEST").as_deref() != Ok("1") {
+        return;
+    }
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let cfg = scenario_config("normal", door_question(), vec![]);
+    let camera = reqwest::get(format!("{}/source/rtsp", srv.url()))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for codec in ["h264", "h265", "mjpeg"] {
+        let mut count = 0;
+        client
+            .watch(&camera.replace("h264", codec), cfg.clone(), |result| {
+                assert_eq!(result.seq, count);
+                count += 1;
+                true
+            })
+            .await
+            .unwrap_or_else(|e| panic!("{codec}: {e}"));
+        assert_eq!(count, 2, "{codec}");
+    }
+    let mut received = false;
+    client
+        .watch_with_options(
+            &camera,
+            cfg.clone(),
+            openwatch::WatchOptions {
+                encode_locally: true,
+            },
+            |_| {
+                received = true;
+                false
+            },
+        )
+        .await
+        .unwrap();
+    assert!(received, "expected local VP9 camera frame");
+    if let Ok(path) = std::env::var("OPENWATCH_WATCH_VIDEO") {
+        let mut count = 0;
+        client
+            .watch_with_options(
+                &path,
+                cfg,
+                openwatch::WatchOptions {
+                    encode_locally: true,
+                },
+                |result| {
+                    assert_eq!(result.t, count as f64 / 5.0);
+                    count += 1;
+                    true
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(count, 5);
+    }
+}
+
+#[tokio::test]
+async fn watch_delayed_result() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let mut cfg = scenario_config("normal", door_question(), vec![]);
+    cfg.model = "mock:delayed".into();
+    let mut got = false;
+    let source = format!("{}/source/stalled.ts", srv.url());
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        client.watch(&source, cfg, |_| {
+            got = true;
+            false
+        }),
+    )
+    .await
+    .expect("pending source read blocked result")
+    .unwrap();
+    assert!(got);
+}
+
+#[tokio::test]
+async fn watch_images() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let cfg = scenario_config("normal", door_question(), vec![]);
+    let images: &[&[u8]] = &[
+        b"GIF87aFixture",
+        b"BMFixture",
+        b"II*\x00Fixture",
+        b"MM\x00*Fixture",
+        b"\x00\x00\x00\x18ftypavif",
+        b"\x00\x00\x00\x18ftypheic",
+        b"RIFFxxxxWEBP",
+        b"\x89PNG\r\n\x1a\n",
+    ];
+    let count = std::cell::Cell::new(0);
+    let source = images.iter().enumerate().map(|(i, img)| {
+        assert_eq!(i, count.get());
+        img.to_vec()
+    });
+    client
+        .watch_images(source, cfg.clone(), |_| {
+            count.set(count.get() + 1);
+            true
+        })
+        .await
+        .unwrap();
+    assert_eq!(count.get(), images.len());
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("animation.bin");
+    std::fs::write(&file, images[0]).unwrap();
+    let mut n = 0;
+    client
+        .watch(file.to_str().unwrap(), cfg, |_| {
+            n += 1;
+            true
+        })
+        .await
+        .unwrap();
+    assert_eq!(n, 5, "GIF should use video upload");
+}
+
+#[tokio::test]
+async fn watch_input_window() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let source = format!("{}/source/live.m3u8", srv.url());
+    for model in ["mock:window", "mock:single", "mock:bad-window"] {
+        let mut config = scenario_config("normal", door_question(), vec![]);
+        config.model = model.into();
+        let mut n = 0;
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(4),
+            client.watch(&source, config, |_| {
+                n += 1;
+                true
+            }),
+        )
+        .await
+        .expect("window stalled");
+        if model == "mock:bad-window" {
+            assert!(matches!(outcome, Err(OpenWatchError::Protocol(_))));
+            assert_eq!(n, 0);
+        } else {
+            outcome.unwrap();
+            assert_eq!(n, 2, "{model}");
+        }
     }
 }

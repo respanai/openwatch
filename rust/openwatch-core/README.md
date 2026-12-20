@@ -1,17 +1,43 @@
 # OpenWatch Rust SDK
 
-Async Rust SDK for streaming VP9 video to Span-03, Respan's real-time video understanding model. It handles the v2 WebSocket protocol, keyframe-aligned replay and reconnects, and turns answers into filtered events, current values and a timeline.
+OpenWatch streams video to Span-03 and returns answers to your questions. The development checkout adds `watch` and `watch_images`. The published alpha.8 package provides the lower-level stream API.
 
-> **Status:** alpha pre-release (`0.1.0-alpha.7`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0-alpha.8`). The API is stabilizing.
 
 ## Install
 
 ```bash
-cargo add openwatch@0.1.0-alpha.7
+cargo add openwatch@0.1.0-alpha.8
 cargo add tokio --features full
 ```
 
-## Quickstart
+## Watch a file or camera (development checkout)
+
+```rust
+let config = StreamConfig {
+    questions: vec![Question {
+        id: "people".into(),
+        text: "How many people are visible?".into(),
+        kind: Kind::Count,
+    }],
+    ..Default::default()
+};
+client.watch("entrance.mp4", config, |result| {
+    println!("{} {:?}", result.t, result.answers);
+    true
+}).await?;
+```
+
+Replace the path with a local image, HTTP(S) URL, or RTSP(S) camera URL. Return `false` to stop. `client.watch_images(images, config, callback).await` accepts an iterator of encoded images (`Vec<u8>`) and waits for a result before requesting another image.
+
+- Recordings upload unchanged, including animated GIFs. Large and unknown-length recordings use multipart uploads. Results arrive as the gateway processes the recording.
+- The SDK reads HTTP sources locally without following redirects. It supports multipart MJPEG, continuous MPEG-TS (`video/mp2t`), and unencrypted HLS with complete TS or fragmented MP4 segments. Byte-range HLS and partial-only playlists are unsupported.
+- For RTSP(S), a local worker extracts H.264, H.265 or MJPEG without re-encoding. The gateway must acknowledge compressed stream support before the SDK sends H.264, H.265 or HLS segments.
+- To encode a file or camera locally at 5 fps, use `client.watch_with_options(input, config, openwatch::WatchOptions { encode_locally: true }, callback).await`.
+
+Only RTSP(S) and local encoding need a worker. The SDK looks for `OPENWATCH_MEDIA_BIN`, then `openwatch-gst-vp9` on PATH, then its user cache. On a cache miss it downloads the matching macOS, Linux, or Windows release for x64 or arm64 and checks its SHA-256 against the release manifest. Set `OPENWATCH_MEDIA_OFFLINE=1` to prevent downloads. For unreleased camera support, set `OPENWATCH_MEDIA_BIN` to the executable built from this checkout.
+
+## Lower-level stream API
 
 ```rust
 use std::collections::BTreeMap;

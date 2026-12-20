@@ -11,7 +11,7 @@
 namespace openwatch {
 namespace detail {
 
-static std::string url_encode_param(const std::string& value) {
+std::string url_encode_param(const std::string& value) {
     static const char* hex = "0123456789ABCDEF";
     std::string out;
     out.reserve(value.size());

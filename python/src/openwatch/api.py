@@ -5,12 +5,14 @@ import contextlib
 import json
 import os
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from typing import Any, TypeGuard, cast
 from urllib.parse import quote
 
 import httpx
 
+from ._uploads import VideoUpload
+from ._watch import WatchGateway, WatchSession, watch_video
 from ._websocket import (
     WebSocketClosed,
     WebSocketConnection,
@@ -117,6 +119,7 @@ class OpenWatch:
         )
         self._ws_connect: WebSocketConnector = ws_connect or default_ws_connect
         self._closed = False
+        self._watches: set[WatchSession] = set()
 
     def _require_open(self) -> None:
         if self._closed:
@@ -384,12 +387,49 @@ class OpenWatch:
                         await self._delete_stream_best_effort(stream_id)
         raise failure
 
+    async def watch(
+        self,
+        source: Any,
+        *,
+        questions: Sequence[Mapping[str, Any]],
+        fps: int = 5,
+        res: int = 640,
+        model: str = DEFAULT_MODEL,
+        encode_locally: bool = False,
+    ) -> AsyncGenerator[dict[str, Any]]:
+        """Watch a video path, camera, HTTP source, encoded image or image sequence.
+
+        Forward original inputs by default. Set encode_locally for VP9 capture
+        from a file or RTSP camera. Use contextlib.aclosing on early exit if
+        the client stays open.
+        """
+        self._require_open()
+        config = build_stream_config(
+            None, questions=questions, model=model, res=res, answers_per_s=None, metadata=None
+        )
+        upload = VideoUpload(self._http, self.base_url, self._headers(), self._request_with_retry)
+        gateway = WatchGateway(upload, self._ws_connect, self._delete_stream_best_effort)
+        session = WatchSession(watch_video(self, source, config, fps, encode_locally, gateway))
+        self._watches.add(session)
+        try:
+            while not self._closed:
+                result = await session.read()
+                if result is None:
+                    break
+                yield result
+        finally:
+            self._watches.discard(session)
+            await session.aclose()
+
     async def aclose(self) -> None:
         if self._closed:
             return
         self._closed = True
-        if self._owns_http:
-            await self._http.aclose()
+        async with contextlib.AsyncExitStack() as cleanup:
+            if self._owns_http:
+                cleanup.push_async_callback(self._http.aclose)
+            while self._watches:
+                cleanup.push_async_callback(self._watches.pop().aclose)
 
     async def __aenter__(self) -> OpenWatch:
         return self

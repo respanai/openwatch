@@ -45,12 +45,7 @@ class Vp9Source:
         if not 1 <= self.keyint <= 65535:
             raise ValueError("keyint must be 1..65535")
         if gst_bin == "openwatch-gst-vp9":
-            override = os.getenv("OPENWATCH_MEDIA_BIN")
-            if override:
-                gst_bin = override
-            elif (spec := find_spec("openwatch_media")) and spec.origin:
-                exe = "openwatch-gst-vp9.exe" if os.name == "nt" else "openwatch-gst-vp9"
-                gst_bin = str(Path(spec.origin).parent / "bin" / exe)
+            gst_bin = worker_path()
         self._gst_bin = gst_bin
         self._ffmpeg_bin = ffmpeg_bin
         self._mode: EncoderBackend = backend
@@ -104,16 +99,8 @@ class Vp9Source:
                     ) from exc
 
     async def _capture(self) -> AsyncGenerator[bytes]:
-        proc = await asyncio.create_subprocess_exec(
-            *self._command(),
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        assert proc.stdout is not None
-        reader = proc.stdout
-        first = True
-        try:
+        async with worker_pipe(self._command()) as (proc, reader):
+            first = True
             while True:
                 async with asyncio.timeout(20):
                     frame = await read_ivf_frame(reader, first=first, code="invalid_vp9")
@@ -123,14 +110,40 @@ class Vp9Source:
                         return
                 first = False
                 yield frame
-        finally:
-            if proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-                # A paused StreamReader with unread data can otherwise block wait().
-                while await reader.read(65536):
-                    pass
-            await proc.wait()
+
+
+def worker_path() -> str:
+    override = os.getenv("OPENWATCH_MEDIA_BIN")
+    if override:
+        return override
+    if (spec := find_spec("openwatch_media")) and spec.origin:
+        exe = "openwatch-gst-vp9.exe" if os.name == "nt" else "openwatch-gst-vp9"
+        return str(Path(spec.origin).parent / "bin" / exe)
+    return "openwatch-gst-vp9"
+
+
+@contextlib.asynccontextmanager
+async def worker_pipe(
+    command: list[str],
+) -> AsyncGenerator[tuple[asyncio.subprocess.Process, asyncio.StreamReader]]:
+    proc = await asyncio.create_subprocess_exec(
+        *command,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    assert proc.stdout is not None
+    reader = proc.stdout
+    try:
+        yield proc, reader
+    finally:
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            # A paused StreamReader with unread data can otherwise block wait().
+            while await reader.read(65536):
+                pass
+        await proc.wait()
 
 
 def encode_video_to_vp9_frames(

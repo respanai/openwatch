@@ -20,6 +20,13 @@
   "author": "Respan <team@respan.ai>",
   "type": "module",
   "sideEffects": false,
+  "imports": {
+    "#openwatch-capture": {
+      "types": "./src/watch-node.ts",
+      "node": "./dist/watch-node.js",
+      "default": "./dist/watch-browser.js"
+    }
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -52,6 +59,7 @@
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc --noEmit",
+    "prelint": "npm run build",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -71,5 +79,8 @@
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.75.0",
     "vitest": "^4.1.12"
+  },
+  "dependencies": {
+    "openwatch-media": "0.1.0-alpha.8"
   }
 }

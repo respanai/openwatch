@@ -1,9 +1,30 @@
 # OpenWatch for Python
 
-Use a gateway with Span-03 protocol v2 and image transcoding enabled. Set `RESPAN_API_KEY` in your server environment and put a JPEG named `door.jpg` in your working directory.
+For files and RTSP cameras, start with [the source preview setup](../quickstart.md) for this checkout. Set `RESPAN_API_KEY` on the server. The SDK forwards original video files by default. Use `encode_locally=True` for local VP9 from a file or RTSP camera. Compressed live forwarding requires a gateway that confirms the input encoding.
+
+```python
+import asyncio
+from openwatch import OpenWatch
+
+questions = [
+    {"id": "animals", "text": "How many animals are visible?", "type": "count"},
+    {"id": "arrival", "text": "An animal enters the scene", "type": "moment"},
+]
+
+async def main():
+    async with OpenWatch() as client:
+        async for result in client.watch("wildlife.mp4", questions=questions):
+            print(result["t"], result["answers"])
+
+asyncio.run(main())
+```
+
+## Sending a snapshot with alpha.8
+
+The published alpha.8 package supports `connect()`. The `watch()` example above requires the development checkout. To send a JPEG without a local encoder, use a gateway with image transcoding enabled and put `door.jpg` in your working directory.
 
 ```sh
-python -m pip install openwatch==0.1.0a7
+python -m pip install openwatch==0.1.0a8
 ```
 
 ```python

@@ -1,29 +1,28 @@
 # OpenWatch
 
-OpenWatch streams video to Span-03 and returns each model result as it arrives. To track changes, enable filters for individual questions.
-Keep your capture loop and send raw VP9 frames or encoded images. The SDK handles WebSocket connections, acknowledgements and keyframe replay for VP9.
+OpenWatch lets you ask Span-03 questions about a video and read answers as they arrive. `watch()` uploads a file in its original format by default. To sample a video or RTSP camera locally and send VP9, set `encode_locally=True`. The SDK manages capture, timestamps and stream cleanup.
 
-Start with the [quickstart and migration guide](docs/quickstart.md). Python and TypeScript now use `OpenWatch.connect`.
+```python
+async with OpenWatch() as client:
+    async for result in client.watch("wildlife.mp4", questions=questions):
+        print(result["t"], result["answers"])
+```
 
-> **Development version** · `0.1.0-alpha.8` (Python `0.1.0a8`) is unreleased. See the [v2 migration notes](docs/reference/architecture.md#migrating-low-level-v2-code) for source builds.
->
-> **Alpha release** · [Download v0.1.0-alpha.7 for all six SDKs](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.7).
-> Version `0.1.0-alpha.7` requires a gateway that supports Span-03 protocol v2. Use `0.1.0-alpha.6` with older gateways.
-> Each SDK defaults to `https://gateway.respan.ai`. Python uses version `0.1.0a7`.
+Start with the [quickstart](docs/quickstart.md) for setup and examples in all six SDKs. Use `connect()` for your own frame loop, JPEG input or filtered events.
+
+> **Source preview** · `watch()` requires this checkout. [Alpha.8](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.8) uses `connect()` with [Vp9Source](docs/guides/vp9-source.md#send-frames-to-an-existing-stream). Each SDK defaults to `https://gateway.respan.ai`.
 
 | Runtime | Architecture | Guide |
 |---|---|---|
 | **Python** | Pure Python 3.11+ (`asyncio` + `httpx` + `websockets`, zero FFI/native build) | [Python SDK](docs/sdks/python.md) |
-| **TypeScript** | Pure zero-dependency ESM (Node 22.4+, browsers, edge, WebCodecs VP9) | [TypeScript SDK](docs/sdks/typescript.md) |
+| **TypeScript** | ESM (Node 22.4+, browsers, edge, WebCodecs VP9) | [TypeScript SDK](docs/sdks/typescript.md) |
 | **Go** | Pure Go 1.22+ (`CGO_ENABLED=0`, goroutines + WebSocket) | [Go SDK](docs/sdks/go.md) |
 | **Java 17+** | Pure JDK 17+ (`java.net.http.HttpClient` + `WebSocket`, zero dependencies, zero JNI) | [Java SDK](docs/sdks/java.md) |
-| **C++17** | Pure native C++17 (CMake + `IXWebSocket` + `nlohmann/json` + OpenSSL) | [C++ SDK](docs/sdks/cpp.md) |
+| **C++17** | Pure native C++17 (CMake + `IXWebSocket` + `nlohmann/json` + OpenSSL + libcurl) | [C++ SDK](docs/sdks/cpp.md) |
 | **Rust** | Pure native Rust (`tokio` + `tokio-tungstenite` + `reqwest`) | [Rust SDK](docs/sdks/rust.md) |
 | **Shared Spec** | 50 signal cases + Span-03 v2 protocol vectors + shared scenario mock server | [Spec](docs/reference/spec.md) |
 
-To capture an RTSP camera or video file, see [Capture with Vp9Source](docs/guides/vp9-source.md). All six server SDKs support the optional native GStreamer worker
-with FFmpeg fallback. For browser frames, OpenCV and CLI examples, see
-[Encode VP9 locally](docs/guides/local-vp9.md).
+Media is included in the SDK setup. See [runtime delivery and offline use](docs/guides/vp9-source.md). Default compressed camera and HLS forwarding requires the [new gateway protocol](spec/ingress-forwarding.md). Until the gateway supports it, use local VP9 for RTSP.
 
 ## Documentation
 

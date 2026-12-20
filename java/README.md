@@ -1,8 +1,8 @@
 # OpenWatch Java SDK
 
-Pure Java 17+ SDK for streaming VP9 video to Span-03, Respan's real-time video understanding model. It uses only the JDK (`java.net.http`), with no JNI or native libraries, and turns answers into filtered events, current values and a timeline.
+Java 17 SDK for Span-03, Respan's real-time video understanding model. The JDK handles HTTP and WebSocket connections. RTSP capture and optional local VP9 encoding use a separate native worker process.
 
-> **Status:** alpha pre-release (`0.1.0-alpha.7`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0-alpha.8`). The API is stabilizing.
 
 ## Install
 
@@ -10,11 +10,37 @@ Pure Java 17+ SDK for streaming VP9 video to Span-03, Respan's real-time video u
 <dependency>
     <groupId>dev.openwatch</groupId>
     <artifactId>openwatch</artifactId>
-    <version>0.1.0-alpha.7</version>
+    <version>0.1.0-alpha.8</version>
 </dependency>
 ```
 
-## Quickstart
+## Watch a video (development checkout)
+
+The published alpha.8 package uses the lower-level stream API below. In this checkout, use one callback for files, HTTP(S) sources and RTSP cameras.
+
+```java
+import dev.openwatch.OpenWatchClient;
+import dev.openwatch.Protocol;
+
+var config = Protocol.StreamConfig.of(
+    Protocol.Question.count("people", "How many people are visible?"),
+    Protocol.Question.moment("entry", "Someone enters the room")
+);
+try (var client = new OpenWatchClient(System.getenv("RESPAN_API_KEY"))) {
+    client.watch("lobby.mp4", config, result -> {
+        System.out.println(result.toJson());
+        return true;
+    });
+}
+```
+
+Return `false` to stop. A video file uploads in its original format. A large upload uses multipart transfer, then polls the job and reads paginated results. HTTP(S) files are downloaded locally to temporary storage and deleted after use. Image files and `Iterable<byte[]>` sequences send one encoded image at a time. HTTP MJPEG works the same way.
+
+For an RTSP or RTSPS camera, pass the camera URL in place of the filename. The worker forwards H.264, H.265 or JPEG without re-encoding. HLS accepts unencrypted TS and fMP4 playlists without byte ranges. Chunked HTTP `video/mp2t` sends groups of TS packets. Compressed video requires compatible gateway support. The SDK checks the negotiated encoding before sending data. For compressed streams the SDK serializes callbacks on a receiver thread.
+
+Use `client.watch(input, config, true, handler)` to encode a file or RTSP source locally as VP9. Set `OPENWATCH_MEDIA_BIN` to the worker executable or put `openwatch-gst-vp9` on PATH. Otherwise a packaged SDK fetches the version-matched worker on first use, verifies the release SHA-256 checksum and caches it under `~/.cache/openwatch`. Set `OPENWATCH_MEDIA_OFFLINE=1` to prevent downloads. Source builds without Maven version metadata require an installed worker. Local VP9 encoding can fall back to FFmpeg.
+
+## Low-level streaming
 
 ```java
 import dev.openwatch.FilterEngine;

@@ -24,6 +24,8 @@ def load_packages(dist, version):
             raise ValueError(f"Unexpected package identity in {path.name}")
         if name == NAME and manifest["optionalDependencies"] != dict.fromkeys(runtimes, version):
             raise ValueError("The media runtime versions must match the loader")
+        if name == "openwatch" and manifest.get("dependencies", {}).get(NAME) != version:
+            raise ValueError("The SDK must depend on the exact media loader version")
         integrity = "sha512-" + base64.b64encode(hashlib.sha512(path.read_bytes()).digest()).decode()
         packages[name] = (path, integrity)
     return packages
@@ -112,10 +114,13 @@ def sync_alpha(name, version):
 
 
 def publish(packages, version, dry_run):
-    runtimes_and_sdk = dict(packages)
-    loader = runtimes_and_sdk.pop(NAME)
-    release(runtimes_and_sdk, version, dry_run)
+    # A consumer installing the SDK must be able to resolve the entire chain.
+    runtimes = dict(packages)
+    loader = runtimes.pop(NAME)
+    sdk = runtimes.pop("openwatch")
+    release(runtimes, version, dry_run)
     release({NAME: loader}, version, dry_run)
+    release({"openwatch": sdk}, version, dry_run)
     if not dry_run and alpha_version(version):
         for name in ("openwatch", NAME):
             sync_alpha(name, version)

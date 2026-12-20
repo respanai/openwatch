@@ -19,7 +19,7 @@ class PublishTest(unittest.TestCase):
                             {"latest": VERSION}, {"alpha": VERSION}]
         npm.publish(PACKAGES, VERSION, False)
         self.assertEqual(published.call_count, 8)
-        self.assertEqual(published.call_args_list[-1].args[0], npm.NAME)
+        self.assertEqual([c.args[0] for c in published.call_args_list[-2:]], [npm.NAME, "openwatch"])
         self.assertEqual(run.call_args_list, [
             call(["npm", "dist-tag", "add", f"{name}@{VERSION}", "alpha"], check=True)
             for name in ("openwatch", npm.NAME)
@@ -48,6 +48,8 @@ class PublishTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             npm.publish(PACKAGES, VERSION, False)
         sync.assert_not_called()
+        self.assertEqual(release.call_count, 2)
+        self.assertEqual(set(release.call_args.args[0]), {npm.NAME})
 
     @patch("publish_npm.time.sleep")
     @patch("publish_npm.subprocess.run")

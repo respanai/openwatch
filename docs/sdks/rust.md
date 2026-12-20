@@ -1,10 +1,12 @@
 # OpenWatch Rust SDK (`openwatch`)
 
+For files and RTSP cameras, try [`client.watch()` with OpenWatch Media](../quickstart.md#rust) in the development checkout. The published alpha.8 package uses the lower-level stream API.
+
 Pure Rust async SDK for the **Span-03 protocol v2** real-time video intelligence API (`/v1/streams`).
 
 For RTSP cameras or files, use [`Vp9Source`](../guides/vp9-source.md#rust). It tries the native GStreamer worker first and falls back to FFmpeg if needed before the first frame.
 
-Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.7) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
+See [runtime setup](../guides/vp9-source.md#install-openwatch-media) for automatic installation, supported platforms and offline builds. The development SDK forwards original video files by default. Compressed live forwarding requires gateway support.
 
 ## Features
 

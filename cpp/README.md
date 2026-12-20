@@ -1,8 +1,8 @@
 # OpenWatch C++17 SDK
 
-Native C++17 SDK for streaming VP9 video to Span-03, Respan's real-time video understanding model. It needs CMake, a C++17 compiler and OpenSSL, and turns answers into filtered events, current values and a timeline.
+C++17 SDK for Span-03, Respan's real-time video understanding model. Build with CMake, a C++17 compiler, OpenSSL and libcurl 7.62 or newer.
 
-> **Status:** alpha pre-release (`0.1.0-alpha.7`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0-alpha.8`). The API is stabilizing.
 
 ## Build
 
@@ -12,7 +12,35 @@ cmake --build cpp/build -j
 ctest --test-dir cpp/build --output-on-failure
 ```
 
-## Quickstart
+The default build installs the media worker under `bin/openwatch-media`. Use `-DOPENWATCH_MEDIA_DIR=/path/to/unpacked/bin` for a local runtime or `-DOPENWATCH_INSTALL_MEDIA=OFF` to omit it. At runtime, set `OPENWATCH_MEDIA_BIN` to override discovery. The SDK also checks the executable directory, its `openwatch-media` subdirectory, the configured install path and PATH.
+
+## Watch a video (development checkout)
+
+The published alpha.8 package uses the lower-level stream API below.
+
+```cpp
+#include "openwatch.hpp"
+#include <iostream>
+
+void watch_lobby(const std::string& api_key) {
+    openwatch::OpenWatchClient client(api_key);
+    const auto config = R"({"model":"span-03","res":640,"questions":[
+        {"id":"people","type":"count","text":"How many people are visible?"}
+    ]})";
+    client.watch("lobby.mp4", config, [](const auto& frame) {
+        std::cout << frame.t << " " << frame.answers.size() << "\n";
+        return true;
+    });
+}
+```
+
+Return `false` to stop. Video files upload in their original format. Large videos use multipart transfer, job polling and paginated results. HTTP(S) files use local temporary storage. Still images, `watch_images(next, config, handler)` and HTTP MJPEG send one encoded image at a time. The image supplier returns an optional byte vector, with an empty optional marking the end.
+
+Pass an RTSP or RTSPS camera URL to forward H.264, H.265 or JPEG via the worker without re-encoding. HLS accepts unencrypted TS and fMP4 playlists without byte ranges. Chunked HTTP `video/mp2t` sends groups of TS packets. Compressed streams require gateway support, checked before transmitting data. Callbacks for these streams run serially on a receiver thread.
+
+Use `client.watch(input, config, handler, true)` to encode a local file or RTSP source as VP9. The worker can fall back to a local FFmpeg executable for this mode.
+
+## Low-level streaming
 
 ```cpp
 #include "openwatch.hpp"

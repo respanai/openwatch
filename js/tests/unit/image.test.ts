@@ -76,3 +76,16 @@ describe("imageBytes multi-format frame adapters", () => {
     }
   });
 });
+
+it.each([
+  ["GIF89a", "image/gif"],
+  ["GIF87a", "image/gif"],
+  ["BM", "image/bmp"],
+  ["II*\0", "image/tiff"],
+  ["MM\0*", "image/tiff"],
+  ["....ftypavif", "image/avif"],
+  ["....ftypheic", "image/heic"],
+  ["....ftypmif1", "image/heif"],
+])("detects image magic %s", (magic, expected) => {
+  expect(sniffImageType(new TextEncoder().encode(magic))).toBe(expected);
+});

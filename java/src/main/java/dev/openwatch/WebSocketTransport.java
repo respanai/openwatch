@@ -158,7 +158,11 @@ final class WebSocketTransport {
         return url.toString();
     }
 
-    record Attachment(WebSocket socket, long ack, StreamListener listener) implements AutoCloseable {
+    record Attachment(WebSocket socket, long ack, StreamListener listener, InputWindow window) implements AutoCloseable {
+        Attachment(WebSocket socket, long ack, StreamListener listener) {
+            this(socket, ack, listener, null);
+        }
+
         // A failed transport must not spend the reconnect budget flushing a close frame.
         void discard() {
             listener.dispose();
@@ -175,7 +179,11 @@ final class WebSocketTransport {
     // Stage subsequent events until the worker has accepted the socket. An ack and
     // the first result may both arrive before the upgrade future completes.
     static Attachment connectAndAwaitAck(HttpClient http, String url, long deadline, boolean resume) {
-        StreamListener listener = new StreamListener();
+        return connectAndAwaitAck(http, url, deadline, resume, null);
+    }
+
+    static Attachment connectAndAwaitAck(HttpClient http, String url, long deadline, boolean resume, String encoding) {
+        StreamListener listener = new StreamListener(encoding != null);
         long now = System.nanoTime();
         long budget = Math.min(OpenWatchClient.WS_CONNECT_TIMEOUT.toNanos(), deadline - now);
         if (budget <= 0) throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "attach timeout");
@@ -211,7 +219,13 @@ final class WebSocketTransport {
                     ServerMessage message = ServerMessage.parse(text.text());
                     switch (message.type()) {
                         case "ack" -> {
-                            Attachment attachment = new Attachment(ws, message.requireAck(), listener);
+                            if (encoding != null && (message.requireAck() != 0 || !encoding.equals(message.fields().get("encoding"))
+                                    || !Long.valueOf(0).equals(Json.asLong(message.fields().get("input_next"))))) {
+                                throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                                        "gateway did not accept " + encoding);
+                            }
+                            Attachment attachment = new Attachment(ws, message.requireAck(), listener,
+                                    encoding == null ? null : InputWindow.negotiate(message.fields()));
                             accepted = true;
                             return attachment;
                         }
@@ -250,6 +264,15 @@ final class WebSocketTransport {
             return writer.send(() -> socket.sendPing(ByteBuffer.allocate(0)));
         }
 
+        // The compressed relay consumes messages directly. Limit read-ahead to one
+        // complete message while its caller processes the current result.
+        private final boolean pull;
+        private volatile WebSocket source;
+
+        StreamListener() { this(false); }
+
+        private StreamListener(boolean pull) { this.pull = pull; }
+
         private StringBuilder textBuf = new StringBuilder();
         private volatile boolean disposed;
         // Each attachment owns its input. One wake-up in the command queue is
@@ -259,6 +282,7 @@ final class WebSocketTransport {
 
         synchronized void dispose() {
             disposed = true;
+            source = null;
             target = null;
             inbox.clear();
             textBuf = null;
@@ -300,8 +324,11 @@ final class WebSocketTransport {
             }
         }
 
-        private Inbound poll(long timeoutNanos) throws InterruptedException {
-            return inbox.poll(timeoutNanos, TimeUnit.NANOSECONDS);
+        Inbound poll(long timeoutNanos) throws InterruptedException {
+            Inbound message = inbox.poll(timeoutNanos, TimeUnit.NANOSECONDS);
+            WebSocket socket = source;
+            if (socket != null && message instanceof WsText) requestNext(socket);
+            return message;
         }
 
         @Override
@@ -313,10 +340,17 @@ final class WebSocketTransport {
         public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
             synchronized (this) {
                 if (disposed) return null;
+                if (pull && data.length() > Watch.LIMIT - textBuf.length()) {
+                    emit(new WsError(new IllegalArgumentException("oversized relay message")));
+                    webSocket.abort();
+                    return null;
+                }
                 textBuf.append(data);
                 if (last) {
+                    if (pull) source = webSocket;
                     emit(new WsText(textBuf.toString()));
                     textBuf.setLength(0);
+                    if (pull) return null;
                 }
             }
             requestNext(webSocket);

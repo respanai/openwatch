@@ -70,7 +70,7 @@ Requires-Python: >=3.11
 Project-URL: Source, https://github.com/respanai/openwatch
 Description-Content-Type: text/markdown
 
-Capture RTSP or MP4 locally with OpenWatch. Use `pip install openwatch[media]`.
+Capture RTSP or MP4 locally with OpenWatch. Use `pip install openwatch`.
 Run `openwatch-gst-vp9 --path` to find the native executable. The included
 libraries retain their upstream licenses. See the [release files and sources](https://github.com/respanai/openwatch/releases/tag/v{VERSION}).
 """)

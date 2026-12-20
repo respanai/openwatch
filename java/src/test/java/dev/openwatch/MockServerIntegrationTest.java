@@ -134,6 +134,104 @@ class MockServerIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "OPENWATCH_WATCH_VIDEO", matches = ".+")
+    void watchVideo() throws Exception {
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            for (boolean stopEarly : new boolean[]{false, true}) {
+                var times = new java.util.ArrayList<Double>();
+                client.watch(System.getenv("OPENWATCH_WATCH_VIDEO"), configFor("normal", null), result -> {
+                    assertEquals(times.size(), result.seq());
+                    assertFalse(result.answers().isEmpty());
+                    times.add(result.t());
+                    return !stopEarly;
+                });
+                assertEquals(stopEarly ? List.of(0.0) : List.of(0.0, 0.2, 0.4, 0.6, 0.8), times);
+            }
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "OPENWATCH_RTSP_TEST", matches = "1")
+    void watchCameras() throws Exception {
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            var url = java.net.URI.create(baseUrl + "/source/rtsp").toURL();
+            String camera;
+            try (var in = url.openStream()) {
+                camera = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            }
+            for (var codec : List.of("h264", "h265", "mjpeg")) {
+                var results = new java.util.ArrayList<Protocol.FrameResult>();
+                client.watch(camera.replace("h264", codec), configFor("normal", null), results::add);
+                assertEquals(2, results.size(), codec);
+            }
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "OPENWATCH_WATCH_VIDEO", matches = ".+")
+    void watchLocalEncoding() throws Exception {
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            var times = new java.util.ArrayList<Double>();
+            client.watch(System.getenv("OPENWATCH_WATCH_VIDEO"), configFor("normal", null), true, r -> times.add(r.t()));
+            assertEquals(List.of(0.0, 0.2, 0.4, 0.6, 0.8), times);
+        }
+    }
+
+    @Test
+    void negotiatedRelayWindow() throws Exception {
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            var cfg = configFor("normal", null);
+            String url = baseUrl + "/source/live.m3u8";
+            // The windowed peer waits for segment two before acknowledging both.
+            for (String model : List.of("mock:window", "mock:single")) {
+                var results = new java.util.ArrayList<Protocol.FrameResult>();
+                client.watch(url, cfg.withModel(model), results::add);
+                assertEquals(List.of(0L, 1L), results.stream().map(Protocol.FrameResult::seq).toList());
+            }
+            var error = assertThrows(OpenWatchException.class, () ->
+                    client.watch(url, cfg.withModel("mock:bad-window"), result -> true));
+            assertEquals(OpenWatchException.ErrorCode.PROTOCOL, error.code());
+        }
+    }
+
+    @Test
+    void watchSources() throws Exception {
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            var cfg = configFor("normal", null);
+            for (String src : List.of("clip.mp4", "photo.jpg", "camera.mjpg", "master.m3u8", "init.m3u8")) {
+                var results = new java.util.ArrayList<Protocol.FrameResult>();
+                client.watch(baseUrl + "/source/" + src, cfg, results::add);
+                assertEquals(src.equals("clip.mp4") ? 5 : src.equals("photo.jpg") ? 1 : 2, results.size(), src);
+            }
+            var times = new java.util.ArrayList<Double>();
+            client.watch(baseUrl + "/source/live.ts", cfg, row -> times.add(row.t()));
+            assertFalse(times.isEmpty());
+            times.clear();
+            long start = System.nanoTime();
+            client.watch(baseUrl + "/source/stalled.ts", cfg.withModel("mock:delayed"), row -> {
+                times.add(row.t());
+                return false;
+            });
+            assertEquals(List.of(0.0), times);
+            assertTrue(System.nanoTime() - start < java.time.Duration.ofSeconds(6).toNanos());
+            times.clear();
+            assertThrows(OpenWatchException.class, () ->
+                    client.watch(baseUrl + "/source/live.m3u8", cfg.withModel("mock:legacy"), row -> true));
+            var images = List.of("\377\330\377", "\211PNG\r\n\032\n", "RIFF0000WEBP", "GIF89a",
+                    "BM", "II*\0", "0000ftypavif", "0000ftypheic", "0000ftypmif1").stream()
+                    .map(value -> value.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1)).toList();
+            var answers = new java.util.ArrayList<Protocol.FrameResult>();
+            client.watch(images, cfg, answers::add);
+            assertEquals(images.size(), answers.size());
+            String clip = baseUrl + "/source/clip.mp4";
+            client.watch(clip, cfg.withModel("mock:large"), row -> times.add(row.t()));
+            assertEquals(List.of(0.0, 0.2, 0.4, 0.6, 0.8), times);
+            assertThrows(java.io.EOFException.class, () -> client.watch(clip, cfg.withModel("mock:truncated"), r -> true));
+            assertThrows(OpenWatchException.class, () -> client.watch(clip, cfg.withModel("mock:error"), r -> true));
+        }
+    }
+
+    @Test
     void rejectsPositionalHeatmap() {
         var error = assertThrows(OpenWatchException.class, () -> Protocol.Answer.fromMap(Map.of(
                 "question", "door", "value", Map.of("yes_no", true), "heatmap", List.of(1, 1, "AA=="))));

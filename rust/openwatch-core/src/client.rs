@@ -39,6 +39,9 @@ where
     )
 }
 
+#[path = "watch.rs"]
+mod inputs;
+pub use inputs::WatchOptions;
 mod delivery;
 mod queue;
 mod send_log;
@@ -174,7 +177,15 @@ impl OpenWatchClient {
                         .text()
                         .await
                         .map_err(|e| OpenWatchError::Transport(e.without_url().to_string()))?;
-                    if retry_statuses.contains(&status) && attempt < MAX_HTTP_ATTEMPTS {
+                    // The object store may reject a truncated part with 400.
+                    // Only a numbered PUT can be safely replayed in this case.
+                    let part_failed = method == reqwest::Method::PUT
+                        && status == 400
+                        && serde_json::from_str::<serde_json::Value>(&text)
+                            .is_ok_and(|v| v["error"] == "part_failed");
+                    if (retry_statuses.contains(&status) || part_failed)
+                        && attempt < MAX_HTTP_ATTEMPTS
+                    {
                         let delay = retry_after
                             .map(|s| Duration::from_secs(s.min(5)))
                             .unwrap_or_else(|| {

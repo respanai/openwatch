@@ -137,13 +137,15 @@ jobs:
           pattern: media-*
           path: bundles
           merge-multiple: true
-      - name: Verify all six media wheels and test the extra
+      - name: Verify all six media wheels and default installation
         run: |
           mkdir wheels
           mv bundles/*.whl wheels/
           test "$(ls wheels | wc -l)" -eq 6
           twine check wheels/*
-          python -m pip install --find-links wheels "openwatch[media] @ file://$(realpath python/dist/*.whl)"
+          # Constrain the runtime to this build while testing the plain SDK dependency.
+          echo "openwatch-media @ file://$(realpath wheels/*manylinux*x86_64.whl)" > runtime-constraint.txt
+          python -m pip install -c runtime-constraint.txt python/dist/*.whl
           python - <<'PY'
           import asyncio
           from openwatch import Vp9Source
@@ -269,11 +271,11 @@ jobs:
         run: |
           npm install --global npm@12.2.3
           mkdir dist
+          (cd js && npm ci && npm run build)
           python3 media/packaging/npm.py bundles media-package
           for package in media-package/*; do
             (cd "$package" && npm pack --ignore-scripts --silent --pack-destination ../../dist)
           done
-          (cd js && npm ci && npm run build && npm pack --ignore-scripts --pack-destination ../dist)
           python3 media/packaging/test_publish_npm.py
           python3 media/packaging/test_npm.py dist
           python3 media/packaging/publish_npm.py dist "$VERSION" --dry-run

@@ -1,5 +1,7 @@
 # OpenWatch Go SDK
 
+For files and RTSP cameras, try [`client.Watch()` with OpenWatch Media](../quickstart.md#go) in the development checkout. The published alpha.8 package uses the lower-level stream API.
+
 Pure Go (zero CGo) client SDK for the OpenWatch Span-03 protocol v2 streaming perception API.
 
 Includes:
@@ -10,12 +12,12 @@ Includes:
 
 For RTSP cameras or files, use [`NewVP9Source`](../guides/vp9-source.md#go). It tries the native GStreamer worker first and falls back to FFmpeg if needed before the first frame.
 
-Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.7) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
+See [runtime setup](../guides/vp9-source.md#install-openwatch-media) for automatic installation, supported platforms and offline builds. The development SDK forwards original video files by default. Compressed live forwarding requires gateway support.
 
 ## Installation
 
 ```bash
-go get github.com/respanai/openwatch/go@v0.1.0-alpha.7
+go get github.com/respanai/openwatch/go@v0.1.0-alpha.8
 ```
 
 ## Quickstart: Direct VP9 Stream (`SendVP9`)

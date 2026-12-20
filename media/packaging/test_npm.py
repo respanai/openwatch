@@ -55,6 +55,7 @@ def verify_packages(dist):
                 assert tgz.stat().st_size < 100_000 and not package.get("scripts")
         assert len(manifests) == 8
         version = manifests["openwatch"]["dist-tags"]["latest"]
+        assert manifests["openwatch"]["versions"][version]["dependencies"]["openwatch-media"] == version
         optional = manifests["openwatch-media"]["versions"][version]["optionalDependencies"]
         assert len(optional) == 6 and all(v == version for v in optional.values())
         threading.Thread(target=registry.serve_forever, daemon=True).start()
@@ -71,7 +72,7 @@ def verify_packages(dist):
                 folder.mkdir()
                 (folder / "package.json").write_text('{"private":true}')
                 fetched.clear()
-                args = [npm, "install", "openwatch", "openwatch-media", "--no-audit", "--no-fund",
+                args = [npm, "install", "openwatch", "--no-audit", "--no-fund",
                         "--registry", address, "--cache", str(folder / "cache"), "--ignore-scripts",
                         "--os", system, "--cpu", cpu, "--libc", "glibc"]
                 subprocess.run(args, cwd=folder, check=True, env=env, timeout=90)
@@ -85,6 +86,9 @@ def verify_packages(dist):
                 if platform == host:
                     smoke = """
                         import { Vp9Source } from 'openwatch/node';
+                        import { OpenWatch } from 'openwatch';
+                        import { spawn } from 'node:child_process';
+                        import { once } from 'node:events';
                         import { createRequire } from 'node:module';
                         import assert from 'node:assert/strict';
                         import {resolve} from 'node:path';
@@ -96,10 +100,30 @@ def verify_packages(dist):
                         for await (const frame of source.frames()) count++;
                         assert.equal(count, 5);
                         assert.equal(source.backend, 'gstreamer');
+
+                        const mock = spawn(process.execPath, [process.argv[4], '--port', '0']);
+                        try {
+                            const [line] = await once(mock.stdout, 'data');
+                            const {url: baseUrl} = JSON.parse(line.toString().trim().slice(6));
+                            const camera = await (await fetch(baseUrl + '/source/rtsp')).text();
+                            const client = new OpenWatch({apiKey: 'test', baseUrl});
+                            const questions = [{id: 'door', type: 'yes_no', text: 'Open?'}];
+                            for (const codec of ['h264', 'h265', 'mjpeg']) {
+                                const input = camera.replace('/h264', '/' + codec);
+                                let frames = 0;
+                                for await (const result of client.watch(input, {questions})) {
+                                    assert.equal(result.seq, frames++);
+                                }
+                                assert.equal(frames, 2);
+                            }
+                        } finally {
+                            mock.kill();
+                        }
                     """
                     env_host = {**env, "PATH": str(folder)}
                     subprocess.run([shutil.which("node"), "--input-type=module", "-e", smoke,
-                                    Path(__file__).resolve().with_name("test.mp4"), worker, binary],
+                                    Path(__file__).resolve().with_name("test.mp4"), worker, binary,
+                                    Path(__file__).resolve().parents[2] / "spec/mock-server/server.mjs"],
                                    cwd=folder, check=True, env=env_host, timeout=60)
                     # A skipped optional dependency should leave the SDK usable without
                     # silently fetching a runtime through an install script.
