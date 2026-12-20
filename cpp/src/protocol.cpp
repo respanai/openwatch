@@ -48,7 +48,7 @@ static bool session_key(std::string_view key) {
 }
 
 std::string build_ws_attach_url(const std::string& ws_url, const std::string& token, uint64_t ack,
-                                uint64_t image_base, uint64_t elapsed_ms) {
+                                std::optional<uint64_t> image_base, uint64_t elapsed_ms) {
     if (ws_url.rfind("ws://", 0) != 0 && ws_url.rfind("wss://", 0) != 0) {
         throw OpenWatchError(ErrorCode::InvalidConfig, "invalid ws_url: must start with ws:// or wss://");
     }
@@ -69,8 +69,10 @@ std::string build_ws_attach_url(const std::string& ws_url, const std::string& to
         }
     }
     url += "token=" + url_encode_param(token) + "&ack=" + std::to_string(ack);
-    if (image_base > 0) {
-        url += "&image_base=" + std::to_string(image_base) + "&image_elapsed_ms=" + std::to_string(elapsed_ms);
+    // An image stream always names its base, 0 included: the gateway then knows the images
+    // that follow may be ones it already received.
+    if (image_base) {
+        url += "&image_base=" + std::to_string(*image_base) + "&image_elapsed_ms=" + std::to_string(elapsed_ms);
     }
     return url;
 }

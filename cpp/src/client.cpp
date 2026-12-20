@@ -286,7 +286,7 @@ struct LiveStream::Impl {
         worker_thread = std::thread([this]() { run_ws_loop(); });
     }
 
-    bool resume(ReconnectWindow& window, uint64_t image_base, bool image_write_failed, uint64_t& ack) {
+    bool resume(ReconnectWindow& window, bool image_write_failed, uint64_t& ack) {
         const auto deadline = window.deadline();
         while (Clock::now() < deadline) {
             {
@@ -298,9 +298,11 @@ struct LiveStream::Impl {
             }
             if (Clock::now() >= deadline) break;
             uint64_t client_ack;
+            std::optional<uint64_t> image_base;
             {
                 std::lock_guard<std::mutex> lock(shared_mu);
                 client_ack = log.replay.client_ack();
+                image_base = log.images.image_base();
             }
             const auto url = detail::build_ws_attach_url(
                 created.ws_url, created.token, client_ack, image_base, log.elapsed_ms());
@@ -312,7 +314,7 @@ struct LiveStream::Impl {
             } catch (const OpenWatchError& err) {
                 if (err.ws_close_code() == 1000) {
                     std::lock_guard<std::mutex> lock(shared_mu);
-                    if (log.has_pending(image_base, image_write_failed))
+                    if (log.has_pending(image_write_failed))
                         throw OpenWatchError(ErrorCode::Transport, "closed with undelivered frames");
                     return false;
                 }
@@ -329,7 +331,6 @@ struct LiveStream::Impl {
         Impl& owner;
         explicit WsSession(Impl& stream) : owner(stream) {}
         uint64_t last_sent_ack = 0;
-        uint64_t image_base = 0;
         bool image_write_failed = false;
         bool ending = false;
         Clock::time_point end_deadline{};
@@ -349,22 +350,29 @@ struct LiveStream::Impl {
 
         bool reattach() {
             uint64_t ack = 0;
-            if (!owner.resume(window, image_base, image_write_failed, ack)) {
+            if (!owner.resume(window, image_write_failed, ack)) {
                 std::scoped_lock lock(owner.shared_mu, owner.loop_mu);
-                if (owner.end_requested && owner.log.has_pending(image_base, image_write_failed)) {
+                if (owner.end_requested && owner.log.has_pending(image_write_failed)) {
                     throw OpenWatchError(ErrorCode::Transport, "closed with undelivered frames");
                 }
                 return false;
             }
             std::vector<BufferedFrame> frames;
+            std::vector<std::vector<uint8_t>> images;
             {
                 std::lock_guard<std::mutex> lock(owner.shared_mu);
                 frames = owner.log.replay.resume(ack);
+                images = owner.log.images.unanswered();
             }
             reconnecting = false;
             for (const auto& frame : frames) {
                 auto encoded = detail::pack_frame(frame.seq, frame.vp9.data(), frame.vp9.size(), frame.t_ms);
                 const std::string bytes(reinterpret_cast<const char*>(encoded.data()), encoded.size());
+                if (!owner.ws->sendBinary(bytes).success) return write_failed();
+            }
+            // From the image_base the attach named: the gateway skips those it received.
+            for (const auto& image : images) {
+                const std::string bytes(reinterpret_cast<const char*>(image.data()), image.size());
                 if (!owner.ws->sendBinary(bytes).success) return write_failed();
             }
             image_write_failed = false;
@@ -412,6 +420,12 @@ struct LiveStream::Impl {
             {
                 std::lock_guard<std::mutex> lock(owner.shared_mu);
                 if (result.seq < owner.log.replay.client_ack()) return;
+                if (result.client_seq && !owner.log.images.answered(*result.client_seq)) {
+                    // An image resent after a reconnect, answered twice by an older gateway.
+                    owner.log.replay.record_result_received(result.seq);
+                    window.progress(owner.log.replay.client_ack(), 0);
+                    return;
+                }
                 result.t = owner.log.result_time(result.client_seq.value_or(result.seq));
                 frame.fields["t"] = result.t;
                 owner.log.replay.record_result_received(result.seq);
@@ -428,7 +442,7 @@ struct LiveStream::Impl {
 
         void require_delivered() {
             std::lock_guard<std::mutex> lock(owner.shared_mu);
-            if (owner.log.has_pending(image_base, image_write_failed))
+            if (owner.log.has_pending(image_write_failed))
                 throw OpenWatchError(ErrorCode::Transport, "closed with undelivered frames");
         }
 
@@ -506,8 +520,9 @@ struct LiveStream::Impl {
                 std::lock_guard<std::mutex> lock(owner.shared_mu);
                 owner.log.replay.retain(std::move(*frame));
             } else {
-                ++image_base;
                 payload = std::get<std::vector<uint8_t>>(std::move(cmd));
+                std::lock_guard<std::mutex> lock(owner.shared_mu);
+                owner.log.images.record_sent(payload);
             }
             std::string data(reinterpret_cast<const char*>(payload.data()), payload.size());
             const bool sent = owner.ws->sendBinary(data).success;
