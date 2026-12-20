@@ -5,7 +5,8 @@
  * handlers see it. {@link AskVerifier} calls the application-provided context.
  */
 
-import type { Answer } from "../protocol.js";
+import { snapshotLocation } from "../coordinates.js";
+import { parseAnswer, type Answer } from "../protocol.js";
 import type { SignalEvent, Verification } from "../events.js";
 import { truthy } from "../internal/py.js";
 import { questionKind, validateQuestion, type Question } from "../questions.js";
@@ -17,10 +18,10 @@ export type VerifierFn = (event: SignalEvent, session: VerifierContext) => Promi
 /** A verifier function, or an object with a `verify` method (like {@link AskVerifier}). */
 export type VerifierLike = VerifierFn | { verify: VerifierFn };
 
-function defaultAccept({ value }: Answer): boolean {
-  if ("yes_no" in value) return value.yes_no === true;
-  if ("moment" in value) return value.moment === true;
-  return truthy(Object.values(value)[0]);
+function checkConfidence(value: number, name: string): void {
+  if (!Number.isFinite(value) || value < 0 || value > 1) {
+    throw new RangeError(name + " must be between 0 and 1");
+  }
 }
 
 /**
@@ -39,23 +40,28 @@ export class AskVerifier {
     opts: { accept?: (answer: Answer) => boolean; minConf?: number | null } = {},
   ) {
     this.question = validateQuestion(question);
-    this.accept = opts.accept ?? defaultAccept;
+    this.accept = opts.accept ?? ((answer) => truthy(answer.value[questionKind(this.question)]));
     this.minConf = opts.minConf ?? null;
+    if (this.minConf !== null) checkConfidence(this.minConf, "minConf");
   }
 
   async verify(event: SignalEvent, session: VerifierContext): Promise<Verification> {
-    const answer = await session.ask(this.question, { t: event.t });
-    const kind = questionKind(this.question);
-    if (answer.question !== this.question.id || !Object.hasOwn(answer.value, kind)) {
+    const answer = await session.ask(validateQuestion(this.question), { t: event.t });
+    const confidence = answer.confidence;
+    checkConfidence(confidence, "confidence");
+    const parsed = parseAnswer(answer);
+    if ("error" in parsed) throw new TypeError(parsed.error);
+    if (parsed.kind !== questionKind(this.question) || answer.question !== this.question.id) {
       throw new TypeError("verifier answer does not match the question");
     }
+    const result = snapshotLocation(parsed.answer.value[parsed.kind]);
     let passed = this.accept(answer);
-    if (this.minConf !== null && answer.confidence < this.minConf) passed = false;
+    if (this.minConf !== null && confidence < this.minConf) passed = false;
     return {
       passed,
       source: `${session.weight ?? "span-03"} ask`,
-      answer: answer.value[kind],
-      conf: answer.confidence,
+      answer: result,
+      conf: confidence,
       detail: this.question.text,
     };
   }

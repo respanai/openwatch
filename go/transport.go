@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,26 +19,29 @@ import (
 func buildWSAttachURL(wsURL, token string, ack, imageBase, imageElapsedMS uint64) (string, error) {
 	u, err := url.Parse(wsURL)
 	if err != nil {
-		return "", fmt.Errorf("%w: invalid ws_url %q: %w", ErrInvalidConfig, wsURL, err)
+		return "", fmt.Errorf("%w: invalid ws_url", ErrInvalidConfig)
 	}
-	q := u.Query()
-	q.Set("token", token)
-	q.Set("ack", strconv.FormatUint(ack, 10))
-	q.Del("image_base")
-	q.Del("image_elapsed_ms")
+	// Query() discards valid opaque routing values containing semicolons.
+	var query strings.Builder
+	for _, part := range strings.Split(u.RawQuery, "&") {
+		raw, _, _ := strings.Cut(part, "=")
+		key, _ := url.QueryUnescape(raw)
+		switch key {
+		case "token", "ack", "image_base", "image_elapsed_ms":
+			continue
+		}
+		if part != "" {
+			query.WriteString(part)
+			query.WriteByte('&')
+		}
+	}
+	query.WriteString("token=" + url.QueryEscape(token) + "&ack=" + strconv.FormatUint(ack, 10))
 	if imageBase > 0 {
-		q.Set("image_base", strconv.FormatUint(imageBase, 10))
-		q.Set("image_elapsed_ms", strconv.FormatUint(imageElapsedMS, 10))
+		query.WriteString("&image_base=" + strconv.FormatUint(imageBase, 10))
+		query.WriteString("&image_elapsed_ms=" + strconv.FormatUint(imageElapsedMS, 10))
 	}
-	u.RawQuery = q.Encode()
+	u.RawQuery = query.String()
 	return u.String(), nil
-}
-
-func writeWithDeadline(conn *websocket.Conn, msgType int, data []byte) error {
-	if err := conn.SetWriteDeadline(time.Now().Add(defaultWSWriteTimeout)); err != nil {
-		return err
-	}
-	return conn.WriteMessage(msgType, data)
 }
 
 func configureWSKeepalive(conn *websocket.Conn, pongTimeout time.Duration) {
@@ -182,11 +186,12 @@ func connectAndAwaitAck(ctx context.Context, client *Client, url string, resume 
 		var ce *websocket.CloseError
 		if errors.As(err, &ce) {
 			if resume && classifyCloseCode(ce.Code) == closeActionCleanEnd {
-				return nil, 0, nil
+				return nil, 0, ErrClosed
 			}
 			return nil, 0, closeErrorToAPIError(ce)
 		}
-		if errors.Is(err, ErrProtocol) {
+		var api *APIError
+		if errors.As(err, &api) || errors.Is(err, ErrProtocol) {
 			return nil, 0, err
 		}
 		if connectCtx.Err() != nil {
@@ -210,6 +215,7 @@ func attachStream(
 	client *Client,
 	created CreateStreamResponse,
 	engine *FilterEngine,
+	questionKinds map[string]KindType,
 ) (*Stream, error) {
 	initialURL, err := buildWSAttachURL(created.WSURL, created.Token, 0, 0, 0)
 	if err != nil {
@@ -226,18 +232,19 @@ func attachStream(
 	replay.ApplyServerAck(seq)
 
 	s := &Stream{
-		client:     client,
-		id:         created.ID,
-		created:    created,
-		log:        newSendLog(replay),
-		engine:     engine,
-		state:      StreamStateOpen,
-		outbound:   make(chan outboundCmd, maxOutboundQueueSize),
-		results:    newBoundedQueue[FrameResult](maxResultQueueSize),
-		events:     newEventQueue(maxEventQueueSize),
-		endReqCh:   make(chan struct{}),
-		workerDone: make(chan struct{}),
-		closeDone:  make(chan struct{}),
+		client:        client,
+		id:            created.ID,
+		created:       created,
+		log:           newSendLog(replay),
+		engine:        engine,
+		questionKinds: questionKinds,
+		state:         StreamStateOpen,
+		outbound:      make(chan outboundCmd, maxOutboundQueueSize),
+		results:       newBoundedQueue[FrameResult](maxResultQueueSize),
+		events:        newEventQueue(maxEventQueueSize),
+		endReqCh:      make(chan struct{}),
+		workerDone:    make(chan struct{}),
+		closeDone:     make(chan struct{}),
 	}
 
 	go s.runLoop(conn)
@@ -272,10 +279,6 @@ func startWSReader(conn *websocket.Conn, pongTimeout time.Duration, cancel <-cha
 		}
 	}()
 	return ch, done
-}
-
-func isFatalHTTPStatus(status int) bool {
-	return status >= 400 && !IsHTTPRetryStatus(status)
 }
 
 func closeErrorToAPIError(ce *websocket.CloseError) *APIError {

@@ -24,6 +24,7 @@ public final class OpenWatchStream implements AutoCloseable {
     static final int MAX_EVENT_QUEUE = 1024;
     static final int MAX_OUTBOUND_QUEUE = 1024;
     static final long ACK_INTERVAL_SECONDS = 1L;
+    static final int ACK_EVERY_RESULTS = 32;
     static final long END_DRAIN_TIMEOUT_SECONDS = 5L;
 
     private static final long ACK_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(ACK_INTERVAL_SECONDS);
@@ -57,36 +58,52 @@ public final class OpenWatchStream implements AutoCloseable {
     private final Object stateLock = new Object();
     private final Map<String, Long> droppedFrames = new java.util.HashMap<>();
     private final SendLog log = new SendLog();
+    private final Map<String, Protocol.Kind> kinds = new java.util.HashMap<>();
     private final FilterEngine engine;
     private int outboundQueued;
     private Double maxFps;
     private Long lastPacedNanos;
     private volatile State state = State.OPEN;
     private volatile OpenWatchException lastError;
+    private final Writer writer = new Writer();
+    private volatile long endDeadlineNanos;
     private volatile boolean closeInitiated;
+    private boolean awaitingReattach; // Guarded by stateLock.
     private volatile boolean workerExited;
 
     private final Object closeMonitor = new Object();
     private final CountDownLatch closeCompleteLatch = new CountDownLatch(1);
     private final LinkedBlockingQueue<LoopEvent> loopQueue = new LinkedBlockingQueue<>();
     private final DeliveryQueue<Protocol.FrameResult> results = new DeliveryQueue<>(MAX_RESULT_QUEUE);
-    private final DeliveryQueue<FilterEngine.StreamEvent> notifications = new DeliveryQueue<>(MAX_EVENT_QUEUE);
+    private final DeliveryQueue<FilterEngine.StreamEvent> notifications =
+            new DeliveryQueue<>(MAX_EVENT_QUEUE, FilterEngine.StreamEvent.StateEnded.class::isInstance);
 
     private final Thread workerThread;
+
+    private void validateAnswerKinds(Protocol.FrameResult frame) {
+        for (Protocol.Answer answer : frame.answers()) {
+            Protocol.Kind expected = kinds.get(answer.question());
+            if (expected != null && expected != answer.kind()) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
+                        "unexpected answer kind for question " + answer.question());
+            }
+        }
+    }
 
     private OpenWatchStream(
             OpenWatchClient client,
             HttpClient http,
             Protocol.CreateStreamResponse created,
+            List<Protocol.Question> questions,
             FilterEngine engine,
-            Attachment initial,
-            long initialServerAck
+            Attachment initial
     ) {
         this.client = client;
         this.http = http;
         this.created = created;
         this.engine = engine;
-        this.log.replay.applyServerAck(initialServerAck);
+        for (var q : questions) kinds.put(q.id(), q.kind());
+        this.log.replay.applyServerAck(initial.ack());
         this.workerThread = new Thread(new WsSession(initial), "openwatch-ws-" + created.id());
         this.workerThread.setDaemon(true);
     }
@@ -95,14 +112,26 @@ public final class OpenWatchStream implements AutoCloseable {
             OpenWatchClient client,
             HttpClient http,
             Protocol.CreateStreamResponse created,
+            List<Protocol.Question> questions,
             FilterEngine engine
     ) {
-        String url = buildWsAttachUrl(created.wsUrl(), created.token(), 0L);
+        String url = buildWsAttachUrl(created.wsUrl(), created.token(), 0L, 0L, 0L);
         Attachment attachment = connectAndAwaitAck(http, url, System.nanoTime() + OpenWatchClient.WS_CONNECT_TIMEOUT.toNanos(), false);
-        OpenWatchStream stream = new OpenWatchStream(client, http, created, engine, attachment, attachment.ack());
-        attachment.listener().bindTarget(stream.loopQueue);
-        stream.workerThread.start();
-        return stream;
+        return start(client, http, created, questions, engine, attachment);
+    }
+
+    // Transfer a fully acknowledged connection to its worker, including staged callbacks.
+    static OpenWatchStream start(OpenWatchClient client, HttpClient http, Protocol.CreateStreamResponse created,
+                                 List<Protocol.Question> questions, FilterEngine engine, Attachment attachment) {
+        try {
+            OpenWatchStream stream = new OpenWatchStream(client, http, created, questions, engine, attachment);
+            attachment.listener().bindTarget(stream.loopQueue);
+            stream.workerThread.start();
+            return stream;
+        } catch (RuntimeException | Error failure) {
+            attachment.discard();
+            throw failure;
+        }
     }
 
     public String streamId() {
@@ -135,11 +164,7 @@ public final class OpenWatchStream implements AutoCloseable {
 
     public boolean shouldSend() {
         synchronized (stateLock) {
-            if (maxFps == null || lastPacedNanos == null) {
-                return true;
-            }
-            double elapsedS = (System.nanoTime() - lastPacedNanos) / 1e9;
-            return elapsedS >= (1.0 / maxFps) - 1e-6;
+            return checkPacingLocked();
         }
     }
 
@@ -167,12 +192,11 @@ public final class OpenWatchStream implements AutoCloseable {
                         "outbound queue full (max " + MAX_OUTBOUND_QUEUE + ")"
                 );
             }
-            long seq = log.vp9(vp9Bytes, tMs);
-            byte[] encoded = Vp9.packFrame(seq, vp9Bytes, tMs);
+            var frame = log.vp9(vp9Bytes, tMs);
             lastPacedNanos = System.nanoTime();
             outboundQueued++;
-            loopQueue.offer(new SendFrame(seq, encoded));
-            return seq;
+            loopQueue.offer(new SendVp9(frame));
+            return frame.seq();
         }
     }
 
@@ -201,14 +225,14 @@ public final class OpenWatchStream implements AutoCloseable {
             long seq = log.image();
             lastPacedNanos = System.nanoTime();
             outboundQueued++;
-            loopQueue.offer(new SendFrame(null, copy));
+            loopQueue.offer(new SendImage(copy));
             return OptionalLong.of(seq);
         }
     }
 
     /**
      * Read a result. Zero polls, negative waits indefinitely. Empty means clean end.
-     * @throws OpenWatchException on timeout (TIMEOUT) or terminal failure
+     * @throws OpenWatchException on timeout, terminal failure or RESULT_OVERFLOW (read again for retained results)
      */
     public Optional<Protocol.FrameResult> receiveResult(long timeoutMs) {
         return results.receive(timeoutMs);
@@ -281,7 +305,10 @@ public final class OpenWatchStream implements AutoCloseable {
             if (closeInitiated) {
                 initiator = false;
             } else {
+                endDeadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(END_DRAIN_TIMEOUT_SECONDS);
                 closeInitiated = true;
+                writer.beginDrain(endDeadlineNanos - TimeUnit.MILLISECONDS.toNanos(200));
+                if (awaitingReattach) workerThread.interrupt();
                 initiator = true;
                 if (state != State.CLOSED && state != State.FAILED) {
                     state = State.CLOSING;
@@ -296,29 +323,42 @@ public final class OpenWatchStream implements AutoCloseable {
                 }
             }
         }
-        if (!initiator) {
-            try {
-                closeCompleteLatch.await();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            return;
-        }
+        boolean interrupted = Thread.interrupted();
         try {
-            try {
-                if (!done.await(END_DRAIN_TIMEOUT_SECONDS + 1L, TimeUnit.SECONDS)) {
-                    failStream(new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "stream drain timed out"));
+            if (!initiator) {
+                while (closeCompleteLatch.getCount() > 0) {
+                    try {
+                        closeCompleteLatch.await();
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    }
                 }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+                return;
+            }
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(END_DRAIN_TIMEOUT_SECONDS + 1L);
+            while (done.getCount() > 0) {
+                try {
+                    if (done.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) break;
+                    failStream(new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "stream drain timed out"));
+                    workerThread.interrupt();
+                    break;
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (workerThread.isAlive() && deadline - System.nanoTime() > 0) {
+                try {
+                    TimeUnit.NANOSECONDS.timedJoin(workerThread, deadline - System.nanoTime());
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
             }
             if (workerThread.isAlive()) {
-                workerThread.interrupt();
-            }
-            try {
-                workerThread.join(2_000L);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+                failStream(new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
+                        "worker did not exit during close"));
+                results.close(lastError, List.of());
+                notifications.close(lastError, List.of());
             }
             try {
                 client.deleteStreamBestEffort(created.id());
@@ -326,12 +366,11 @@ public final class OpenWatchStream implements AutoCloseable {
                 // Best-effort cleanup on close.
             }
         } finally {
-            synchronized (stateLock) {
-                if (state != State.FAILED) {
-                    state = State.CLOSED;
-                }
+            if (initiator) {
+                transitionClosed();
+                closeCompleteLatch.countDown();
             }
-            closeCompleteLatch.countDown();
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 
@@ -387,20 +426,18 @@ public final class OpenWatchStream implements AutoCloseable {
 
     /** Owns one active attachment and its reconnect budget on the worker thread. */
     private final class WsSession implements Runnable {
-        private WebSocket currentWs;
-        private StreamListener listener;
+        private Attachment current;
         private long lastAckTickNanos = System.nanoTime();
         private long lastSentAck = 0L;
         private long imageBase = 0L;
+        private boolean imageWriteFailed;
         private CountDownLatch endingLatch = null;
-        private long endDeadlineNanos = 0L;
-        private boolean reconnecting = false;
+        // Non-null while reconnecting. Keep the latest cause until replay succeeds.
+        private OpenWatchException retryCause;
         private final ReconnectWindow retry = new ReconnectWindow(created.holdSeconds());
-        private Long replayedUpTo = null;
 
         WsSession(Attachment initial) {
-            currentWs = initial.socket();
-            listener = initial.listener();
+            current = initial;
         }
 
         private boolean resume() {
@@ -408,23 +445,17 @@ public final class OpenWatchStream implements AutoCloseable {
                 return false;
             }
             transitionState(State.RECONNECTING);
-            final long reconnectDeadlineNanos;
+            long reconnectDeadlineNanos;
             synchronized (stateLock) {
                 reconnectDeadlineNanos = retry.begin(log.replay);
             }
-            OpenWatchException lastFailure = null;
-            closeQuietly(currentWs);
-            currentWs = null;
-            int attempt = 0;
-            while (System.nanoTime() < reconnectDeadlineNanos && !isStopping()) {
-                attempt++;
-                long backoffMs = Math.min(3_000L, 100L * (1L << Math.min(attempt, 5)));
-                long remainingMs = Math.max(0L, TimeUnit.NANOSECONDS.toMillis(reconnectDeadlineNanos - System.nanoTime()));
-                long sleepMs = Math.min(backoffMs, remainingMs);
-                if (sleepMs > 0L) {
-                    sleepInterruptible(sleepMs);
-                }
-                if (isStopping() || System.nanoTime() >= reconnectDeadlineNanos) {
+            current.discard();
+            current = null;
+            while (!isStopping()) {
+                long remaining = reconnectDeadlineNanos - System.nanoTime();
+                if (remaining <= 0) break;
+                sleepInterruptible(Math.min(retry.nextDelayNanos(), remaining));
+                if (isStopping() || reconnectDeadlineNanos - System.nanoTime() <= 0) {
                     break;
                 }
 
@@ -432,65 +463,78 @@ public final class OpenWatchStream implements AutoCloseable {
                 synchronized (stateLock) {
                     clientAck = log.replay.clientAck();
                 }
-                String reconnectUrl = buildWsAttachUrl(created.wsUrl(), created.token(), clientAck);
-                if (imageBase > 0) {
-                    reconnectUrl += "&image_base=" + imageBase + "&image_elapsed_ms=" + log.elapsedMs();
-                }
+                String reconnectUrl = buildWsAttachUrl(
+                        created.wsUrl(), created.token(), clientAck, imageBase, log.elapsedMs());
                 Attachment attachment;
+                synchronized (stateLock) {
+                    if (isStopping()) return false;
+                    awaitingReattach = true;
+                }
                 try {
-                    long deadline = Math.min(reconnectDeadlineNanos, System.nanoTime() + OpenWatchClient.WS_CONNECT_TIMEOUT.toNanos());
-                    attachment = connectAndAwaitAck(http, reconnectUrl, deadline, true);
+                    attachment = connectAndAwaitAck(http, reconnectUrl, reconnectDeadlineNanos, true);
                 } catch (OpenWatchException e) {
+                    if (Integer.valueOf(1000).equals(e.wsCloseCode())) {
+                        requireDelivered();
+                        return false;
+                    }
                     if (!e.isRetryable()) {
                         throw e;
                     }
-                    lastFailure = e;
+                    if (isStopping()) return false;
+                    retryCause = e;
                     if (Thread.currentThread().isInterrupted()) break;
                     continue;
+                } finally {
+                    synchronized (stateLock) {
+                        awaitingReattach = false;
+                    }
                 }
                 if (attachment == null) {
                     return false;
                 }
                 boolean accepted = false;
                 try {
-                    accepted = attachAndReplay(attachment);
+                    accepted = attachAndReplay(attachment, reconnectDeadlineNanos);
                     if (accepted) return true;
+                    if (isStopping()) return false;
                 } finally {
-                    if (!accepted) closeQuietly(attachment.socket());
+                    if (!accepted) attachment.discard();
+                }
+                synchronized (stateLock) {
+                    reconnectDeadlineNanos = retry.begin(log.replay);
                 }
             }
             if (isStopping()) return false;
             throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
-                    "failed to reconnect within hold_seconds (" + created.holdSeconds() + "s)", lastFailure);
+                    "failed to reconnect within hold_seconds (" + created.holdSeconds() + "s)", retryCause);
         }
 
-        private boolean attachAndReplay(Attachment attachment) {
+        private boolean attachAndReplay(Attachment attachment, long deadline) {
             WebSocket newWs = attachment.socket();
+            if (isStopping()) return false;
             List<ReplayBuffer.BufferedFrame> frames;
             synchronized (stateLock) {
-                log.replay.applyServerAck(attachment.ack());
-                frames = log.replay.framesFrom(attachment.ack());
+                frames = log.replay.resume(attachment.ack());
             }
             for (ReplayBuffer.BufferedFrame frame : frames) {
-                if (isStopping() || !sendBinarySync(newWs,
-                        Vp9.packFrame(frame.seq(), frame.vp9(), frame.tMs()))) {
+                if (isStopping()) return false;
+                if (!writer.binary(newWs,
+                        Vp9.packFrame(frame.seq(), frame.vp9(), frame.tMs()), deadline)) {
+                    writeFailed(attachment.listener(), deadline);
                     return false;
                 }
             }
-            if (!frames.isEmpty()) {
-                long maxSeq = frames.get(frames.size() - 1).seq();
-                replayedUpTo = replayedUpTo == null ? maxSeq : Math.max(replayedUpTo, maxSeq);
-            }
-            currentWs = newWs;
-            listener = attachment.listener();
-            listener.bindTarget(loopQueue);
+            current = attachment;
+            retryCause = null;
+            current.listener().bindTarget(loopQueue);
+            imageWriteFailed = false;
             retry.attached(attachment.ack());
             transitionState(State.OPEN);
-            reconnecting = false;
             return true;
         }
 
         private void deliver(Protocol.FrameResult parsed) {
+            validateAnswerKinds(parsed);
             long seq = parsed.seq();
             double roundedT;
             synchronized (stateLock) {
@@ -519,7 +563,7 @@ public final class OpenWatchStream implements AutoCloseable {
             results.push(fr);
         }
 
-        private boolean onMessage(WsText wt) {
+        private boolean onMessage(WsText wt, boolean failedWrite) {
             ServerMessage message = ServerMessage.parse(wt.text());
             Map<String, Object> msg = message.fields();
             String type = message.type();
@@ -529,28 +573,49 @@ public final class OpenWatchStream implements AutoCloseable {
                     log.replay.applyServerAck(seq);
                 }
                 retry.progress(0, seq);
-            } else if ("dropped".equals(type)) {
-                Long count = Json.asLong(msg.get("count"));
-                if (count == null || count <= 0 || !(msg.get("reason") instanceof String reason)) {
-                    throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL, "invalid dropped notification");
-                }
+            } else if (message.drop() != null) {
+                var drop = message.drop();
                 synchronized (stateLock) {
-                    droppedFrames.merge(reason, count, Long::sum);
+                    if (drop.seq() != null) {
+                        if (drop.seq() < log.replay.clientAck()) return true;
+                        log.replay.recordResultReceived(drop.seq());
+                        retry.progress(log.replay.clientAck(), 0);
+                    }
+                    droppedFrames.merge(drop.reason(), drop.count(), (a, b) -> a + Math.min(b, Long.MAX_VALUE - a));
                 }
             } else if ("result".equals(type)) {
                 deliver(Protocol.FrameResult.fromMap(msg));
             } else if ("ended".equals(type)) {
+                if (failedWrite) requireDelivered();
                 transitionClosed();
                 return false;
-            } else if ("error".equals(type)) {
-                String detail = Json.asString(msg.get("message"));
-                if (detail == null) {
-                    detail = Json.asString(msg.get("error"));
-                }
-                throw OpenWatchException.fromServer(
-                        Json.asString(msg.get("code")),
-                        detail != null ? detail : "server error message"
-                );
+            }
+            return true;
+        }
+
+        // A write can fail before the listener posts the peer's close code.
+        private boolean writeFailed() {
+            return writeFailed(current.listener(), System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(100));
+        }
+
+        private boolean writeFailed(StreamListener source, long deadline) {
+            retryCause = null;
+            long now = System.nanoTime();
+            long budget = Math.min(deadline - now, TimeUnit.MILLISECONDS.toNanos(100));
+            if (closeInitiated) budget = Math.min(budget, endDeadlineNanos - now);
+            try {
+                source.drainAfterFailure(now + budget, event -> handleInbound(event, true) && retryCause == null);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "write interrupted", e);
+            }
+            if (state == State.CLOSED || state == State.FAILED) return false;
+            if (endingLatch != null || isStopping()) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "write failed during drain");
+            }
+            if (retryCause == null) {
+                retryCause = new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
+                        current != null && source == current.listener() ? "WebSocket write failed" : "WebSocket write failed during replay");
             }
             return true;
         }
@@ -559,57 +624,77 @@ public final class OpenWatchStream implements AutoCloseable {
             if (ev instanceof SendFrame sf) {
                 synchronized (stateLock) {
                     outboundQueued = Math.max(0, outboundQueued - 1);
+                    if (endingLatch != null) return true;
+                    if (sf instanceof SendVp9 vp9) log.replay.retain(vp9.frame());
                 }
-                if (endingLatch != null) {
-                    return true;
+                byte[] payload;
+                if (sf instanceof SendVp9 vp9) {
+                    var frame = vp9.frame();
+                    payload = Vp9.packFrame(frame.seq(), frame.vp9(), frame.tMs());
+                } else {
+                    imageBase++;
+                    payload = ((SendImage) sf).bytes();
                 }
-                // Skip queued frames already sent during reconnect log.replay.
-                if (sf.seq() != null && replayedUpTo != null && sf.seq() <= replayedUpTo) {
-                    return true;
-                }
-                if (sf.seq() == null) imageBase++;
-                if (currentWs == null || !sendBinarySync(currentWs, sf.encoded())) {
-                    reconnecting = true;
+                if (!writer.binary(current.socket(), payload)) {
+                    imageWriteFailed = sf instanceof SendImage;
+                    return writeFailed();
                 }
             } else if (ev instanceof SendEnd se) {
                 endingLatch = se.done();
-                endDeadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(END_DRAIN_TIMEOUT_SECONDS);
-                if (currentWs == null || !sendTextSync(currentWs, Protocol.encodeClientEnd())) {
-                    throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "failed to send end");
+                if (!acknowledge(true) || !writer.text(current.socket(), Protocol.encodeClientEnd())) {
+                    return writeFailed();
                 }
-            } else if (ev instanceof WsText wt) {
-                if (wt.ws() != currentWs) {
-                    return true;
+            } else if (ev == current.listener()) {
+                return handleInbound(current.listener().next(), false);
+            }
+            return true;
+        }
+
+        private void requireDelivered() {
+            synchronized (stateLock) {
+                if (imageWriteFailed || log.hasPending(imageBase)) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
+                            "closed with undelivered frames");
                 }
-                return onMessage(wt);
+            }
+        }
+
+        private boolean handleInbound(Inbound ev, boolean failedWrite) {
+            if (ev instanceof WsText wt) {
+                return onMessage(wt, failedWrite);
             } else if (ev instanceof WsClosed wc) {
-                if (wc.ws() != currentWs) {
-                    return true;
-                }
                 CloseCodes.CloseAction action = CloseCodes.classify(wc.code());
                 if ((endingLatch != null || isStopping()) && action.isRetryable()) {
                     throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
                             "WebSocket closed during drain (" + wc.code() + ")");
                 }
                 if (action == CloseCodes.CloseAction.CLEAN_END) {
+                    requireDelivered();
                     transitionClosed();
                     return false;
                 }
                 if (action.isRetryable()) {
-                    reconnecting = true;
+                    retryCause = OpenWatchException.fromWsClose(wc.code(), wc.reason());
                 } else {
                     failStream(OpenWatchException.fromWsClose(wc.code(), wc.reason()));
                     return false;
                 }
-            } else if (ev instanceof WsError we) {
-                if (we.ws() != currentWs) {
-                    return true;
-                }
+            } else if (ev instanceof WsError failure) {
                 if (endingLatch != null || isStopping()) {
-                    throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "connection lost during drain");
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
+                            "connection lost during drain", failure.error());
                 }
-                reconnecting = true;
+                retryCause = new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
+                        "WebSocket error", failure.error());
             }
+            return true;
+        }
+
+        private boolean acknowledge(boolean force) {
+            long seq = clientAck();
+            if (seq <= lastSentAck || (!force && seq - lastSentAck < ACK_EVERY_RESULTS)) return true;
+            if (!writer.text(current.socket(), Protocol.encodeClientAck(seq))) return false;
+            lastSentAck = seq;
             return true;
         }
 
@@ -617,30 +702,28 @@ public final class OpenWatchStream implements AutoCloseable {
         public void run() {
             try {
                 while (true) {
-                    if (reconnecting && !resume()) break;
-                    // Periodic client -> server ack every 1 second.
-                    long now = System.nanoTime();
-                    if (endingLatch == null && !isStopping() && !listener.heartbeat(currentWs, now)) {
-                        reconnecting = true;
-                        continue;
-                    }
-                    if (endingLatch == null && currentWs != null && (now - lastAckTickNanos >= ACK_INTERVAL_NANOS)) {
-                        lastAckTickNanos = now;
-                        long curAck;
+                    if (retryCause != null && !resume()) {
                         synchronized (stateLock) {
-                            curAck = log.replay.clientAck();
-                        }
-                        if (curAck > lastSentAck) {
-                            if (sendTextSync(currentWs, Protocol.encodeClientAck(curAck))) {
-                                lastSentAck = curAck;
-                            } else {
-                                reconnecting = true;
-                                continue;
+                            if (closeInitiated && (imageWriteFailed || log.hasPending(imageBase))) {
+                                throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
+                                        "closed with undelivered frames");
                             }
                         }
+                        break;
+                    }
+                    long now = System.nanoTime();
+                    if (endingLatch == null && !isStopping() && !current.listener().heartbeat(current.socket(), now, writer)) {
+                        if (!writeFailed()) break;
+                        continue;
+                    }
+                    boolean tick = now - lastAckTickNanos >= ACK_INTERVAL_NANOS;
+                    if (tick) lastAckTickNanos = now;
+                    if (!acknowledge(tick)) {
+                        if (!writeFailed()) break;
+                        continue;
                     }
 
-                    if (endingLatch != null && System.nanoTime() >= endDeadlineNanos) {
+                    if (closeInitiated && endDeadlineNanos - System.nanoTime() <= 0) {
                         throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT, "stream drain timed out");
                     }
 
@@ -666,16 +749,22 @@ public final class OpenWatchStream implements AutoCloseable {
                 ));
             } finally {
                 transitionClosed();
-                closeQuietly(currentWs);
+                if (current != null && state == State.FAILED) {
+                    current.discard();
+                    current = null;
+                }
                 List<FilterEngine.StreamEvent> finalEvents;
                 synchronized (stateLock) {
                     outboundQueued = 0;
+                    log.finish();
                 }
                 synchronized (engine) {
                     finalEvents = engine.finish("stream_ended");
                 }
                 notifications.close(lastError, finalEvents);
                 results.close(lastError, List.of());
+                // Once the peer ended the stream, readers should not wait for the close frame.
+                if (current != null) current.close();
                 synchronized (closeMonitor) {
                     workerExited = true;
                     if (endingLatch != null) {
@@ -694,11 +783,15 @@ public final class OpenWatchStream implements AutoCloseable {
 
     }
 
-    private void sleepInterruptible(long ms) {
+    private void sleepInterruptible(long nanos) {
         synchronized (closeMonitor) {
             if (isStopping()) return;
             try {
-                closeMonitor.wait(ms);
+                long until = System.nanoTime() + nanos;
+                while (nanos > 0 && !isStopping()) {
+                    TimeUnit.NANOSECONDS.timedWait(closeMonitor, nanos);
+                    nanos = until - System.nanoTime();
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

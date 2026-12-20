@@ -8,8 +8,37 @@
 namespace openwatch {
 
 namespace detail {
-constexpr bool retryable_close(int code) noexcept {
-    return code == 1001 || code == 1005 || code == 1006 || code == 1011 || code == 1012 || code == 1013;
+enum class CloseAction {
+    CleanEnd,
+    Reconnect,
+    FatalAuth,
+    FatalNotFound,
+    FatalConflict,
+    FatalProtocol,
+    FatalCredits,
+};
+
+constexpr CloseAction classify_close_code(int code) noexcept {
+    switch (code) {
+        case 1000:
+            return CloseAction::CleanEnd;
+        case 4001:
+            return CloseAction::FatalAuth;
+        case 4004:
+            return CloseAction::FatalNotFound;
+        case 4009:
+            return CloseAction::FatalConflict;
+        case 4029:
+        case 4400:
+        case 4408:
+        case 4413:
+        case 4503:
+            return CloseAction::FatalProtocol;
+        case 4402:
+            return CloseAction::FatalCredits;
+        default:
+            return CloseAction::Reconnect;
+    }
 }
 } // namespace detail
 
@@ -31,6 +60,7 @@ enum class ErrorCode {
     Server,
     Closed,
     Other,
+    ResultOverflow,
 };
 
 inline bool is_retryable_http_status(int status) noexcept {
@@ -63,6 +93,7 @@ inline std::string error_type_name(ErrorCode code) {
         case ErrorCode::Timeout:         return "timeout";
         case ErrorCode::Transport:       return "transport";
         case ErrorCode::Server:          return "server_error";
+        case ErrorCode::ResultOverflow:  return "result_overflow";
         case ErrorCode::Closed:          return "closed";
         case ErrorCode::Other:           return "other";
     }
@@ -112,7 +143,7 @@ private:
             return is_retryable_http_status(*http_status);
         }
         if (ws_close_code.has_value()) {
-            return detail::retryable_close(*ws_close_code);
+            return detail::classify_close_code(*ws_close_code) == detail::CloseAction::Reconnect;
         }
         return code == ErrorCode::Timeout || code == ErrorCode::Transport || code == ErrorCode::NoRoom || code == ErrorCode::Server;
     }

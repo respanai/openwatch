@@ -286,6 +286,38 @@ fn filter_engine_all_eight_canonical_filters() {
 }
 
 #[tokio::test]
+async fn rejects_positional_answers_before_ack() {
+    let server = MockV2Server::start(MockV2Options {
+        raw_result: Some(
+            r#"{"type":"result","seq":0,"answers":[["door",{"yes_no":true},0.9,null]]}"#,
+        ),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let client = OpenWatchClient::new("test-key", Some(&server.base_url())).unwrap();
+    let config = StreamConfig {
+        questions: vec![Question {
+            id: "door".into(),
+            text: "open?".into(),
+            kind: Kind::YesNo,
+        }],
+        ..Default::default()
+    };
+    let stream = client.connect(config, BTreeMap::new()).await.unwrap();
+    stream
+        .send_vp9_at(synthetic_vp9_keyframe(640, 360, &[1]), 0)
+        .unwrap();
+    let result = stream.receive_result(Some(Duration::from_secs(2))).await;
+    let _ = stream.close().await;
+    assert!(
+        matches!(result, Err(crate::OpenWatchError::Protocol(_))),
+        "{result:?}"
+    );
+    assert_eq!(stream.client_ack(), 0);
+}
+
+#[tokio::test]
 async fn live_v2_stream_end_to_end_all_question_kinds() {
     let server = MockV2Server::start(MockV2Options::default()).await.unwrap();
     let client = OpenWatchClient::new("test-key", Some(&server.base_url())).unwrap();
@@ -338,6 +370,7 @@ async fn live_v2_stream_end_to_end_all_question_kinds() {
         },
     );
 
+    filters.insert("spill".into(), FilterOptions::default());
     let stream = client.connect(config, filters).await.unwrap();
     assert!(stream.stream_id().starts_with("str_mock_"));
 
@@ -375,6 +408,7 @@ async fn live_v2_stream_end_to_end_all_question_kinds() {
     assert_eq!(status.last_result_out, Some(2));
 
     // Verify filtered stream.values & events
+    assert_eq!(stream.values().len(), 2);
     assert_eq!(stream.values()["door"], serde_json::json!(true));
     assert!(stream.timeline_text().contains("START  door=true"));
     assert!(stream.timeline_text().contains("FIRED  spill"));
@@ -859,9 +893,14 @@ async fn n4_n7_n12_idle_second_drop_unknown_server_msgs_and_single_delete() {
     srv_handle.abort();
 }
 
-async fn check_rejected_reconnect(status: u16, stall_on_ping: bool) {
+async fn rejected_reconnect(
+    status: u16,
+    stall_on_ping: bool,
+    hold_seconds: Option<u64>,
+) -> crate::OpenWatchError {
     let server = MockV2Server::start(MockV2Options {
         drop_once_after_seq: (!stall_on_ping).then_some(0),
+        hold_seconds,
         reject_reconnect: Some(status),
         stall_on_ping,
         ..Default::default()
@@ -901,13 +940,28 @@ async fn check_rejected_reconnect(status: u16, stall_on_ping: bool) {
         .receive_result(Some(Duration::from_secs(4)))
         .await
         .unwrap_err();
+    stream.close().await.unwrap();
+    server.stop();
+    err
+}
+
+async fn check_rejected_reconnect(status: u16, stall_on_ping: bool) {
+    let err = rejected_reconnect(status, stall_on_ping, None).await;
     assert!(
         matches!(err, crate::OpenWatchError::Api{status:Some(code),..} if code==status),
         "{err:?}"
     );
-    stream.close().await.unwrap();
-    server.stop();
 }
+
+#[tokio::test]
+async fn unrepresentable_reconnect_deadline_fails_without_panicking() {
+    let err = rejected_reconnect(401, false, Some(u64::MAX)).await;
+    assert!(
+        matches!(err, crate::OpenWatchError::Protocol(ref reason) if reason.contains("hold_seconds")),
+        "{err:?}"
+    );
+}
+
 #[tokio::test]
 async fn reconnect_preserves_permanent_http_errors() {
     for code in [401, 404] {

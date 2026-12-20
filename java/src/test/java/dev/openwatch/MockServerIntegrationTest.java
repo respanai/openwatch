@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -133,10 +134,42 @@ class MockServerIntegrationTest {
     }
 
     @Test
+    void rejectsPositionalHeatmap() {
+        var error = assertThrows(OpenWatchException.class, () -> Protocol.Answer.fromMap(Map.of(
+                "question", "door", "value", Map.of("yes_no", true), "heatmap", List.of(1, 1, "AA=="))));
+        assertEquals(OpenWatchException.ErrorCode.PROTOCOL, error.code());
+    }
+
+    @Test
+    void rejectsMalformedDropFields() {
+        for (String json : List.of("{\"type\":\"dropped\",\"count\":1}",
+                "{\"type\":\"dropped\",\"count\":1,\"reason\":false}")) {
+            var error = assertThrows(OpenWatchException.class, () -> ServerMessage.parse(json));
+            assertEquals(OpenWatchException.ErrorCode.PROTOCOL, error.code());
+        }
+        for (String invalid : List.of("0", "-1", "1.5", "null")) {
+            String text = "{\"type\":\"dropped\",\"reason\":\"overload\",\"count\":" + invalid + "}";
+            var error = assertThrows(OpenWatchException.class, () -> ServerMessage.parse(text));
+            assertEquals(OpenWatchException.ErrorCode.PROTOCOL, error.code());
+        }
+    }
+
+    @Test
+    void rejectsMalformedEndFields() {
+        for (String text : List.of("{\"type\":\"ended\",\"reason\":42}",
+                "{\"type\":\"ended\",\"duration_s\":\"1.5\"}")) {
+            var error = assertThrows(OpenWatchException.class, () -> ServerMessage.parse(text));
+            assertEquals(OpenWatchException.ErrorCode.PROTOCOL, error.code());
+        }
+        assertEquals("ended", ServerMessage.parse("{\"type\":\"ended\"}").type());
+    }
+
+    @Test
     void scenarioNormalAllKindsFiltersAndCleanClose() throws Exception {
         Protocol.StreamConfig config = configFor("normal", null);
         Map<String, FilterEngine.FilterOptions> filters = Map.of(
-                "door", FilterEngine.FilterOptions.defaults().debounce(0.0)
+                "door", FilterEngine.FilterOptions.defaults().debounce(0.0),
+                "spill", FilterEngine.FilterOptions.defaults()
         );
         byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1, 2});
         byte[] delta = Vp9Fixtures.syntheticDelta(new byte[]{3, 4});
@@ -165,6 +198,7 @@ class MockServerIntegrationTest {
             assertEquals(2L, status.lastResultOut());
             assertTrue(stream.valuesJson().contains("\"door\":true"));
             assertTrue(stream.timelineText().contains("FIRED  spill"));
+            assertEquals(2, stream.values().size());
 
             stream.close();
             assertEquals(OpenWatchStream.State.CLOSED, stream.state());
@@ -184,13 +218,69 @@ class MockServerIntegrationTest {
 
         Map<String, Object> inspected = inspectStream(streamId);
         assertEquals(Boolean.TRUE, inspected.get("deleted"));
+        assertEquals(3L, Json.asLong(inspected.get("client_ack")));
         assertEquals(List.of(), inspected.get("out_of_order_seqs"));
         assertEquals(List.of(), inspected.get("vp9_errors"));
     }
 
     @Test
-    void scenarioDrop1011OnceReplaysAndZeroDuplicates() throws Exception {
-        Protocol.StreamConfig config = configFor("drop_1011_once", null);
+    void malformedCreatePreservesProtocolErrorOnCleanupFailure() throws Exception {
+        try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl)) {
+            var error = assertThrows(OpenWatchException.class,
+                    () -> client.createStream(configFor("malformed_create", null)));
+            assertEquals(OpenWatchException.ErrorCode.PROTOCOL, error.code());
+            assertEquals(1L, Json.asLong(inspectStream("str_malformed").get("delete_attempts")));
+
+            var blank = configFor("malformed_create", null)
+                    .withMetadata(Map.of("scenario", "malformed_create", "blank_url", true));
+            var invalid = assertThrows(OpenWatchException.class, () -> client.createStream(blank));
+            assertEquals(OpenWatchException.ErrorCode.INVALID_CONFIG, invalid.code());
+            assertEquals(1L, Json.asLong(inspectStream("str_malformed").get("delete_attempts")));
+        }
+    }
+
+    @Test
+    void acknowledgesBatchesBeforeEnd() throws Exception {
+        String id;
+        try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
+             OpenWatchStream stream = client.connect(configFor("ack_burst", null))) {
+            id = stream.streamId();
+            stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
+            byte[] delta = Vp9Fixtures.syntheticDelta(new byte[]{2});
+            for (int i = 1; i < 100; i++) stream.sendVp9(delta);
+            for (int i = 0; i < 100; i++) assertEquals(i, stream.receiveResult(5000).orElseThrow().seq());
+        }
+        assertEquals(List.of(
+                Map.of("type", "ack", "seq", 32L),
+                Map.of("type", "ack", "seq", 64L),
+                Map.of("type", "ack", "seq", 96L),
+                Map.of("type", "ack", "seq", 100L),
+                Map.of("type", "end")), inspectStream(id).get("client_messages"));
+    }
+
+    @Test
+    void ackTimeoutKeepsReasonAndNeverReattaches() throws Exception {
+        try (OpenWatchClient client = new OpenWatchClient("test-key", baseUrl);
+             OpenWatchStream stream = client.connect(configFor("close_4408", null))) {
+            stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
+            assertTrue(stream.receiveResult(5000).isPresent());
+            stream.sendVp9(Vp9Fixtures.syntheticDelta(new byte[]{2}));
+            var err = assertThrows(OpenWatchException.class, () -> stream.receiveResult(5000));
+            assertEquals(4408, err.wsCloseCode());
+            assertFalse(err.isRetryable());
+            assertTrue(err.getMessage().contains("no ack for 60 s"));
+            assertEquals(1L, Json.asLong(inspectStream(stream.streamId()).get("attach_count")));
+        }
+    }
+
+    @Test
+    void retryableClosesReplayWithoutDuplicates() throws Exception {
+        checkReplay("drop_1011_once");
+        checkReplay("unknown_close_once");
+    }
+
+    private void checkReplay(String scenario) throws Exception {
+        Protocol.StreamConfig config = configFor(scenario, null);
         byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1});
         byte[] delta = Vp9Fixtures.syntheticDelta(new byte[]{2});
 
@@ -202,7 +292,7 @@ class MockServerIntegrationTest {
             Optional<Protocol.FrameResult> r0 = stream.receiveResult(5_000);
             assertTrue(r0.isPresent() && r0.get().seq() == 0L);
 
-            stream.sendVp9(delta); // seq 1 triggers 1011 drop
+            stream.sendVp9(delta); // seq 1 triggers a disconnect
             Thread.sleep(50);
             stream.sendVp9(delta); // seq 2 during reconnect
             stream.sendVp9(delta); // seq 3 during reconnect
@@ -217,7 +307,7 @@ class MockServerIntegrationTest {
         }
 
         Map<String, Object> inspected = inspectStream(streamId);
-        assertTrue(Json.asLong(inspected.get("attach_count")) >= 2L);
+        assertEquals(List.of(0L, 1L), inspected.get("attach_acks"));
         assertEquals(List.of(), inspected.get("post_reconnect_duplicate_seqs"));
         assertEquals(List.of(), inspected.get("out_of_order_seqs"));
         assertEquals(List.of(), inspected.get("vp9_errors"));
@@ -274,6 +364,10 @@ class MockServerIntegrationTest {
             assertTrue(stream.lastError().isPresent());
             assertTrue(elapsedMs >= 800L && elapsedMs < 6_000L,
                     "expected persistent hold_seconds=1 deadline expiry, took " + elapsedMs + "ms");
+            assertRetryCause(err, "repeated drop after ack");
+            long attempts = Json.asLong(inspectStream(stream.streamId()).get("attach_count"));
+            // Within 1s only the initial connection and retries after 200 and 400 ms fit.
+            assertTrue(attempts <= 3, "reattach without progress reset backoff, attempts=" + attempts);
         }
     }
 
@@ -289,6 +383,94 @@ class MockServerIntegrationTest {
             assertEquals(4001, err.wsCloseCode());
         }
 
+        var inspected = findCreatedStream();
+        assertNotNull(inspected, "expected to find created stream record in mock server");
+        assertEquals("fatal_on_connect_4001", inspected.get("scenario"));
+        assertEquals(Boolean.TRUE, inspected.get("deleted"),
+                "connect() must DELETE created stream when initial WS attach fails");
+    }
+
+    @Test
+    void rejectsNonObjectStreamStatus() {
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            for (String id : new String[]{"bad_null", "bad_array", "bad_string", "bad_json"}) {
+                var error = assertThrows(OpenWatchException.class, () -> client.getStream(id));
+                assertEquals(OpenWatchException.ErrorCode.PROTOCOL, error.code());
+                assertFalse(error.getMessage().contains("marker-"));
+            }
+        }
+    }
+
+    @Test
+    void rejectsInvalidStreamIdsBeforeSending() {
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            for (String id : new String[]{"", " ", ".", ".."}) {
+                var delete = assertThrows(OpenWatchException.class, () -> client.deleteStream(id));
+                var get = assertThrows(OpenWatchException.class, () -> client.getStream(id));
+                assertEquals(OpenWatchException.ErrorCode.INVALID_CONFIG, delete.code());
+                assertEquals(OpenWatchException.ErrorCode.INVALID_CONFIG, get.code());
+            }
+        }
+    }
+
+    @Test
+    void redirectDoesNotConfirmDeletion() throws Exception {
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            for (var test : Map.of("redirect_delete", 307, "redirect_get", 303).entrySet()) {
+                var created = client.createStream(configFor(test.getKey(), Map.of()));
+                var error = assertThrows(OpenWatchException.class, () -> client.deleteStream(created.id()));
+                assertEquals(test.getValue(), error.httpStatus());
+                assertEquals(1L, Json.asLong(inspectStream(created.id()).get("delete_attempts")));
+            }
+        }
+    }
+
+    @Test
+    void deleteIgnoresStalledSuccessBody() throws Exception {
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            var created = client.createStream(configFor("stall_delete_body", Map.of()));
+            assertTimeoutPreemptively(Duration.ofSeconds(2), () -> client.deleteStream(created.id()));
+            assertEquals(1L, Json.asLong(inspectStream(created.id()).get("delete_attempts")));
+        }
+    }
+
+    @Test
+    void cleanupDoesNotWaitForUnusedDeleteBody() throws Exception {
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            var stream = client.connect(configFor("stall_delete_body", Map.of()));
+            assertTimeoutPreemptively(Duration.ofSeconds(3), stream::close);
+            assertEquals(1L, Json.asLong(inspectStream(stream.streamId()).get("delete_attempts")));
+        }
+    }
+
+    @Test
+    void interruptedInitialAttachDeletesCreatedStream() throws Exception {
+        var config = configFor("stall_initial_ack", Map.of());
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            var attempt = new java.util.concurrent.FutureTask<Boolean>(() -> {
+                assertThrows(OpenWatchException.class, () -> client.connect(config));
+                return Thread.currentThread().isInterrupted();
+            });
+            Thread caller = new Thread(attempt);
+            caller.start();
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                Map<String, Object> info;
+                do {
+                    Thread.sleep(20);
+                    info = findCreatedStream();
+                    assertTrue(System.nanoTime() < deadline, "no initial attach");
+                } while (info == null || Json.asLong(info.get("attach_count")) == 0);
+                caller.interrupt();
+                assertTrue(attempt.get(7, TimeUnit.SECONDS));
+                assertEquals(1L, Json.asLong(findCreatedStream().get("delete_attempts")));
+            } finally {
+                caller.interrupt();
+            }
+        }
+    }
+
+    private static Map<String, Object> findCreatedStream() throws Exception {
         // /_reset clears streams but keeps nextId monotonic; find the single stream created in this test.
         Map<String, Object> inspected = null;
         for (int i = 1; i <= 100; i++) {
@@ -303,10 +485,7 @@ class MockServerIntegrationTest {
                 break;
             }
         }
-        assertNotNull(inspected, "expected to find created stream record in mock server");
-        assertEquals("fatal_on_connect_4001", inspected.get("scenario"));
-        assertEquals(Boolean.TRUE, inspected.get("deleted"),
-                "connect() must DELETE created stream when initial WS attach fails");
+        return inspected;
     }
 
     @Test
@@ -338,6 +517,8 @@ class MockServerIntegrationTest {
             OpenWatchException sendErr = assertThrows(OpenWatchException.class, () -> stream.sendVp9(delta));
             assertEquals(OpenWatchException.ErrorCode.CLOSED, sendErr.code());
 
+            assertTrue(stream.values().isEmpty());
+            assertTrue(stream.receiveEvent(0).isEmpty());
             // receiveEvent(0) must not hang after clean end.
             while (stream.receiveEvent(0).isPresent()) {
                 // drain
@@ -374,14 +555,183 @@ class MockServerIntegrationTest {
     }
 
     @Test
+    void fullLiveQueuePreservesEndings() {
+        var queue = new DeliveryQueue<Integer>(2, item -> item < 0);
+        // Negative items stand for state endings.
+        for (int item : List.of(-1, 1, 2)) queue.push(item);
+        assertEquals(-1, queue.receive(0).orElseThrow());
+        assertEquals(2, queue.receive(0).orElseThrow());
+        for (int item : List.of(-1, -2, 3, -3)) queue.push(item);
+        assertEquals(-2, queue.receive(0).orElseThrow());
+        assertEquals(-3, queue.receive(0).orElseThrow());
+    }
+
+    @Test
     void fullQueueDrainsAllFinalItemsBeforeFailure() {
         var queue = new DeliveryQueue<Integer>(1);
         var failure = new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL, "failed");
+        queue.push(-1);
+        queue.push(0);
         queue.push(1);
         queue.close(failure, List.of(2, 3));
         queue.close(null, List.of());
+        assertEquals(OpenWatchException.ErrorCode.RESULT_OVERFLOW,
+                assertThrows(OpenWatchException.class, () -> queue.receive(0)).code());
         for (int n = 1; n <= 3; n++) assertEquals(n, queue.receive(0).orElseThrow());
         assertEquals(failure, assertThrows(OpenWatchException.class, () -> queue.receive(0)));
+    }
+
+    @Test
+    void serverErrorBeforeAckRetainsCode() {
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            for (String scenario : List.of("error_before_ack", "error_on_resume")) {
+                var config = Protocol.StreamConfig.of(Protocol.Question.yesNo("door", "open?"))
+                        .withMetadata(Map.of("scenario", scenario));
+                var error = assertThrows(OpenWatchException.class, () -> {
+                    try (var stream = client.connect(config)) {
+                        assertEquals("error_on_resume", scenario);
+                        stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
+                        stream.receiveResult(4000);
+                    }
+                });
+                assertEquals(OpenWatchException.ErrorCode.OUT_OF_CREDITS, error.code());
+            }
+        }
+    }
+
+    @Test
+    void interruptedCloserStillDrainsAndRestoresInterrupt() {
+        var config = Protocol.StreamConfig.of(Protocol.Question.yesNo("door", "open?"))
+                .withMetadata(Map.of("scenario", "credits_during_drain"));
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            var stream = client.connect(config);
+            Thread.currentThread().interrupt();
+            try {
+                stream.close();
+            } finally {
+                assertTrue(Thread.interrupted());
+            }
+            assertEquals(OpenWatchException.ErrorCode.OUT_OF_CREDITS, stream.lastError().orElseThrow().code());
+        }
+    }
+
+    @Test
+    @SuppressWarnings("try") // The explicit close is the operation being timed.
+    void closeInterruptsStalledReattach() throws Exception {
+        var config = Protocol.StreamConfig.of(Protocol.Question.yesNo("door", "open?"))
+                .withMetadata(Map.of("scenario", "stall_reattach"));
+        try (var client = new OpenWatchClient("test-key", baseUrl);
+             var stream = client.connect(config)) {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+            while (Json.asLong(inspectStream(stream.streamId()).get("attach_count")) < 2) {
+                assertTrue(deadline - System.nanoTime() > 0, "no second attach");
+                Thread.sleep(20);
+            }
+            long start = System.nanoTime();
+            stream.close();
+            assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(3));
+            assertEquals(OpenWatchStream.State.CLOSED, stream.state());
+            assertTrue(stream.lastError().isEmpty());
+        }
+    }
+
+    @Test
+    void closeDuringReconnectReportsPendingFrames() throws Exception {
+        var config = Protocol.StreamConfig.of(Protocol.Question.yesNo("door", "open?"))
+                .withMetadata(Map.of("scenario", "close_with_pending"));
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            var stream = client.connect(config);
+            for (int n = 0; n < 2000 && stream.state() != OpenWatchStream.State.RECONNECTING; n++) {
+                Thread.sleep(1);
+            }
+            assertEquals(OpenWatchStream.State.RECONNECTING, stream.state());
+            stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
+            stream.close();
+            assertEquals(OpenWatchStream.State.FAILED, stream.state());
+            assertEquals(OpenWatchException.ErrorCode.TRANSPORT, stream.lastError().orElseThrow().code());
+        }
+    }
+
+    @Test
+    void creditFailureWithBacklogDoesNotDiscardFirstResult() {
+        checkCreditFailure("credits_with_backlog");
+        checkCreditFailure("credits_during_replay");
+    }
+
+    private void checkCreditFailure(String scenario) {
+        var config = Protocol.StreamConfig.of(Protocol.Question.yesNo("door", "open?"))
+                .withMetadata(Map.of("scenario", scenario));
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            var stream = client.connect(config);
+            stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
+            var delta = Vp9Fixtures.syntheticDelta(new byte[65536]);
+            for (int n = 0; n < 64; n++) {
+                try {
+                    stream.sendVp9(delta);
+                } catch (OpenWatchException e) {
+                    assertEquals(OpenWatchException.ErrorCode.OUT_OF_CREDITS, e.code());
+                    break;
+                }
+            }
+            if ("credits_with_backlog".equals(scenario)) stream.close();
+            assertEquals(0L, stream.receiveResult(5000).orElseThrow().seq());
+            var error = assertThrows(OpenWatchException.class, () -> stream.receiveResult(5000));
+            stream.close();
+            assertEquals(OpenWatchException.ErrorCode.OUT_OF_CREDITS, error.code());
+        }
+    }
+
+    private static void assertRetryCause(OpenWatchException error, String reason) {
+        assertEquals(OpenWatchException.ErrorCode.TRANSPORT, error.code());
+        assertTrue(error.getCause() instanceof OpenWatchException, "missing last reconnect failure");
+        var cause = (OpenWatchException) error.getCause();
+        assertEquals(1011, cause.wsCloseCode());
+        assertTrue(cause.getMessage().contains(reason), cause.getMessage());
+    }
+
+    private static void sendReplayBatch(OpenWatchStream stream) {
+        stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360));
+        var delta = Vp9Fixtures.syntheticDelta(new byte[65536]);
+        for (int i = 0; i < 64; i++) stream.sendVp9(delta);
+    }
+
+    @Test
+    void replayExhaustionPreservesLatestCloseReason() {
+        var config = Protocol.StreamConfig.of(Protocol.Question.yesNo("door", "open?"))
+                .withMetadata(Map.of("scenario", "drop_every_replay", "hold_seconds", 1));
+        try (var client = new OpenWatchClient("test-key", baseUrl);
+             var stream = client.connect(config)) {
+            sendReplayBatch(stream);
+            var error = assertThrows(OpenWatchException.class, () -> stream.receiveResult(5000));
+            assertRetryCause(error, "drop mid-replay");
+        }
+    }
+
+    @Test
+    void retryableDropDuringReplayRestartsAtKeyframe() throws Exception {
+        var config = Protocol.StreamConfig.of(Protocol.Question.yesNo("door", "open?"))
+                .withMetadata(Map.of("scenario", "retry_during_replay", "hold_seconds", 5));
+        try (var client = new OpenWatchClient("test-key", baseUrl);
+             var stream = client.connect(config)) {
+            sendReplayBatch(stream);
+            for (int seq = 0; seq <= 64; seq++) {
+                assertEquals(seq, stream.receiveResult(6000).orElseThrow().seq());
+            }
+            assertEquals(65L, stream.clientAck());
+            assertEquals(3L, Json.asLong(inspectStream(stream.streamId()).get("attach_count")));
+        }
+    }
+
+    @Test
+    void unackedReattachCannotCloseCleanly() {
+        var config = Protocol.StreamConfig.of(Protocol.Question.yesNo("door", "open?"))
+                .withMetadata(Map.of("scenario", "unacked_reattach"));
+        try (var client = new OpenWatchClient("test-key", baseUrl);
+             var stream = client.connect(config)) {
+            stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
+            var error = assertThrows(OpenWatchException.class, () -> stream.receiveResult(5000));
+            assertEquals(OpenWatchException.ErrorCode.TRANSPORT, error.code());
+        }
     }
 
     @Test
@@ -404,7 +754,7 @@ class MockServerIntegrationTest {
         var config = Protocol.StreamConfig.of(Protocol.Question.boxes("objects", "where?"))
                 .withMetadata(Map.of("scenario", "two_boxes"));
         try (var client = new OpenWatchClient("test-key", baseUrl);
-             var stream = client.connect(config)) {
+             var stream = client.connect(config, Map.of("objects", FilterEngine.FilterOptions.defaults()))) {
             stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
             assertTrue(stream.receiveResult(5000).isPresent());
             assertThrows(OpenWatchException.class, () -> stream.sendImage(new byte[]{1}));
@@ -413,9 +763,52 @@ class MockServerIntegrationTest {
     }
 
     @Test
+    void rejectsMalformedConfigObjects() {
+        var metadataError = assertThrows(OpenWatchException.class,
+                () -> Protocol.StreamConfig.fromMap(Map.of("metadata", "text")));
+        assertEquals(OpenWatchException.ErrorCode.INVALID_CONFIG, metadataError.code());
+        for (var type : List.of(Map.of("points", Map.of("heatmap", "true")),
+                Map.of("boxes", false), Map.of("points", Map.of(), "boxes", Map.of()))) {
+            var ex = assertThrows(OpenWatchException.class, () -> Protocol.Question.fromMap(
+                    Map.of("id", "q", "text", "where?", "type", type)));
+            assertEquals(OpenWatchException.ErrorCode.INVALID_CONFIG, ex.code());
+        }
+    }
+
+    @Test
+    void finiteCountMedian() {
+        var engine = new FilterEngine(List.of(Protocol.Question.count("n", "people?")), Map.of());
+        engine.processAnswer(0, Protocol.Answer.count("n", 1e308, 1));
+        engine.processAnswer(1, Protocol.Answer.count("n", 1.5e308, 1));
+        assertEquals(1.25e308, engine.values().get("n"));
+    }
+
+    @Test
+    void rejectsInvalidResolutionInsteadOfUsingDefault() {
+        for (String value : List.of("1280.5", "2147483648", "null", "true", "65536")) {
+            var error = assertThrows(OpenWatchException.class, () -> Protocol.StreamConfig.fromJson(
+                    "{\"res\":" + value + ",\"questions\":[{\"id\":\"door\",\"type\":\"yes_no\",\"text\":\"open?\"}]}").validate());
+            assertEquals(OpenWatchException.ErrorCode.INVALID_CONFIG, error.code());
+        }
+        assertEquals(Protocol.DEFAULT_RES, Protocol.StreamConfig.fromJson("{}").res());
+    }
+
+    @Test
     void rejectsDuplicateQuestionsAndInvalidFilters() {
         var door = Protocol.Question.yesNo("door", "open?");
         assertThrows(OpenWatchException.class, () -> new FilterEngine(List.of(door, door), Map.of()));
+        for (var opts : List.of(new FilterEngine.FilterOptions().throttle(5),
+                new FilterEngine.FilterOptions().integer(false))) {
+            var error = assertThrows(OpenWatchException.class,
+                    () -> new FilterEngine(List.of(door), Map.of("door", opts)));
+            assertEquals(OpenWatchException.ErrorCode.INVALID_CONFIG, error.code());
+        }
+        assertThrows(OpenWatchException.class,
+                () -> FilterEngine.FilterOptions.fromMap(Map.of("min_conf", 0.2, "minConf", 0.9)));
+        var entry = Protocol.Question.moment("entry", "entered?");
+        assertThrows(OpenWatchException.class, () -> new FilterEngine(List.of(entry),
+                Map.of("entry", new FilterEngine.FilterOptions().debounce(0))));
+        assertThrows(OpenWatchException.class, () -> FilterEngine.FilterOptions.fromMap(Map.of("throtle", 5)));
         for (double timeout : new double[]{-1, Double.NaN, Double.POSITIVE_INFINITY}) {
             var opts = new FilterEngine.FilterOptions().timeout(timeout);
             assertThrows(OpenWatchException.class, () -> new FilterEngine(List.of(door), Map.of("door", opts)));
@@ -423,9 +816,24 @@ class MockServerIntegrationTest {
     }
 
     @Test
+    void sequencedDropAndTerminalFailure() {
+        var config = Protocol.StreamConfig.of(Protocol.Question.yesNo("door", "open?"))
+                .withMetadata(Map.of("scenario", "drop_then_failure"));
+        try (var client = new OpenWatchClient("test-key", baseUrl);
+             var stream = client.connect(config)) {
+            stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
+            var failure = assertThrows(OpenWatchException.class, () -> stream.receiveResult(3000));
+            assertEquals(OpenWatchException.ErrorCode.OUT_OF_CREDITS, failure.code());
+            assertEquals(1L, stream.clientAck());
+            assertEquals(Map.of("overloaded", 1L), stream.droppedFrames());
+        }
+    }
+
+    @Test
     void scenarioMalformedMessageFailsStreamWithProtocolErrorP2() throws Exception {
-        for (String scenario : List.of("malformed_message", "server_error")) {
+        for (String scenario : List.of("malformed_message", "wrong_answer_kind", "ambiguous_answer", "server_error", "missing_payload", "missing_confidence")) {
             Protocol.StreamConfig config = Protocol.StreamConfig.of(
+                    Protocol.Question.moment("entry", "someone enters"),
                     Protocol.Question.yesNo("door", "is the door open?")
             ).withRes(640).withMetadata(Map.of("scenario", scenario));
 
@@ -439,6 +847,7 @@ class MockServerIntegrationTest {
                 assertEquals(OpenWatchException.ErrorCode.PROTOCOL, err.code());
                 assertEquals(OpenWatchStream.State.FAILED, stream.state());
                 assertTrue(stream.lastError().isPresent());
+                assertEquals(0L, stream.clientAck());
                 assertEquals(err, assertThrows(OpenWatchException.class, () -> stream.receiveEvent(0)));
             }
         }
@@ -466,11 +875,16 @@ class MockServerIntegrationTest {
 
     @Test
     void scenarioPermanent4001OnReconnectFailsFastP16() throws Exception {
+        checkPermanentCloseOnReconnect(60);
+        checkPermanentCloseOnReconnect(10_000_000_000L);
+    }
+
+    private void checkPermanentCloseOnReconnect(long holdSeconds) throws Exception {
         Protocol.StreamConfig config = Protocol.StreamConfig.of(
                 Protocol.Question.yesNo("door", "is the door open?")
         ).withRes(640).withMetadata(Map.of(
                 "scenario", "permanent_4001_on_reconnect",
-                "hold_seconds", 60
+                "hold_seconds", holdSeconds
         ));
 
         byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1});
@@ -488,6 +902,24 @@ class MockServerIntegrationTest {
             assertTrue(stream.lastError().isPresent());
             assertTrue(elapsedMs < 4_000L, "4001 on reconnect must fail fast, took " + elapsedMs + "ms");
         }
+    }
+
+    @Test
+    void imageDropOnce() throws Exception {
+        String id;
+        try (var client = new OpenWatchClient("test-key", baseUrl);
+             var stream = client.connect(configFor("image_drop_once", Map.of()))) {
+            id = stream.streamId();
+            for (int seq = 0; seq < 2; seq++) {
+                byte[] image = {(byte) 0xff, (byte) 0xd8, (byte) seq, (byte) 0xff, (byte) 0xd9};
+                assertEquals(OptionalLong.of(seq), stream.sendImage(image));
+                assertEquals(seq, stream.receiveResult(3_000).orElseThrow().seq());
+            }
+        }
+        var info = inspectStream(id);
+        assertEquals(true, info.get("deleted"));
+        assertEquals(2L, Json.asLong(info.get("attach_count")));
+        assertEquals(List.of(0L, 1L), info.get("received_seqs"));
     }
 
     @Test

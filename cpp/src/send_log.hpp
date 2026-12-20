@@ -1,13 +1,16 @@
 #pragma once
 
-#include "openwatch/error.hpp"
+#include "openwatch/client.hpp"
 #include "replay_buffer.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <deque>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <utility>
+#include <variant>
 
 namespace openwatch {
 
@@ -34,16 +37,20 @@ public:
             Clock::now() - started_).count());
     }
 
-    std::pair<uint64_t, uint64_t> vp9(const std::vector<uint8_t>& bytes, std::optional<uint64_t> timestamp) {
+    BufferedFrame vp9(const std::vector<uint8_t>& bytes, std::optional<uint64_t> timestamp) {
         if (next_image_) mixed_input();
         const auto last = times_.empty() ? 0 : times_.rbegin()->second;
         const auto ms = timestamp.value_or(times_.empty() ? elapsed_ms() : std::max(elapsed_ms(), last + 1));
         if (!times_.empty() && ms <= last) {
             throw OpenWatchError(ErrorCode::InvalidConfig, "t_ms must strictly increase");
         }
-        const auto seq = replay.push(bytes, ms);
-        record(seq, ms);
-        return {seq, ms};
+        auto frame = replay.reserve(bytes, ms);
+        record(frame.seq, ms);
+        return frame;
+    }
+
+    bool has_pending(uint64_t attempted_images, bool image_write_failed) const {
+        return image_write_failed || next_image_ > attempted_images || replay.has_pending();
     }
 
     uint64_t image() {
@@ -52,10 +59,65 @@ public:
         return next_image_++;
     }
 
+    void finish() noexcept {
+        replay.clear_frames();
+        times_.clear();
+    }
+
     double result_time(uint64_t input) const {
         const auto it = times_.find(input);
         return static_cast<double>(it == times_.end() ? elapsed_ms() : it->second) / 1000.0;
     }
 };
 
+namespace detail {
+
+// The stream holds loop_mu for each operation. Only its worker drains the queue.
+class OutboundQueue {
+public:
+    using Frame = std::variant<BufferedFrame, std::vector<uint8_t>>;
+
+    uint64_t push_image(SendLog& log, const uint8_t* data, size_t len) {
+        require_capacity();
+        std::vector<uint8_t> bytes(data, data + len);
+        const auto seq = log.image();
+        frames_.emplace_back(std::move(bytes));
+        return seq;
+    }
+
+    uint64_t push_vp9(SendLog& log, const std::vector<uint8_t>& bytes, std::optional<uint64_t> timestamp) {
+        require_capacity();
+        auto frame = log.vp9(bytes, timestamp);
+        const auto seq = frame.seq;
+        frames_.emplace_back(std::move(frame));
+        return seq;
+    }
+
+    bool empty() const noexcept { return frames_.empty(); }
+    void clear() noexcept { frames_.clear(); }
+    size_t write_budget() const noexcept { return frames_.size(); }
+
+    // A single consumer owns the front slot until the socket write returns.
+    // A thrown write terminates the worker, which clears all queued frames.
+    template<class Writer>
+    bool write_one(std::unique_lock<std::mutex> lock, Writer write) {
+        Frame frame = std::move(frames_.at(0));
+        lock.unlock();
+        const bool sent = write(std::move(frame));
+        lock.lock();
+        frames_.pop_front();
+        return sent;
+    }
+
+private:
+    void require_capacity() const {
+        if (frames_.size() >= MAX_OUTBOUND_QUEUE) {
+            throw OpenWatchError(ErrorCode::Transport, "outbound frame queue full (max " + std::to_string(MAX_OUTBOUND_QUEUE) + ")");
+        }
+    }
+
+    std::deque<Frame> frames_;
+};
+
+} // namespace detail
 } // namespace openwatch

@@ -6,7 +6,6 @@
 #include <cmath>
 #include <cstdio>
 #include <set>
-#include <sstream>
 #include <type_traits>
 
 namespace openwatch {
@@ -36,9 +35,11 @@ std::optional<double> parse_strict_double(const std::string& s) {
 }
 
 std::string format_number(double v) {
-    std::ostringstream oss;
-    oss << v;
-    return oss.str();
+    auto text = nlohmann::json(v).dump();
+    if (text.size() >= 2 && text.compare(text.size() - 2, 2, ".0") == 0) {
+        text.resize(text.size() - 2);
+    }
+    return text;
 }
 
 } // namespace
@@ -54,13 +55,20 @@ double round_half_to_even(double x) noexcept {
 
 FilterOptions FilterOptions::from_json(const nlohmann::json& j) {
     FilterOptions out;
-    if (j.is_null()) {
-        return out;
+    if (j.contains("min_conf") && j.contains("minConf")) {
+        throw_invalid_config("duplicate min_conf");
     }
     if (!j.is_object()) {
         throw_invalid_config("filter options must be a JSON object");
     }
 
+    static const std::set<std::string> keys{
+        "debounce", "hysteresis", "throttle", "timeout", "window", "deadband",
+        "integer", "min_conf", "minConf", "signal"
+    };
+    for (auto it = j.begin(); it != j.end(); ++it) {
+        if (!keys.count(it.key())) throw_invalid_config("unknown filter option " + it.key());
+    }
     if (j.contains("debounce") && !j["debounce"].is_null()) {
         const auto& v = j["debounce"];
         if (v.is_number()) {
@@ -107,9 +115,6 @@ FilterOptions FilterOptions::from_json(const nlohmann::json& j) {
     }
     read("integer", out.integer, boolean, "boolean");
     read("signal", out.signal, [](const auto& value) { return value.is_string(); }, "string");
-    std::optional<bool> gate;
-    read("gate", gate, boolean, "boolean");
-    if (gate) out.gate = *gate;
 
     return out;
 }
@@ -262,6 +267,10 @@ std::optional<double> StateMachine::since() const noexcept {
     return std::nullopt;
 }
 
+Value StateMachine::typed_value() const {
+    return std::visit([](const auto& v) -> Value { return v; }, current_.value_or(nullptr));
+}
+
 nlohmann::json StateMachine::current_value() const {
     return state_json(current_.value_or(nullptr));
 }
@@ -285,21 +294,7 @@ std::optional<StateValue> StateMachine::classify(const Observation& obs) const {
         if (!obs.value || !obs.value->is_string()) return std::nullopt;
         return obs.value->get<std::string>();
     }
-    bool raw_truthy = false;
-    if (obs.value.has_value()) {
-        const auto& v = *obs.value;
-        if (v.is_boolean()) {
-            raw_truthy = v.get<bool>();
-        } else if (v.is_number()) {
-            raw_truthy = (v.get<double>() != 0.0);
-        } else if (v.is_string()) {
-            raw_truthy = !v.get<std::string>().empty();
-        } else if (v.is_null()) {
-            raw_truthy = false;
-        } else {
-            raw_truthy = true;
-        }
-    }
+    const bool raw_truthy = obs.value && obs.value->is_boolean() && obs.value->get<bool>();
     if (!hysteresis_.has_value()) {
         return raw_truthy;
     }
@@ -309,6 +304,8 @@ std::optional<StateValue> StateMachine::classify(const Observation& obs) const {
     auto it = obs.probs.find("yes");
     if (it != obs.probs.end()) {
         p_yes = it->second;
+    } else if (!obs.conf || !obs.value || obs.value->is_null()) {
+        return std::nullopt;
     }
     if (active()) {
         return p_yes > lower;
@@ -427,11 +424,14 @@ std::vector<StreamEvent> StateMachine::finish(const std::string& reason) {
 EventMachine::EventMachine(std::string name, const FilterOptions& opts)
     : name_(std::move(name)),
       throttle_(opts.throttle.value_or(0.0)),
-      min_conf_(opts.min_conf),
-      gate_(opts.gate) {
+      min_conf_(opts.min_conf) {
     if (throttle_ < 0.0) {
         throw_invalid_config("throttle must be >= 0");
     }
+}
+
+Value EventMachine::typed_value() const {
+    return last_fired_ ? Value(*last_fired_) : Value(nullptr);
 }
 
 nlohmann::json EventMachine::current_value() const {
@@ -440,15 +440,7 @@ nlohmann::json EventMachine::current_value() const {
 
 std::vector<StreamEvent> EventMachine::answer(Observation obs, const nlohmann::json& value) {
     auto it = value.find("moment");
-    if (it == value.end() || !it->is_boolean()) return {};
-    obs.fired = it->get<bool>();
-    return update_obs(obs, gate_);
-}
-
-std::vector<StreamEvent> EventMachine::update_obs(const Observation& obs, bool apply_throttle) {
-    if (!obs.fired.has_value() || !*obs.fired) {
-        return {};
-    }
+    if (it == value.end() || !it->is_boolean() || !it->get<bool>()) return {};
     double conf = obs.conf.value_or(0.0);
     if (min_conf_.has_value() && conf < *min_conf_) {
         return {};
@@ -456,7 +448,7 @@ std::vector<StreamEvent> EventMachine::update_obs(const Observation& obs, bool a
     double onset = obs.onset.value_or(obs.t);
     last_fired_ = onset;
     ++count_;
-    if (apply_throttle && !admit(onset)) {
+    if (!admit(onset)) {
         return {};
     }
     EventFired ev;
@@ -492,6 +484,10 @@ CountMachine::CountMachine(std::string name, const FilterOptions& opts)
     if (window_ < 0.0 || deadband_ < 0.0) {
         throw_invalid_config("window and deadband must be >= 0");
     }
+}
+
+Value CountMachine::typed_value() const {
+    return level_ ? Value(*level_) : Value(nullptr);
 }
 
 nlohmann::json CountMachine::current_value() const {
@@ -546,9 +542,12 @@ std::vector<StreamEvent> CountMachine::update_obs(const Observation& obs) {
     std::sort(vals.begin(), vals.end());
 
     size_t mid = vals.size() / 2;
-    double smoothed = (vals.size() % 2 == 1)
-        ? vals[mid]
-        : ((vals[mid - 1] + vals[mid]) / 2.0);
+    double smoothed = vals[mid];
+    if (vals.size() % 2 == 0) {
+        const double a = vals[mid - 1], b = vals[mid];
+        const double sum = a + b;
+        smoothed = std::isfinite(sum) ? sum / 2 : a / 2 + b / 2;
+    }
 
     if (level_.has_value() && std::abs(smoothed - *level_) < deadband_) {
         return {};
@@ -583,53 +582,29 @@ std::vector<StreamEvent> LocationMachine::answer(Observation obs, const nlohmann
     if (min_conf_.has_value() && obs.conf.value_or(0.0) < *min_conf_) {
         return {};
     }
-    if (obs.where_loc.has_value()) {
-        last_box_ = obs.where_loc->box_coords;
-        last_point_ = obs.where_loc->point;
+    // Explicit null clears an offline observation. A malformed tuple does not.
+    if (value.is_null()) {
+        locations_.clear();
         return {};
     }
-    if (value.is_object()) {
-        if (value.contains("points") && value["points"].is_array()) {
-            points_ = value["points"];
-            if (!points_.empty() && points_[0].is_object()
-                && points_[0].contains("x") && points_[0]["x"].is_number()
-                && points_[0].contains("y") && points_[0]["y"].is_number()) {
-                last_point_ = std::array<double, 2>{
-                    points_[0]["x"].get<double>(),
-                    points_[0]["y"].get<double>()
-                };
-            } else {
-                last_point_.reset();
-            }
-            return {};
-        }
-        if (value.contains("boxes") && value["boxes"].is_array()) {
-            boxes_ = value["boxes"];
-            if (!boxes_.empty() && boxes_[0].is_object()
-                && boxes_[0].contains("x0") && boxes_[0]["x0"].is_number()
-                && boxes_[0].contains("y0") && boxes_[0]["y0"].is_number()
-                && boxes_[0].contains("x1") && boxes_[0]["x1"].is_number()
-                && boxes_[0].contains("y1") && boxes_[0]["y1"].is_number()) {
-                last_box_ = std::array<double, 4>{
-                    boxes_[0]["x0"].get<double>(),
-                    boxes_[0]["y0"].get<double>(),
-                    boxes_[0]["x1"].get<double>(),
-                    boxes_[0]["y1"].get<double>()
-                };
-            } else {
-                last_box_.reset();
-            }
-            return {};
-        }
+    const auto items = value.find(kind());
+    if (items == value.end() || !items->is_array()) return {};
+    for (const auto& item : *items) {
+        if (!detail::valid_location(item, is_points_)) return {};
     }
-    // Missing or null location clears last known location.
-    last_box_.reset();
-    last_point_.reset();
+    locations_ = *items;
     return {};
 }
 
+Value LocationMachine::typed_value() const {
+    std::vector<Location> locations;
+    locations.reserve(locations_.size());
+    for (const auto& item : locations_) locations.push_back(detail::read_location(item, is_points_));
+    return locations;
+}
+
 nlohmann::json LocationMachine::current_value() const {
-    return is_points_ ? points_ : boxes_;
+    return locations_;
 }
 
 // ============================================================================
@@ -659,25 +634,9 @@ FilterCore::FilterCore(const std::string& questions_json, const std::string& fil
 }
 
 void FilterCore::init_from_json(const nlohmann::json& questions, const nlohmann::json& filters) {
-    if (!questions.is_array()) {
-        throw_invalid_config("questions must be a JSON array");
-    }
+    const auto known = detail::validate_questions(questions);
     if (!filters.is_null() && !filters.is_object()) {
         throw_invalid_config("filters must be a JSON object");
-    }
-
-    std::set<std::string> known;
-    for (const auto& q : questions) {
-        if (!q.is_object() || !q.contains("id") || !q["id"].is_string()) {
-            throw_invalid_config("each question must be an object with string 'id'");
-        }
-        std::string id = q["id"].get<std::string>();
-        if (id.empty()) {
-            throw_invalid_config("question id must not be empty");
-        }
-        if (!known.insert(id).second) {
-            throw_invalid_config("duplicate question id '" + id + "'");
-        }
     }
 
     if (filters.is_object()) {
@@ -696,16 +655,13 @@ void FilterCore::init_from_json(const nlohmann::json& questions, const nlohmann:
             opts = FilterOptions::from_json(filters[id]);
         }
 
-        if (!q.contains("type")) {
-            throw_invalid_config("question '" + id + "' missing 'type'");
-        }
         const auto& kind = q["type"];
-        std::string type;
-        if (kind.is_string()) type = kind.get<std::string>();
-        else if (kind.is_object() && kind.size() == 1) type = kind.begin().key();
-        if (type == "number") type = "count";
-        if (type == "point") type = "points";
-        if (type == "box") type = "boxes";
+        const auto type = kind.is_string() ? kind.get<std::string>() : kind.begin().key();
+        if ((type != "yes_no" && type != "choice" && (opts.debounce || opts.hysteresis || opts.timeout)) ||
+            (type != "count" && (opts.window || opts.deadband || opts.integer)) ||
+            (type != "moment" && opts.throttle)) {
+            throw_invalid_config("incompatible filter for question '" + id + "'");
+        }
         auto require_signal = [&](const char* signal) {
             if (opts.signal && *opts.signal != signal) {
                 throw_invalid_config("signal '" + *opts.signal + "' incompatible with question type '" + type + "'");
@@ -752,7 +708,7 @@ std::vector<StreamEvent> FilterCore::process_answer(
     if (it == machines_.end() || !ans.contains("value")) {
         return {};
     }
-    double conf = 0.0;
+    std::optional<double> conf;
     if (ans.contains("confidence") && ans["confidence"].is_number()) {
         conf = ans["confidence"].get<double>();
     } else if (ans.contains("conf") && ans["conf"].is_number()) {
@@ -790,6 +746,7 @@ std::vector<StreamEvent> FilterCore::process_frame(const nlohmann::json& frame_r
     if (!frame_result.is_object() || !frame_result.contains("t") || !detail::is_finite_number(frame_result["t"])) {
         throw OpenWatchError(ErrorCode::InvalidInput, "frame_result needs a numeric t");
     }
+    if (machines_.empty()) return {};
     const double t = frame_result["t"].get<double>();
     std::string source = (frame_result.contains("source") && frame_result["source"].is_string())
         ? frame_result["source"].get<std::string>()
@@ -846,20 +803,20 @@ std::string FilterCore::finish_json(const std::string& reason) {
     return arr.dump();
 }
 
-nlohmann::json FilterCore::values() const {
-    nlohmann::json out = nlohmann::json::object();
-    for (const auto& name : order_) {
-        auto it = machines_.find(name);
-        if (it == machines_.end()) {
-            continue;
-        }
-        out[name] = std::visit([](const auto& machine) { return machine.current_value(); }, it->second);
+Values FilterCore::values() const {
+    Values out;
+    for (const auto& [name, machine] : machines_) {
+        out.emplace(name, std::visit([](const auto& m) { return m.typed_value(); }, machine));
     }
     return out;
 }
 
 std::string FilterCore::values_json() const {
-    return values().dump();
+    nlohmann::json out = nlohmann::json::object();
+    for (const auto& [name, machine] : machines_) {
+        out[name] = std::visit([](const auto& m) { return m.current_value(); }, machine);
+    }
+    return out.dump();
 }
 
 std::string FilterCore::events_json() const {
@@ -943,7 +900,7 @@ std::string FilterEngine::process_result_json(const std::string& raw) {
 
 std::vector<StreamEvent> FilterEngine::finish(const std::string& reason) { return core().finish(reason); }
 std::string FilterEngine::finish_json(const std::string& reason) { return core().finish_json(reason); }
-Values FilterEngine::values() const { return detail::typed_values(core().values()); }
+Values FilterEngine::values() const { return core().values(); }
 std::string FilterEngine::values_json() const { return core().values_json(); }
 const std::deque<StreamEvent>& FilterEngine::events() const noexcept {
     static const std::deque<StreamEvent> empty;

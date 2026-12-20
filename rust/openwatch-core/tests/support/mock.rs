@@ -15,7 +15,7 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::protocol::{
-    Answer, ClientMsg, CreateStreamResponse, Heatmap, Kind, Point, Rect, ServerMsg, StreamConfig,
+    Answer, ClientMsg, CreateStreamResponse, Heatmap, Kind, Point, Rect, StreamConfig,
     StreamStatus, Value,
 };
 use crate::vp9::{decode_v2_frame, parse_vp9_header};
@@ -33,6 +33,7 @@ struct StreamState {
 /// Configuration knobs for [`MockV2Server`].
 #[derive(Debug, Clone, Default)]
 pub struct MockV2Options {
+    pub hold_seconds: Option<u64>,
     /// If set, forcefully drops the WebSocket (close 1011) once right after receiving this seq,
     /// forcing the client to reconnect and replay from the server ack keyframe.
     pub drop_once_after_seq: Option<u64>,
@@ -42,6 +43,7 @@ pub struct MockV2Options {
     pub close_on_reconnect_code: Option<u16>,
     pub reject_reconnect: Option<u16>,
     pub stall_on_ping: bool,
+    pub raw_result: Option<&'static str>,
 }
 
 /// Running localhost Span-03 v2 mock server.
@@ -206,7 +208,7 @@ async fn handle_conn(
                         id: id.clone(),
                         ws_url,
                         token: token.clone(),
-                        hold_seconds: 60,
+                        hold_seconds: opts.hold_seconds.unwrap_or(60) as f64,
                     };
                     streams.lock().unwrap().insert(
                         id,
@@ -370,7 +372,7 @@ async fn handle_ws(
     }
 
     // First message on every attach: server ack.
-    let ack_msg = serde_json::to_string(&ServerMsg::Ack { seq: initial_ack }).unwrap();
+    let ack_msg = serde_json::json!({"type": "ack", "seq": initial_ack}).to_string();
     if ws.send(Message::Text(ack_msg.into())).await.is_err() {
         return;
     }
@@ -428,6 +430,12 @@ async fn handle_ws(
                     continue;
                 }
 
+                if let Some(raw) = opts.raw_result {
+                    if ws.send(Message::Text(raw.into())).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
                 let answers = synthesize_answers(&config, seq);
                 {
                     let mut guard = streams.lock().unwrap();
@@ -435,14 +443,11 @@ async fn handle_ws(
                         st.last_result_out = Some(seq);
                     }
                 }
-                let res_msg = serde_json::to_string(&ServerMsg::Result {
-                    client_seq: None,
-                    seq,
-                    answers: Some(answers),
-                    error: None,
-                    latency_ms: 12.5,
+                let res_msg = serde_json::json!({
+                    "type": "result", "seq": seq, "answers": answers,
+                    "error": null, "latency_ms": 12.5
                 })
-                .unwrap();
+                .to_string();
                 if ws.send(Message::Text(res_msg.into())).await.is_err() {
                     return;
                 }
@@ -457,11 +462,10 @@ async fn handle_ws(
                             }
                         }
                         ClientMsg::End => {
-                            let ended = serde_json::to_string(&ServerMsg::Ended {
-                                reason: "client_ended".to_string(),
-                                duration_s: 1.0,
+                            let ended = serde_json::json!({
+                                "type": "ended", "reason": "client_ended", "duration_s": 1.0
                             })
-                            .unwrap();
+                            .to_string();
                             let _ = ws.send(Message::Text(ended.into())).await;
                             let _ = ws
                                 .close(Some(CloseFrame {

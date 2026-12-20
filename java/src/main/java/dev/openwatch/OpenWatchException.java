@@ -21,6 +21,7 @@ public class OpenWatchException extends RuntimeException {
         SERVER_ERROR("server_error"),
         TIMEOUT("timeout"),
         TRANSPORT("transport"),
+        RESULT_OVERFLOW("result_overflow"),
         CLOSED("closed");
 
         private final String wireName;
@@ -169,6 +170,7 @@ public class OpenWatchException extends RuntimeException {
                 case "no_such_stream":
                 case "unknown_stream":
                     return ErrorCode.NOT_FOUND;
+                case "conflict":
                 case "already_attached":
                     return ErrorCode.CONFLICT;
                 case "out_of_credits":
@@ -186,6 +188,7 @@ public class OpenWatchException extends RuntimeException {
                 case "no_room":
                 case "too_many_streams":
                     return ErrorCode.RATE_LIMITED;
+                case "server_error":
                 case "internal_error":
                 case "bad_gateway":
                 case "service_unavailable":

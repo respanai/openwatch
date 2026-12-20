@@ -8,10 +8,12 @@ reads: :meth:`Timeline.to_text` renders a compact, time-ordered log.
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Mapping
 from typing import Any, TypeVar
 
 from .events import SignalEvent, StateEnded, StateStarted
 from .observations import Observation
+from .signals import Signal, StateSignal
 
 __all__ = ["Timeline"]
 
@@ -25,6 +27,10 @@ class Timeline:
         self.max_seconds = max_seconds
         self._observations: deque[Observation] = deque()
         self._events: deque[SignalEvent] = deque()
+        # Standalone timelines derive active state from events. Engine-owned
+        # timelines read it from the signal, including direct resets and finishes.
+        self._signals: Mapping[str, Signal] | None = None
+        self._active: dict[str, tuple[str, float, Any]] = {}
 
     def __len__(self) -> int:
         return len(self._observations)
@@ -37,6 +43,14 @@ class Timeline:
 
     def add_event(self, event: SignalEvent) -> None:
         self._events.append(event)
+        if self._signals is not None:
+            return
+        if isinstance(event, StateStarted):
+            self._active[event.name] = (event.id, event.t, event.value)
+        elif isinstance(event, StateEnded):
+            active = self._active.get(event.name)
+            if active is not None and active[0] == event.id:
+                del self._active[event.name]
 
     def _trim(self, now: float) -> None:
         if self.max_seconds is None:
@@ -86,17 +100,16 @@ class Timeline:
 
     def segments(self, name: str) -> list[tuple[float, float | None, Any]]:
         """``[(start, end, value), ...]`` for a state watch; ``end`` is ``None`` while open."""
-        open_by_id: dict[str, tuple[float, Any]] = {}
-        out: list[tuple[float, float | None, Any]] = []
-        for event in self._events:
-            if event.name != name:
-                continue
-            if isinstance(event, StateStarted):
-                open_by_id[event.id] = (event.t or 0.0, event.value)
-            elif isinstance(event, StateEnded):
-                open_by_id.pop(event.id, None)
-                out.append((event.start_t, event.t, event.value))
-        out += [(start, None, value) for start, value in open_by_id.values()]
+        out: list[tuple[float, float | None, Any]] = [
+            (e.start_t, e.t, e.value) for e in self.events(StateEnded, name=name)
+        ]
+        if self._signals is not None:
+            signal = self._signals.get(name)
+            if isinstance(signal, StateSignal) and signal.since is not None:
+                out.append((signal.since, None, signal.value))
+        elif name in self._active:
+            _, start, value = self._active[name]
+            out.append((start, None, value))
         return sorted(out, key=lambda s: s[0])
 
     def to_text(self, *, since: float | None = None, max_lines: int = 60) -> str:
@@ -110,6 +123,13 @@ class Timeline:
             return "(nothing has happened yet)"
         lines.sort(key=lambda line: line[0])
         text = [line for _, line in lines]
-        if len(text) > max_lines:
-            text = [f"... {len(text) - max_lines} earlier lines omitted", *text[-max_lines:]]
+        omitted = len(text) - max(0, max_lines)
+        if omitted > 0:
+            text = [f"... {omitted} earlier lines omitted", *text[omitted:]]
         return "\n".join(text)
+
+
+class SignalTimeline(Timeline):
+    def __init__(self, max_seconds: float | None, signals: Mapping[str, Signal]) -> None:
+        super().__init__(max_seconds)
+        self._signals = signals

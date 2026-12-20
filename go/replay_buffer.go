@@ -26,6 +26,7 @@ type replayBuffer struct {
 	maxBytes         int
 	maxFrames        int
 	nextSeq          uint64
+	attempted        uint64
 	serverAck        uint64
 	clientAck        uint64
 	awaitingKeyframe bool
@@ -67,36 +68,51 @@ func (b *replayBuffer) TotalBytes() int { return b.totalBytes }
 
 // Push validates and records a raw VP9 frame, enforcing that seq=0 is a keyframe.
 func (b *replayBuffer) Push(vp9 []byte) (uint64, error) {
-	return b.pushAt(vp9, 0)
-}
-
-func (b *replayBuffer) pushAt(vp9 []byte, tMS uint64) (uint64, error) {
-	info, err := ParseVP9Header(vp9)
+	frame, err := b.reserve(vp9, 0)
 	if err != nil {
 		return 0, err
 	}
-	if b.nextSeq == 0 && !info.IsKeyframe {
-		return 0, fmt.Errorf("%w: the first VP9 frame (seq=0) must be a keyframe", ErrInvalidVP9)
+	b.retain(frame)
+	return frame.Seq, nil
+}
+
+// Reserve in producer order, but only charge replay capacity when the writer
+// takes the frame. Queued frames cannot evict an in-flight replay batch.
+func (b *replayBuffer) reserve(vp9 []byte, tMS uint64) (bufferedFrame, error) {
+	info, err := ParseVP9Header(vp9)
+	if err != nil {
+		return bufferedFrame{}, err
 	}
-	seq := b.nextSeq
+	if b.nextSeq == 0 && !info.IsKeyframe {
+		return bufferedFrame{}, fmt.Errorf("%w: the first VP9 frame (seq=0) must be a keyframe", ErrInvalidVP9)
+	}
+	frame := bufferedFrame{TMS: tMS, Seq: b.nextSeq, IsKeyframe: info.IsKeyframe, VP9: append([]byte(nil), vp9...)}
 	b.nextSeq++
-	if info.IsKeyframe {
+	return frame, nil
+}
+
+func (b *replayBuffer) Resume(ack uint64) ([]bufferedFrame, error) {
+	b.ApplyServerAck(ack)
+	first := b.attempted
+	if len(b.frames) > 0 {
+		first = b.frames[0].Seq
+	}
+	if first > ack {
+		return nil, ErrReplayExhausted
+	}
+	return b.FramesFrom(ack), nil
+}
+
+func (b *replayBuffer) retain(frame bufferedFrame) {
+	b.attempted = frame.Seq + 1
+	if frame.IsKeyframe {
 		b.awaitingKeyframe = false
 	} else if b.awaitingKeyframe {
-		// After an oversized GOP eviction, wait for a fresh keyframe before buffering again.
-		return seq, nil
+		return
 	}
-	copied := make([]byte, len(vp9))
-	copy(copied, vp9)
-	b.totalBytes += len(copied)
-	b.frames = append(b.frames, bufferedFrame{
-		TMS:        tMS,
-		Seq:        seq,
-		IsKeyframe: info.IsKeyframe,
-		VP9:        copied,
-	})
+	b.totalBytes += len(frame.VP9)
+	b.frames = append(b.frames, frame)
 	b.enforceCaps()
-	return seq, nil
 }
 
 // RecordResultReceived monotonically advances client_ack to max(client_ack, seq+1).

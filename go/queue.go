@@ -7,8 +7,8 @@ import (
 )
 
 type outboundCmd struct {
-	seq     *uint64
-	encoded []byte
+	vp9   *bufferedFrame
+	image []byte
 }
 
 type boundedQueue[T any] struct {
@@ -17,6 +17,7 @@ type boundedQueue[T any] struct {
 	cap      int
 	closed   bool
 	termErr  error
+	overflow bool
 	preserve func(*T) bool
 	done     chan struct{}
 	notify   chan struct{}
@@ -48,7 +49,9 @@ func (q *boundedQueue[T]) push(res *T) {
 	}
 	if len(q.items) >= q.cap {
 		i := 0
-		if q.preserve != nil {
+		if q.preserve == nil {
+			q.overflow = true
+		} else {
 			for i < len(q.items) && q.preserve(q.items[i]) {
 				i++
 			}
@@ -89,6 +92,15 @@ func (q *boundedQueue[T]) close(termErr error, final ...T) {
 func (q *boundedQueue[T]) recv(ctx context.Context) (*T, error) {
 	for {
 		q.mu.Lock()
+		if q.overflow {
+			q.overflow = false
+			q.mu.Unlock()
+			select {
+			case q.notify <- struct{}{}:
+			default:
+			}
+			return nil, ErrResultOverflow
+		}
 		if len(q.items) > 0 {
 			res := q.items[0]
 			q.items[0] = nil

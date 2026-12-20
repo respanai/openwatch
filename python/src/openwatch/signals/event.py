@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal
 
 from ..events import EventFired, SignalEvent
 from ..observations import Observation
-from .base import EventSelector, Signal, checked_confidence
+from ..protocol import is_finite_number
+from .base import EventSelector, Settlement, Signal, checked_confidence
 
 __all__ = ["EventSignal"]
 
@@ -33,13 +33,14 @@ class EventSignal(Signal):
         super().__init__(question)
         if self.kind != "moment":
             raise TypeError(f"{type(self).__name__} cannot handle {self.kind!r} questions")
-        if not math.isfinite(throttle) or throttle < 0:
+        if not is_finite_number(throttle) or throttle < 0:
             raise ValueError("throttle must be >= 0")
         self.throttle = throttle
         self.min_conf = checked_confidence(min_conf)
         self.last_fired: float | None = None
         self.count = 0
         self._last_delivered: float | None = None
+        self._generation = 0
 
     @property
     def fired(self) -> EventSelector[EventFired]:
@@ -88,7 +89,16 @@ class EventSignal(Signal):
         self._last_delivered = t
         return True
 
+    def begin_verification(self, event: SignalEvent) -> Settlement:
+        generation = self._generation
+
+        def settle(action: Literal["commit", "abort"]) -> list[SignalEvent] | None:
+            return [] if generation == self._generation else None
+
+        return settle
+
     def reset(self) -> None:
+        self._generation += 1
         self.last = None
         self.last_fired = None
         self.count = 0

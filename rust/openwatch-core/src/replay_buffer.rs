@@ -34,6 +34,7 @@ pub struct ReplayBuffer {
     max_bytes: usize,
     max_frames: usize,
     next_seq: u64,
+    attempted: u64,
     server_ack: u64,
     client_ack: u64,
     awaiting_keyframe: bool,
@@ -47,6 +48,7 @@ impl ReplayBuffer {
             max_bytes: max_bytes.max(64 * 1024),
             max_frames: max_frames.max(1),
             next_seq: 0,
+            attempted: 0,
             server_ack: 0,
             client_ack: 0,
             awaiting_keyframe: false,
@@ -57,15 +59,27 @@ impl ReplayBuffer {
         Self::new(DEFAULT_MAX_BUFFER_BYTES, DEFAULT_MAX_BUFFER_FRAMES)
     }
 
-    /// Latest `server -> client` ack (frames strictly below this seq are durable on the server).
     pub(crate) fn next_seq(&self) -> u64 {
         self.next_seq
+    }
+
+    pub(crate) fn resume(&mut self, ack: u64) -> Result<Vec<BufferedFrame>> {
+        self.apply_server_ack(ack);
+        let first = self
+            .frames
+            .front()
+            .map_or(self.attempted, |frame| frame.seq);
+        if first > ack {
+            return Err(OpenWatchError::ReplayExhausted);
+        }
+        Ok(self.frames_from(ack).into_iter().cloned().collect())
     }
 
     pub(crate) fn has_pending(&self) -> bool {
         self.next_seq > self.server_ack.max(self.client_ack)
     }
 
+    /// Frames strictly below this sequence are durable on the server.
     pub fn server_ack(&self) -> u64 {
         self.server_ack
     }
@@ -93,10 +107,13 @@ impl ReplayBuffer {
     /// Record a new VP9 frame, validating its header and ensuring frame 0 is a keyframe.
     #[cfg(test)]
     pub fn push(&mut self, vp9: Vec<u8>) -> Result<u64> {
-        self.push_at(vp9, 0)
+        let frame = self.reserve(vp9, 0)?;
+        let seq = frame.seq;
+        self.retain(frame);
+        Ok(seq)
     }
 
-    pub fn push_at(&mut self, vp9: Vec<u8>, t_ms: u64) -> Result<u64> {
+    pub fn reserve(&mut self, vp9: Vec<u8>, t_ms: u64) -> Result<BufferedFrame> {
         let info = parse_vp9_header(&vp9)?;
         if self.next_seq == 0 && !info.is_keyframe {
             return Err(OpenWatchError::InvalidVp9(
@@ -105,20 +122,25 @@ impl ReplayBuffer {
         }
         let seq = self.next_seq;
         self.next_seq += 1;
-        if info.is_keyframe {
-            self.awaiting_keyframe = false;
-        } else if self.awaiting_keyframe {
-            return Ok(seq);
-        }
-        self.total_bytes += vp9.len();
-        self.frames.push_back(BufferedFrame {
+        Ok(BufferedFrame {
             seq,
             t_ms,
             is_keyframe: info.is_keyframe,
             vp9,
-        });
+        })
+    }
+
+    /// Transfer a frame from the outbound queue before its first write.
+    pub fn retain(&mut self, frame: BufferedFrame) {
+        self.attempted = frame.seq + 1;
+        if frame.is_keyframe {
+            self.awaiting_keyframe = false;
+        } else if self.awaiting_keyframe {
+            return;
+        }
+        self.total_bytes += frame.vp9.len();
+        self.frames.push_back(frame);
         self.enforce_caps();
-        Ok(seq)
     }
 
     /// Record that the client received result `seq` (monotonic).
@@ -181,6 +203,11 @@ impl ReplayBuffer {
         self.frames.iter().skip(start_idx).collect()
     }
 
+    pub(crate) fn clear_frames(&mut self) {
+        self.frames.clear();
+        self.total_bytes = 0;
+    }
+
     fn enforce_caps(&mut self) {
         while (self.total_bytes > self.max_bytes || self.frames.len() > self.max_frames)
             && !self.frames.is_empty()
@@ -197,8 +224,7 @@ impl ReplayBuffer {
                 // Single GOP (or lone oversized keyframe) exceeds cap: never pop only the head
                 // keyframe (which would leave an undecodable delta frame at index 0). Clear the
                 // buffer and wait for the next keyframe before buffering deltas again.
-                self.frames.clear();
-                self.total_bytes = 0;
+                self.clear_frames();
                 self.awaiting_keyframe = true;
                 break;
             }

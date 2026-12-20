@@ -20,12 +20,18 @@ final class SendLog {
         return Math.max(lastMs + 1, elapsedMs());
     }
 
-    long vp9(byte[] bytes, long tMs) {
+    ReplayBuffer.BufferedFrame vp9(byte[] bytes, long tMs) {
         if (nextImage != 0) throw mixedInput();
         if (tMs <= lastMs) {
             throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "t_ms must strictly increase");
         }
-        return record(replay.push(bytes, tMs), tMs);
+        var frame = replay.reserve(bytes, tMs);
+        record(frame.seq(), tMs);
+        return frame;
+    }
+
+    boolean hasPending(long attemptedImages) {
+        return nextImage > attemptedImages || replay.hasPending();
     }
 
     long image() {
@@ -38,6 +44,11 @@ final class SendLog {
         times.put(seq, tMs);
         times.remove(seq - ReplayBuffer.DEFAULT_MAX_BUFFER_FRAMES);
         return seq;
+    }
+
+    void finish() {
+        replay.clearFrames();
+        times.clear();
     }
 
     double resultTime(long input) {

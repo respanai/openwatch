@@ -133,24 +133,194 @@ async fn mock_scenario_normal() {
         seqs.push(r.seq);
     }
     assert_eq!(seqs, vec![0, 1, 2]);
+    assert!(stream.values().is_empty());
 
     stream.close().await.unwrap();
+    assert!(stream
+        .receive_event(Some(Duration::ZERO))
+        .await
+        .unwrap()
+        .is_none());
     assert_eq!(stream.state(), StreamState::Closed);
     assert!(stream.last_error().is_none());
 
     let inspected = srv.inspect(&sid).await;
+    assert_eq!(inspected["client_ack"], 3);
     assert_eq!(inspected["vp9_errors"], json!([]));
     assert_eq!(inspected["out_of_order_seqs"], json!([]));
     assert_eq!(inspected["deleted"], json!(true));
 }
 
 #[tokio::test]
-async fn mock_scenario_drop_1011_once() {
+async fn rejects_non_object_http_responses() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    for id in ["bad_null", "bad_string", "bad_json", "bad_array"] {
+        let error = client.get_stream(id).await.unwrap_err();
+        assert!(matches!(error, OpenWatchError::Protocol(_)));
+        assert!(!error.to_string().contains("marker-"));
+    }
+}
+
+#[tokio::test]
+async fn rejects_positional_create_response() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let config = scenario_config("array_create", door_question(), vec![]);
+    assert!(matches!(
+        client.create_stream(&config).await,
+        Err(OpenWatchError::Protocol(_))
+    ));
+}
+
+#[tokio::test]
+async fn redirect_does_not_confirm_deletion() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    for (scenario, status) in [("redirect_delete", 307), ("redirect_get", 303)] {
+        let config = scenario_config(scenario, door_question(), vec![]);
+        let created = client.create_stream(&config).await.unwrap();
+        assert!(matches!(
+            client.delete_stream(&created.id).await,
+            Err(OpenWatchError::Api { status: Some(actual), .. }) if actual == status
+        ));
+        assert_eq!(srv.inspect(&created.id).await["delete_attempts"], 1);
+    }
+}
+
+#[tokio::test]
+async fn delete_ignores_stalled_success_body() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let config = scenario_config("stall_delete_body", door_question(), vec![]);
+    let created = client.create_stream(&config).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), client.delete_stream(&created.id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(srv.inspect(&created.id).await["delete_attempts"], 1);
+}
+
+#[tokio::test]
+async fn malformed_create_preserves_protocol_error_on_cleanup_failure() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let config = scenario_config("malformed_create", door_question(), vec![]);
+    let error = client.create_stream(&config).await.unwrap_err();
+    assert!(matches!(error, OpenWatchError::Protocol(_)));
+    assert!(!error.to_string().contains("1234506789"));
+    assert_eq!(
+        srv.inspect("str_malformed").await["delete_attempts"],
+        json!(1)
+    );
+    let blank = scenario_config(
+        "malformed_create",
+        door_question(),
+        vec![("blank_url", json!(true))],
+    );
+    assert!(matches!(
+        client.create_stream(&blank).await,
+        Err(OpenWatchError::InvalidConfig(_))
+    ));
+    assert_eq!(
+        srv.inspect("str_malformed").await["delete_attempts"],
+        json!(1)
+    );
+}
+
+#[tokio::test]
+async fn image_drop_once() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let config = scenario_config("image_drop_once", door_question(), vec![]);
+    let stream = client.connect(config, BTreeMap::new()).await.unwrap();
+    for seq in 0..2 {
+        let image = vec![0xff, 0xd8, seq as u8, 0xff, 0xd9];
+        assert_eq!(stream.send_image(image).unwrap(), Some(seq));
+        let result = stream
+            .receive_result(Some(Duration::from_secs(3)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.seq, seq);
+    }
+    stream.close().await.unwrap();
+    let info = srv.inspect(stream.stream_id()).await;
+    assert_eq!(info["deleted"], true);
+    assert_eq!(info["attach_count"], 2);
+    assert_eq!(info["received_seqs"], json!([0, 1]));
+}
+
+#[tokio::test]
+async fn acknowledges_batches_before_end() {
     let srv = SharedMockServer::start();
     let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
     let stream = client
         .connect(
-            scenario_config("drop_1011_once", door_question(), vec![]),
+            scenario_config("ack_burst", door_question(), vec![]),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    stream
+        .send_vp9(synthetic_vp9_keyframe(640, 480, &[1]))
+        .unwrap();
+    for _ in 1..100 {
+        stream.send_vp9(synthetic_vp9_delta(&[2])).unwrap();
+    }
+    for seq in 0..100 {
+        let result = stream
+            .receive_result(Some(Duration::from_secs(5)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.seq, seq);
+    }
+    stream.close().await.unwrap();
+    assert_eq!(
+        srv.inspect(stream.stream_id()).await["client_messages"],
+        json!([
+           {"type":"ack","seq":32},{"type":"ack","seq":64},{"type":"ack","seq":96},{"type":"ack","seq":100},{"type":"end"}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn ack_timeout_keeps_reason_and_never_reattaches() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let stream = client
+        .connect(
+            scenario_config("close_4408", door_question(), vec![]),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    let wait = Some(Duration::from_secs(5));
+    stream
+        .send_vp9(synthetic_vp9_keyframe(640, 480, &[1]))
+        .unwrap();
+    assert_eq!(stream.receive_result(wait).await.unwrap().unwrap().seq, 0);
+    stream.send_vp9(synthetic_vp9_delta(&[2])).unwrap();
+    let err = stream.receive_result(wait).await.unwrap_err();
+    assert!(!err.is_retryable());
+    assert!(err.to_string().contains("no ack for 60 s"), "{err}");
+    assert_eq!(srv.inspect(stream.stream_id()).await["attach_count"], 1);
+    stream.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn retryable_closes_replay_without_duplicates() {
+    check_replay("drop_1011_once").await;
+    check_replay("unknown_close_once").await;
+}
+
+async fn check_replay(scenario: &str) {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let stream = client
+        .connect(
+            scenario_config(scenario, door_question(), vec![]),
             BTreeMap::new(),
         )
         .await
@@ -168,7 +338,7 @@ async fn mock_scenario_drop_1011_once() {
         .unwrap();
     assert_eq!(r0.seq, 0);
 
-    stream.send_vp9(delta.clone()).unwrap(); // seq 1 -> triggers 1011 drop
+    stream.send_vp9(delta.clone()).unwrap(); // seq 1 -> triggers a disconnect
     tokio::time::sleep(Duration::from_millis(30)).await;
     stream.send_vp9(delta).unwrap(); // seq 2 -> sent after/during reconnect
 
@@ -184,7 +354,7 @@ async fn mock_scenario_drop_1011_once() {
     assert_eq!(got, vec![1, 2]);
 
     let inspected = srv.inspect(&sid).await;
-    assert!(inspected["attach_count"].as_u64().unwrap() >= 2);
+    assert_eq!(inspected["attach_acks"], json!([0, 1]));
     assert_eq!(inspected["post_reconnect_duplicate_seqs"], json!([]));
     assert_eq!(inspected["vp9_errors"], json!([]));
     assert_eq!(inspected["out_of_order_seqs"], json!([]));
@@ -262,6 +432,11 @@ async fn mock_scenario_ack_then_drop_loop_respects_persistent_hold_deadline_p3()
         "took too long ({:?})",
         start.elapsed()
     );
+    assert!(start.elapsed() >= Duration::from_millis(800));
+    let count = srv.inspect(stream.stream_id()).await["attach_count"]
+        .as_u64()
+        .unwrap();
+    assert!((2..=3).contains(&count), "unexpected attach count: {count}");
     assert_eq!(stream.state(), StreamState::Failed);
     assert!(stream.last_error().is_some());
 
@@ -398,13 +573,64 @@ async fn mock_scenario_bad_answer_fails_with_protocol_error_p2() {
 }
 
 #[tokio::test]
+async fn sequenced_drop_and_terminal_failure() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let stream = client
+        .connect(
+            scenario_config("drop_then_failure", door_question(), vec![]),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    stream
+        .send_vp9(synthetic_vp9_keyframe(640, 480, &[1]))
+        .unwrap();
+    let err = stream
+        .receive_result(Some(Duration::from_secs(3)))
+        .await
+        .unwrap_err();
+    assert_eq!(err.error_type(), "out_of_credits");
+    assert_eq!(stream.client_ack(), 1);
+    assert_eq!(stream.dropped_frames()["overloaded"], 1);
+    let _ = stream.close().await;
+}
+
+#[tokio::test]
+async fn malformed_initial_seq_omits_wire_value() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let config = scenario_config("invalid_initial_seq", door_question(), vec![]);
+    let error = client.connect(config, BTreeMap::new()).await.err().unwrap();
+    assert!(matches!(error, OpenWatchError::Protocol(_)));
+    assert!(!error.to_string().contains("1234567890"));
+}
+
+#[tokio::test]
 async fn mock_scenario_malformed_message_fails_with_protocol_error_p2() {
     let srv = SharedMockServer::start();
     let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
-    for scenario in ["malformed_message", "server_error"] {
+    for scenario in [
+        "invalid_ack_seq",
+        "malformed_message",
+        "wrong_answer_kind",
+        "missing_payload",
+        "missing_confidence",
+        "ambiguous_answer",
+        "server_error",
+    ] {
+        let mut questions = door_question();
+        questions.insert(
+            0,
+            Question {
+                id: "entry".into(),
+                text: "someone enters".into(),
+                kind: Kind::Moment,
+            },
+        );
         let stream = client
             .connect(
-                scenario_config(scenario, door_question(), vec![]),
+                scenario_config(scenario, questions, vec![]),
                 BTreeMap::new(),
             )
             .await
@@ -417,6 +643,7 @@ async fn mock_scenario_malformed_message_fails_with_protocol_error_p2() {
             .receive_result(Some(Duration::from_secs(3)))
             .await
             .expect_err("malformed_message must fail stream with protocol error");
+        assert!(!err.to_string().contains("1234567890"));
         assert!(
             matches!(err, OpenWatchError::Protocol(_)),
             "expected Protocol error, got {err:?}"
@@ -424,6 +651,10 @@ async fn mock_scenario_malformed_message_fails_with_protocol_error_p2() {
         assert_eq!(stream.state(), StreamState::Failed);
         assert!(stream.last_error().is_some());
         assert_eq!(stream.client_ack(), 0);
+        assert!(matches!(
+            stream.receive_event(Some(Duration::from_secs(1))).await,
+            Err(OpenWatchError::Protocol(_))
+        ));
 
         stream.close().await.unwrap();
     }
@@ -455,6 +686,44 @@ async fn mock_scenario_cold_start_429_retries_and_succeeds_p9() {
     assert_eq!(r0.seq, 0);
 
     stream.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn server_error_before_ack_retains_code() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    for scenario in ["error_before_ack", "error_on_resume"] {
+        let connected = client
+            .connect(
+                scenario_config(scenario, door_question(), vec![]),
+                BTreeMap::new(),
+            )
+            .await;
+        let error = if scenario == "error_before_ack" {
+            connected.err().expect("attach should fail")
+        } else {
+            let stream = connected.unwrap();
+            stream
+                .send_vp9(synthetic_vp9_keyframe(640, 480, &[1]))
+                .unwrap();
+            let error = stream
+                .receive_result(Some(Duration::from_secs(4)))
+                .await
+                .unwrap_err();
+            let _ = stream.close().await;
+            error
+        };
+        assert!(
+            matches!(
+                error,
+                OpenWatchError::Api {
+                    code: ErrorCode::OutOfCredits,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -610,6 +879,130 @@ async fn p11_close_during_reconnect_cancels_promptly() {
 }
 
 #[tokio::test]
+async fn cancelling_initial_attach_cleans_up_created_stream() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let config = scenario_config("stall_initial_ack", door_question(), vec![]);
+    let srv = &srv;
+    let wait_for = |field: &'static str| async move {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if srv.inspect("str_mock_1").await[field] == 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("never observed {field}"));
+    };
+    tokio::select! {
+        _ = client.connect(config, BTreeMap::new()) => panic!("unexpected handshake"),
+        _ = wait_for("attach_count") => {}
+    }
+    wait_for("delete_attempts").await;
+}
+
+#[tokio::test]
+async fn dropping_stream_off_runtime_flushes_and_deletes_once() {
+    check_off_runtime_cleanup(false).await;
+}
+
+#[tokio::test]
+async fn cancelling_close_on_short_lived_runtime_keeps_cleanup_alive() {
+    check_off_runtime_cleanup(true).await;
+}
+
+async fn check_off_runtime_cleanup(cancel_close: bool) {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let config = scenario_config("normal", door_question(), vec![]);
+    let stream = client.connect(config, BTreeMap::new()).await.unwrap();
+    let id = stream.stream_id().to_string();
+    // The drain deadline must use the worker's clock, even on another thread.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(7)).await;
+    tokio::time::resume();
+    stream
+        .send_vp9(synthetic_vp9_keyframe(640, 480, &[1]))
+        .unwrap();
+    // Destructors can run on threads with no current Tokio runtime.
+    std::thread::spawn(move || {
+        if cancel_close {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let mut close = Box::pin(stream.close());
+                assert!(futures_util::poll!(&mut close).is_pending());
+            });
+        }
+        drop(stream);
+    })
+    .join()
+    .unwrap();
+    let limit = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let info = srv.inspect(&id).await;
+        if info["deleted"] == true {
+            assert_eq!(info["delete_attempts"], 1);
+            assert_eq!(info["received_seqs"], serde_json::json!([0]));
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < limit,
+            "deleted={}, attempts={}",
+            info["deleted"],
+            info["delete_attempts"]
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn cancelling_close_with_full_queue_does_not_lose_end() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let stream = client
+        .connect(
+            scenario_config("normal", door_question(), vec![]),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    // This single-threaded runtime cannot drain commands until the test yields.
+    let key = synthetic_vp9_keyframe(640, 480, &[1]);
+    for seq in 0..1024 {
+        assert_eq!(stream.send_vp9(key.clone()).unwrap(), seq);
+    }
+    assert!(stream.send_vp9(key).is_err());
+    {
+        let mut close = Box::pin(stream.close());
+        assert!(futures_util::poll!(&mut close).is_pending());
+        assert_eq!(stream.state(), StreamState::Closing);
+    }
+    // Cancellation of the only caller must not cancel cleanup or require
+    // another close() to drive the worker to completion.
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let info = srv.inspect(stream.stream_id()).await;
+            if info["delete_attempts"] == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("cleanup stopped when close was cancelled");
+    stream.close().await.unwrap();
+    let info = srv.inspect(stream.stream_id()).await;
+    assert_eq!(info["received_seqs"].as_array().unwrap().len(), 1024);
+    assert_eq!(info["delete_attempts"], 1);
+    assert_eq!(stream.state(), StreamState::Closed);
+}
+
+#[tokio::test]
 async fn failed_drain_reports_error_to_all_callers_and_finalizes_events() {
     let srv = SharedMockServer::start();
     let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
@@ -671,25 +1064,37 @@ async fn frame_errors_are_plain_strings() {
 #[tokio::test]
 async fn full_box_list_reaches_stream_values() {
     let srv = SharedMockServer::start();
-    let qs = vec![Question {
-        id: "objects".into(),
-        text: "where?".into(),
-        kind: Kind::Boxes { heatmap: false },
-    }];
+    let qs = vec![
+        Question {
+            id: "objects".into(),
+            text: "where?".into(),
+            kind: Kind::Boxes { heatmap: false },
+        },
+        Question {
+            id: "people".into(),
+            text: "how many?".into(),
+            kind: Kind::Count,
+        },
+    ];
     let stream = OpenWatchClient::new("test-key", Some(srv.url()))
         .unwrap()
-        .connect(scenario_config("two_boxes", qs, vec![]), BTreeMap::new())
+        .connect(
+            scenario_config("two_boxes", qs, vec![]),
+            BTreeMap::from([("objects".into(), openwatch::FilterOptions::default())]),
+        )
         .await
         .unwrap();
     stream
         .send_vp9(synthetic_vp9_keyframe(640, 480, &[1]))
         .unwrap();
-    stream
+    let raw = stream
         .receive_result(Some(Duration::from_secs(3)))
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(raw.answers[1].question, "people");
     let values = stream.values();
+    assert_eq!(values.len(), 1);
     assert!(matches!(
         stream.send_image(vec![1]),
         Err(OpenWatchError::InvalidConfig(_))
@@ -698,6 +1103,30 @@ async fn full_box_list_reaches_stream_values() {
     assert_eq!(boxes.len(), 2);
     assert_eq!(boxes[1]["x0"], 0.5);
     stream.close().await.unwrap();
+}
+
+#[test]
+fn rejects_incompatible_filter_options() {
+    for value in [
+        serde_json::json!({"throttle":5}),
+        serde_json::json!({"integer":false}),
+    ] {
+        let opts = serde_json::from_value(value).unwrap();
+        assert!(matches!(
+            openwatch::FilterEngine::new(
+                &door_question(),
+                &BTreeMap::from([("door".into(), opts)])
+            ),
+            Err(openwatch::OpenWatchError::InvalidConfig(_))
+        ));
+    }
+    let mut questions = door_question();
+    questions[0].kind = openwatch::Kind::Moment;
+    let opts = serde_json::from_value(serde_json::json!({"debounce":0})).unwrap();
+    assert!(
+        openwatch::FilterEngine::new(&questions, &BTreeMap::from([("door".into(), opts)])).is_err()
+    );
+    assert!(serde_json::from_str::<openwatch::FilterOptions>(r#"{"throtle":5}"#).is_err());
 }
 
 #[test]
@@ -713,6 +1142,92 @@ fn rejects_invalid_filter_bounds() {
         )
         .is_err());
     }
+}
+
+#[tokio::test]
+async fn close_during_reconnect_reports_pending_frames() {
+    let srv = SharedMockServer::start();
+    let stream = OpenWatchClient::new("test-key", Some(srv.url()))
+        .unwrap()
+        .connect(
+            scenario_config("close_with_pending", door_question(), vec![]),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while stream.state() != StreamState::Reconnecting {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap();
+    stream
+        .send_vp9(synthetic_vp9_keyframe(640, 480, &[1]))
+        .unwrap();
+    assert!(matches!(
+        stream.close().await,
+        Err(OpenWatchError::Transport(_))
+    ));
+    assert_eq!(stream.state(), StreamState::Failed);
+}
+
+#[tokio::test]
+async fn credits_with_backlog() {
+    check_credit_failure("credits_with_backlog").await;
+    check_credit_failure("credits_during_replay").await;
+}
+
+async fn check_credit_failure(scenario: &str) {
+    let srv = SharedMockServer::start();
+    let stream = OpenWatchClient::new("test-key", Some(srv.url()))
+        .unwrap()
+        .connect(
+            scenario_config(scenario, door_question(), vec![]),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    stream
+        .send_vp9(synthetic_vp9_keyframe(640, 360, &[1]))
+        .unwrap();
+    let delta = synthetic_vp9_delta(&[0; 65536]);
+    for _ in 0..64 {
+        if stream.send_vp9(delta.clone()).is_err() {
+            break;
+        }
+    }
+    if scenario == "credits_with_backlog" {
+        let _ = stream.close().await;
+    }
+    let poll = Some(Duration::from_secs(5));
+    assert_eq!(stream.receive_result(poll).await.unwrap().unwrap().seq, 0);
+    assert_eq!(
+        stream.receive_result(poll).await.unwrap_err().error_type(),
+        "out_of_credits"
+    );
+    let _ = stream.close().await;
+}
+
+#[tokio::test]
+async fn unacked_reattach_cannot_close_cleanly() {
+    let srv = SharedMockServer::start();
+    let stream = OpenWatchClient::new("test-key", Some(srv.url()))
+        .unwrap()
+        .connect(
+            scenario_config("unacked_reattach", door_question(), vec![]),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    stream
+        .send_vp9(synthetic_vp9_keyframe(640, 360, &[1]))
+        .unwrap();
+    assert!(matches!(
+        stream.receive_result(Some(Duration::from_secs(5))).await,
+        Err(OpenWatchError::Transport(_))
+    ));
+    let _ = stream.close().await;
 }
 
 #[tokio::test]

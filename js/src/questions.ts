@@ -60,7 +60,7 @@ export function validateQuestion(q: unknown): Question {
         }
         seen.add(opt);
       }
-      return { id: rec.id, text: rec.text, type: { choice: choices as string[] } };
+      return { id: rec.id, text: rec.text, type: { choice: [...seen] } };
     }
     if (keys.length === 1 && (keys[0] === "points" || keys[0] === "boxes")) {
       const cfg = typeObj[keys[0]];

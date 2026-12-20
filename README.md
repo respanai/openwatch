@@ -1,6 +1,6 @@
 # OpenWatch
 
-OpenWatch streams video to Span-03 and turns model answers into filtered events, current values and a timeline.
+OpenWatch streams video to Span-03 and returns each model result as it arrives. To track changes, enable filters for individual questions.
 Keep your capture loop and send raw VP9 frames or encoded images. The SDK handles WebSocket connections, acknowledgements and keyframe replay for VP9.
 
 Start with the [quickstart and migration guide](docs/quickstart.md). Python and TypeScript now use `OpenWatch.connect`.
@@ -31,7 +31,7 @@ Read the docs at **[openwatch.dev/docs](https://openwatch.dev/docs/)**. Their so
 reads the same here on GitHub.
 
 - [Quickstart](docs/quickstart.md): set an API key, open a stream, push frames and read answers
-- [Watches](docs/concepts/watches.md): plain-English questions and the six watch types (`yes_no`, `moment`, `choice`, `number`, `box`, `point`)
+- [Watches](docs/concepts/watches.md): plain-English questions and the six watch types (`yes_no`, `moment`, `choice`, `count`, `boxes`, `points`)
 - [Events and values](docs/concepts/events.md) and [Filters](docs/concepts/filters.md): `stream.events()`, `stream.values` and the eight filter parameters
 - [Sources and formats](docs/guides/sources-and-formats.md), [Encode VP9 locally](docs/guides/local-vp9.md) and [Capture with Vp9Source](docs/guides/vp9-source.md)
 - [Browser and Next.js proxy](docs/guides/browser-proxy.md): keep API keys on the server

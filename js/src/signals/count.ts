@@ -43,6 +43,9 @@ export class CountSignal extends Signal {
     if (window < 0 || deadband < 0) throw new RangeError("window and deadband must be >= 0");
     this.window = window;
     this.deadband = deadband;
+    if (opts.integer !== undefined && typeof opts.integer !== "boolean") {
+      throw new TypeError("integer must be a boolean");
+    }
     this.integer = opts.integer ?? true;
     this.minConf = opts.minConf ?? null;
   }

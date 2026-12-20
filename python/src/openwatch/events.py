@@ -113,4 +113,5 @@ class CountChanged(SignalEvent):
     previous: float | None
 
     def format(self) -> str | None:
-        return f"{self.name} = {self.value:g}"
+        label = str(self.value).removesuffix(".0")
+        return f"{self.name} = {label}"

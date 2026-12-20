@@ -4,7 +4,7 @@ import { EventFired, type SignalEvent } from "../events.js";
 import { truthy } from "../internal/py.js";
 import type { Observation } from "../observations.js";
 import type { Question } from "../questions.js";
-import { EventSelector, Signal, checkOptions } from "./base.js";
+import { EventSelector, Signal, checkOptions, beginVerification, type Settlement } from "./base.js";
 
 export interface EventSignalOptions {
   /**
@@ -31,6 +31,7 @@ export class EventSignal extends Signal {
   lastFired: number | null = null;
   /** Fires seen so far. */
   count = 0;
+  private generation = 0;
   private lastDelivered: number | null = null;
 
   constructor(question: Question, opts: EventSignalOptions = {}) {
@@ -90,7 +91,13 @@ export class EventSignal extends Signal {
     return true;
   }
 
+  override [beginVerification](_event: SignalEvent): Settlement {
+    const generation = this.generation;
+    return () => (generation === this.generation ? [] : null);
+  }
+
   reset(): void {
+    this.generation++;
     this.last = null;
     this.lastFired = null;
     this.count = 0;

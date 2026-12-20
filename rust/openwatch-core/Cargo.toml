@@ -12,7 +12,8 @@ description = "Pure Rust SDK for OpenWatch (Span-03 v2 protocol, VP9 framing, ke
 keywords = ["video", "vision", "vp9", "streaming", "openwatch"]
 categories = ["multimedia::video", "api-bindings"]
 
-exclude = ["tests/"]
+# lib.rs and engine.rs import these modules directly under cfg(test).
+include = ["src/**", "tests/internal/**", "tests/support/**", "README.md", "LICENSE"]
 
 [dependencies]
 base64 = "0.22"

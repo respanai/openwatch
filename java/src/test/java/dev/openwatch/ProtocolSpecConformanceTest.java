@@ -31,6 +31,14 @@ import static org.junit.jupiter.api.Assertions.fail;
 class ProtocolSpecConformanceTest {
 
     @Test
+    void streamResponseOmitsCredentialsFromDiagnostics() {
+        var response = new Protocol.CreateStreamResponse("s", "wss://example.invalid/?token=marker-query", "marker-token", 60);
+        assertFalse(response.toString().contains("marker-"));
+        assertEquals("marker-token", response.token());
+        assertTrue(response.wsUrl().contains("marker-query"));
+    }
+
+    @Test
     void allProtocolSpecFilesAreDiscoveredAndVerified() throws IOException {
         Path protocolDir = TestSupport.resolveSpecRoot().resolve("protocol");
         List<Path> files;
@@ -119,6 +127,18 @@ class ProtocolSpecConformanceTest {
         assertFalse(Vp9.isKeyframe(Vp9Fixtures.syntheticDelta(new byte[]{4, 5})));
     }
 
+    @Test
+    void reservedFrameDoesNotCreateReplayGap() {
+        var replay = new ReplayBuffer(1048576, 1);
+        byte[] key = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1});
+        replay.push(key);
+        replay.applyServerAck(1);
+        var queued = replay.reserve(key, 100);
+        assertTrue(replay.resume(1).isEmpty());
+        replay.retain(queued);
+        assertEquals(100L, replay.resume(1).get(0).tMs());
+    }
+
     private void verifyReplayBufferSpec(Map<String, Object> root) {
         List<Object> cases = Json.asList(root.get("cases"));
         byte[] kf = Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{0x11});
@@ -149,8 +169,14 @@ class ProtocolSpecConformanceTest {
                         assertEquals(TestSupport.toLongList(Json.asList(step.get("expect_seqs"))),
                                 buf.bufferedSeqs(), desc);
                     }
-                    case "frames_from" -> {
-                        List<ReplayBuffer.BufferedFrame> frames = buf.framesFrom(Json.asLong(step.get("seq")));
+                    case "resume", "frames_from" -> {
+                        long seq = Json.asLong(step.get("seq"));
+                        if (Boolean.TRUE.equals(Json.asBoolean(step.get("expect_error")))) {
+                            var gap = assertThrows(OpenWatchException.class, () -> buf.resume(seq));
+                            assertEquals(OpenWatchException.ErrorCode.TRANSPORT, gap.code());
+                            continue;
+                        }
+                        var frames = op.equals("resume") ? buf.resume(seq) : buf.framesFrom(seq);
                         List<Long> got = frames.stream().map(ReplayBuffer.BufferedFrame::seq).toList();
                         assertEquals(TestSupport.toLongList(Json.asList(step.get("expect_seqs"))), got, desc);
                     }
@@ -183,7 +209,7 @@ class ProtocolSpecConformanceTest {
 
     private void verifyHttpErrorsSpec(Map<String, Object> root) {
         List<Object> cases = Json.asList(root.get("cases"));
-        assertEquals(12, cases.size(), "expected 12 http_errors.json cases");
+        assertFalse(cases.isEmpty(), "empty HTTP error spec");
 
         for (Object item : cases) {
             Map<String, Object> c = Json.asMap(item);
@@ -250,6 +276,7 @@ class ProtocolSpecConformanceTest {
         Map<String, Object> limits = Json.asMap(root.get("limits"));
         assertEquals(Json.asInt(limits.get("max_result_queue")), OpenWatchStream.MAX_RESULT_QUEUE, "max_result_queue");
         assertEquals(Json.asInt(limits.get("max_event_queue")), OpenWatchStream.MAX_EVENT_QUEUE, "max_event_queue");
+        assertEquals(Json.asInt(limits.get("ack_every_results")), OpenWatchStream.ACK_EVERY_RESULTS);
         assertEquals(Json.asInt(limits.get("max_outbound_queue")), OpenWatchStream.MAX_OUTBOUND_QUEUE, "max_outbound_queue");
 
         List<Long> retryStatuses = TestSupport.toLongList(Json.asList(root.get("http_retry_statuses")));

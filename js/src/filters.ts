@@ -1,11 +1,13 @@
-import { EventFired, StateStarted, type SignalEvent } from "./events.js";
+import { snapshotLocation } from "./coordinates.js";
+import { EventFired, StateStarted, type SignalEvent, type Verification } from "./events.js";
 import { OpenWatchError } from "./error.js";
 import { validateQuestion, type Question } from "./questions.js";
-import { type VerifierContext } from "./signals/base.js";
+import { beginVerification, type VerifierContext } from "./signals/base.js";
 import { observation, type Observation } from "./observations.js";
-import { signalFor, StateSignal, type Signal } from "./signals/index.js";
-import { Timeline } from "./timeline.js";
+import { signalFor, type Signal } from "./signals/index.js";
+import { timelineForSignals } from "./timeline.js";
 import {
+  parseAnswer,
   type FilterOptions,
   type StreamConfig,
   type Answer,
@@ -13,9 +15,21 @@ import {
 } from "./protocol.js";
 
 /** Validate a Span-03 v2 stream configuration before sending any HTTP request. */
-export function prepareFilters(config: StreamConfig): FilterEngine {
+export function prepareFilters(config: StreamConfig): {
+  engine: FilterEngine;
+  questions: Question[];
+} {
   if (!config || typeof config !== "object") {
     throw new OpenWatchError("stream config must be an object", "invalid_config");
+  }
+  if (
+    config.metadata !== undefined &&
+    Object.prototype.toString.call(config.metadata) !== "[object Object]"
+  ) {
+    throw new OpenWatchError("metadata must be an object", "invalid_config");
+  }
+  if (config.model !== undefined && (typeof config.model !== "string" || !config.model.trim())) {
+    throw new OpenWatchError("model must be a non-empty string", "invalid_config");
   }
   const rates = config.answers_per_s;
   if (
@@ -34,15 +48,26 @@ export function prepareFilters(config: StreamConfig): FilterEngine {
     throw new OpenWatchError("invalid per-kind rates", "invalid_config");
   }
   if (config.res !== undefined) {
-    if (typeof config.res !== "number" || !Number.isFinite(config.res) || config.res <= 0) {
-      throw new OpenWatchError("res must be a finite number > 0", "invalid_config");
+    if (!Number.isInteger(config.res) || config.res < 1 || config.res > 65535) {
+      throw new OpenWatchError("res must be an integer in 1..65535", "invalid_config");
     }
   }
   if (!Array.isArray(config.questions) || config.questions.length === 0) {
     throw new OpenWatchError("questions must be a non-empty array", "invalid_config");
   }
-  // Also validate filters and signal construction eagerly so invalid filter options fail before POST.
-  return new FilterEngine(config.questions, config.filters);
+  const questions = validateQuestions(config.questions);
+  const configured = questions.filter((q) => config.filters && Object.hasOwn(config.filters, q.id));
+  return { engine: new FilterEngine(configured, config.filters), questions };
+}
+
+function validateQuestions(questions: Question[]): Question[] {
+  const ids = new Set<string>();
+  return questions.map((input) => {
+    const q = validateQuestion(input);
+    if (ids.has(q.id)) throw new OpenWatchError("duplicate question id " + q.id, "invalid_config");
+    ids.add(q.id);
+    return q;
+  });
 }
 
 const signalTypes = {
@@ -54,37 +79,50 @@ const signalTypes = {
   boxes: "location",
 } as const;
 
-function answerToObservation(t: number, ans: Answer): Observation {
+function answerToObservation(
+  t: number,
+  raw: Answer,
+  signals: ReadonlyMap<string, Signal>,
+): Observation | undefined {
+  const parsed = parseAnswer(raw);
+  if ("error" in parsed) return undefined;
+  const { answer: ans, kind } = parsed;
+  if (signals.get(ans.question)?.kind !== kind) return undefined;
   const v = ans.value;
   const base = { t, name: ans.question, source: "span-03", conf: ans.confidence };
-  if (v.points !== undefined) {
+  if (kind === "points" && v.points !== undefined) {
     const pt = v.points[0];
     return observation({
       ...base,
       kind: "points",
-      value: v.points,
+      value: snapshotLocation(v.points),
       where: pt ? { point: [pt.x, pt.y], box: null } : null,
     });
   }
-  if (v.boxes !== undefined) {
+  if (kind === "boxes" && v.boxes !== undefined) {
     const box = v.boxes[0];
     return observation({
       ...base,
       kind: "boxes",
-      value: v.boxes,
+      value: snapshotLocation(v.boxes),
       where: box ? { point: null, box: [box.x0, box.y0, box.x1, box.y1] } : null,
     });
   }
-  const kind =
-    v.yes_no !== undefined
-      ? "yes_no"
-      : v.count !== undefined
-        ? "count"
-        : v.choice !== undefined
-          ? "choice"
-          : "moment";
-  return observation({ ...base, kind, value: v[kind], fired: v.moment ?? null });
+  return observation({ ...base, kind, value: v[kind], fired: kind === "moment" ? v.moment : null });
 }
+
+function snapshotVerification(check: Verification): Verification {
+  const passed = check?.passed;
+  if (typeof passed !== "boolean") throw new TypeError("invalid verification result");
+  const snapshot: Verification = { passed, source: check.source };
+  if ("answer" in check) snapshot.answer = check.answer;
+  if ("conf" in check) snapshot.conf = check.conf;
+  if ("detail" in check) snapshot.detail = check.detail;
+  return snapshot;
+}
+
+// Stream delivery is internal. Offline callers receive the same events as a list.
+export const deliverVerified = Symbol("deliverVerified");
 
 /**
  * Integrated Span-03 v2 client-side filter & timeline engine.
@@ -93,11 +131,18 @@ function answerToObservation(t: number, ans: Answer): Observation {
  * evaluates incoming v2 frame results (or raw observations), and tracks timeline & values.
  */
 export class FilterEngine {
-  readonly timeline = new Timeline();
+  private generation = 0;
   private readonly signals = new Map<string, Signal>();
+  readonly timeline = timelineForSignals(this.signals);
 
   constructor(questions: Question[], filters?: Record<string, FilterOptions>) {
-    const validated = questions.map(validateQuestion);
+    if (
+      filters !== undefined &&
+      (!filters || typeof filters !== "object" || Array.isArray(filters))
+    ) {
+      throw new OpenWatchError("filters must be an object", "invalid_config");
+    }
+    const validated = validateQuestions(questions);
     const knownIds = new Set(validated.map((q) => q.id));
     for (const key of Object.keys(filters ?? {})) {
       if (!knownIds.has(key)) {
@@ -108,9 +153,12 @@ export class FilterEngine {
       }
     }
     for (const q of validated) {
-      const { signal, ...options } = filters?.[q.id] ?? {};
+      const entry = filters && Object.hasOwn(filters, q.id) ? filters[q.id] : {};
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        throw new OpenWatchError("filter options must be an object", "invalid_config");
+      }
+      const { signal, ...options } = entry;
       try {
-        if (this.signals.has(q.id)) throw new TypeError("duplicate question id " + q.id);
         const sig = signalFor(q, options);
         if (signal !== undefined && signal !== signalTypes[sig.kind]) {
           throw new TypeError("incompatible signal " + signal + " for " + sig.kind);
@@ -140,18 +188,37 @@ export class FilterEngine {
 
   async processVerified(result: FrameResult, context: VerifierContext): Promise<SignalEvent[]> {
     const accepted: SignalEvent[] = [];
+    await this[deliverVerified](result, context, (event) => accepted.push(event));
+    return accepted;
+  }
+
+  async [deliverVerified](
+    result: FrameResult,
+    context: VerifierContext,
+    emit: (event: SignalEvent) => void,
+  ): Promise<void> {
+    if (!this.signals.size) return;
+    const generation = this.generation;
+    const publish = (event: SignalEvent) => {
+      this.timeline.addEvent(event);
+      emit(event);
+    };
     for (const answer of result.answers ?? []) {
-      const observation = answerToObservation(result.t, answer);
+      const observation = answerToObservation(result.t, answer, this.signals);
+      if (!observation) continue;
       for (let event of this.observe(observation, { gate: false })) {
         const signal = this.signals.get(event.name);
         if (signal && !signal.canDeliver(event.t)) continue;
         if (signal?.verifier && (event instanceof StateStarted || event instanceof EventFired)) {
+          const settle = signal[beginVerification](event);
           let verdict;
           try {
-            verdict = await signal.verifier(event, context);
-            if (typeof verdict?.passed !== "boolean")
-              throw new TypeError("invalid verification result");
+            const check = await signal.verifier(event, context);
+            if (generation !== this.generation) return;
+            verdict = snapshotVerification(check);
           } catch (err) {
+            if (generation !== this.generation) return;
+            if (settle("abort") === null) continue;
             throw new OpenWatchError(
               "Verification failed for " + event.name + ": " + String(err),
               "verification_error",
@@ -160,16 +227,10 @@ export class FilterEngine {
           if (signal.requireVerification && !verdict.passed) {
             continue;
           }
-          if (
-            signal instanceof StateSignal &&
-            event instanceof StateStarted &&
-            signal.kind === "choice" &&
-            signal.requireVerification
-          ) {
-            for (const ended of signal.commitChoice(event)) {
-              this.timeline.addEvent(ended);
-              accepted.push(ended);
-            }
+          const prior = settle("commit");
+          if (!prior) continue;
+          for (const ended of prior) {
+            publish(ended);
           }
           event =
             event instanceof StateStarted
@@ -182,14 +243,31 @@ export class FilterEngine {
           !signal.admit(event.t)
         )
           continue;
-        this.timeline.addEvent(event);
-        accepted.push(event);
+        publish(event);
       }
     }
-    return accepted;
   }
 
   processObservation(obs: Observation, opts?: { gate?: boolean }): SignalEvent[] {
+    const { where } = obs;
+    return this.processUnverified(
+      {
+        ...obs,
+        value: snapshotLocation(obs.value),
+        where: where
+          ? {
+              point: where.point ? [...where.point] : null,
+              box: where.box ? [...where.box] : null,
+            }
+          : null,
+        probs: { ...obs.probs },
+        meta: { ...obs.meta },
+      },
+      opts,
+    );
+  }
+
+  private processUnverified(obs: Observation, opts?: { gate?: boolean }): SignalEvent[] {
     if (this.signals.get(obs.name)?.verifier)
       throw new OpenWatchError(
         "use await processVerified(result, context) with verified signals",
@@ -220,13 +298,15 @@ export class FilterEngine {
   processResult(result: FrameResult, opts?: { gate?: boolean }): SignalEvent[] {
     const emitted: SignalEvent[] = [];
     for (const ans of result.answers ?? []) {
-      const obs = answerToObservation(result.t, ans);
-      emitted.push(...this.processObservation(obs, opts));
+      const obs = answerToObservation(result.t, ans, this.signals);
+      if (!obs) continue;
+      emitted.push(...this.processUnverified(obs, opts));
     }
     return emitted;
   }
 
   finish(reason = "stream_ended"): SignalEvent[] {
+    this.generation++;
     const emitted: SignalEvent[] = [];
     for (const signal of this.signals.values()) {
       for (const ev of signal.finish(reason)) {

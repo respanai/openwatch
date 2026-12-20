@@ -22,23 +22,9 @@
 #include <random>
 #include <set>
 #include <thread>
+#include <variant>
 
 namespace openwatch {
-
-namespace {
-
-std::string build_ws_attach_url(const std::string& ws_url, const std::string& token, uint64_t ack) {
-    if (ws_url.rfind("ws://", 0) != 0 && ws_url.rfind("wss://", 0) != 0) {
-        throw OpenWatchError(
-            ErrorCode::InvalidConfig,
-            "invalid ws_url '" + ws_url + "': must start with ws:// or wss://"
-        );
-    }
-    char sep = (ws_url.find('?') == std::string::npos) ? '?' : '&';
-    return ws_url + sep + "token=" + detail::url_encode_param(token) + "&ack=" + std::to_string(ack);
-}
-
-} // namespace
 
 using detail::ensure_net_system;
 using detail::default_tls_options;
@@ -60,11 +46,6 @@ struct LiveStream::Impl {
         std::string reason;
     };
 
-    struct OutboundFrame {
-        std::optional<uint64_t> seq;
-        std::vector<uint8_t> encoded;
-    };
-
     OpenWatchClient client;
     CreateStreamResponse created;
 
@@ -77,6 +58,7 @@ struct LiveStream::Impl {
     std::map<std::string, uint64_t> dropped_frames;
     SendLog log;
     std::mutex engine_mu;
+    std::map<std::string, std::string> question_kinds;
     FilterCore engine;
     std::optional<double> max_fps;
     std::optional<std::chrono::steady_clock::time_point> last_paced;
@@ -88,7 +70,7 @@ struct LiveStream::Impl {
     std::mutex loop_mu;
     std::condition_variable loop_cv;
     std::deque<WsEvent> inbox;
-    std::deque<OutboundFrame> outbound;
+    detail::OutboundQueue outbound;
     bool end_requested = false;
     bool force_stop = false;
     bool worker_done = false;
@@ -112,15 +94,8 @@ struct LiveStream::Impl {
         return elapsed >= (1.0 / *max_fps) - 1e-6;
     }
 
-    void require_capacity() const {
-        if (outbound.size() >= MAX_OUTBOUND_QUEUE) {
-            throw OpenWatchError(ErrorCode::Transport, "outbound frame queue full (max 1024)");
-        }
-    }
-
-    uint64_t enqueue(uint64_t seq, OutboundFrame frame) {
+    uint64_t notify_queued(uint64_t seq) {
         last_paced = Clock::now();
-        outbound.push_back(std::move(frame));
         loop_cv.notify_all();
         return seq;
     }
@@ -128,22 +103,20 @@ struct LiveStream::Impl {
     uint64_t submit_vp9(const std::vector<uint8_t>& bytes, std::optional<uint64_t> timestamp) {
         std::scoped_lock lk(shared_mu, loop_mu);
         require_sendable();
-        require_capacity();
-        const auto [seq, t_ms] = log.vp9(bytes, timestamp);
-        return enqueue(seq, {seq, detail::pack_frame(seq, bytes.data(), bytes.size(), t_ms)});
+        return notify_queued(outbound.push_vp9(log, bytes, timestamp));
     }
 
     std::optional<uint64_t> submit_image(const uint8_t* data, size_t len) {
         std::scoped_lock lk(shared_mu, loop_mu);
         require_sendable();
         if (!pace_ready()) return std::nullopt;
-        require_capacity();
-        auto bytes = std::vector<uint8_t>(data, data + len);
-        return enqueue(log.image(), {std::nullopt, std::move(bytes)});
+        return notify_queued(outbound.push_image(log, data, len));
     }
 
     detail::DeliveryQueue<detail::ReceivedFrame> results{MAX_RESULT_QUEUE};
-    detail::DeliveryQueue<StreamEvent> events{MAX_EVENT_QUEUE};
+    detail::DeliveryQueue<StreamEvent> events{MAX_EVENT_QUEUE, [](const StreamEvent& event) {
+        return std::holds_alternative<StateEnded>(event);
+    }};
 
     // Owned exclusively by initial attach (before worker starts) and then by worker_thread
     std::unique_ptr<ix::WebSocket> ws;
@@ -230,6 +203,8 @@ struct LiveStream::Impl {
             last_err = *err;
         }
         closed = true;
+        outbound.clear();
+        log.finish();
     }
 
     OpenWatchError make_ws_close_error(int code, const std::string& reason) const {
@@ -244,8 +219,6 @@ struct LiveStream::Impl {
             close_action_to_string(classify_close_code(code))
         );
     }
-
-    /// Wait for BOTH WebSocket Open AND initial server `{"type":"ack","seq":N}` before returning.
 
     using Clock = std::chrono::steady_clock;
 
@@ -275,7 +248,6 @@ struct LiveStream::Impl {
 
             if (ev.gen != current_gen || ev.kind == WsEventKind::Open) continue;
             if (ev.kind == WsEventKind::Close) {
-                if (resume && ev.close_code == 1000) return std::nullopt;
                 throw make_ws_close_error(ev.close_code, ev.reason);
             }
             if (ev.kind == WsEventKind::Error) {
@@ -286,7 +258,7 @@ struct LiveStream::Impl {
                 auto [type, msg] = detail::parse_message(ev.text);
                 if (type == "ack") return msg.at("seq").get<uint64_t>();
                 if (type == "ended" && resume) return std::nullopt;
-                if (type == "ended" || type == "result" || type == "error") {
+                if (type == "ended" || type == "result") {
                     throw OpenWatchError(ErrorCode::Protocol, "unexpected message before ack: " + type);
                 }
             } catch (const nlohmann::json::exception& e) {
@@ -299,7 +271,7 @@ struct LiveStream::Impl {
     void attach_initial() {
         ensure_net_system();
         try {
-            const auto url = build_ws_attach_url(created.ws_url, created.token, 0);
+            const auto url = detail::build_ws_attach_url(created.ws_url, created.token, 0);
             const auto deadline = Clock::now() + std::chrono::seconds(WS_CONNECT_TIMEOUT_S);
             const auto ack = connect_and_await_ack(url, deadline, false);
             std::lock_guard<std::mutex> lock(shared_mu);
@@ -314,58 +286,40 @@ struct LiveStream::Impl {
         worker_thread = std::thread([this]() { run_ws_loop(); });
     }
 
-    bool resume(Clock::time_point deadline, uint64_t image_base,
-                std::optional<uint64_t>& replayed_up_to, uint64_t& ack) {
-        auto delay = std::chrono::milliseconds(200);
+    bool resume(ReconnectWindow& window, uint64_t image_base, bool image_write_failed, uint64_t& ack) {
+        const auto deadline = window.deadline();
         while (Clock::now() < deadline) {
             {
                 std::unique_lock<std::mutex> lock(loop_mu);
-                const auto wake = std::min(Clock::now() + delay, deadline);
+                const auto wake = std::min(Clock::now() + window.next_delay(), deadline);
                 if (loop_cv.wait_until(lock, wake, [&] { return end_requested || force_stop; })) {
                     return false;
                 }
             }
             if (Clock::now() >= deadline) break;
-            delay = std::min(delay * 2, std::chrono::milliseconds(3000));
             uint64_t client_ack;
             {
                 std::lock_guard<std::mutex> lock(shared_mu);
                 client_ack = log.replay.client_ack();
             }
-            auto url = build_ws_attach_url(created.ws_url, created.token, client_ack);
-            if (image_base > 0) {
-                url += "&image_base=" + std::to_string(image_base)
-                    + "&image_elapsed_ms=" + std::to_string(log.elapsed_ms());
-            }
+            const auto url = detail::build_ws_attach_url(
+                created.ws_url, created.token, client_ack, image_base, log.elapsed_ms());
             try {
                 const auto limit = Clock::now() + std::chrono::seconds(WS_CONNECT_TIMEOUT_S);
                 const auto result = connect_and_await_ack(url, std::min(limit, deadline), true);
                 if (!result) return false;
                 ack = *result;
             } catch (const OpenWatchError& err) {
+                if (err.ws_close_code() == 1000) {
+                    std::lock_guard<std::mutex> lock(shared_mu);
+                    if (log.has_pending(image_base, image_write_failed))
+                        throw OpenWatchError(ErrorCode::Transport, "closed with undelivered frames");
+                    return false;
+                }
                 if (err.retryable()) continue;
                 throw;
             }
 
-            std::vector<BufferedFrame> frames;
-            {
-                std::lock_guard<std::mutex> lock(shared_mu);
-                log.replay.apply_server_ack(ack);
-                frames = log.replay.frames_from(ack);
-            }
-            bool sent = true;
-            for (const auto& frame : frames) {
-                auto encoded = detail::pack_frame(frame.seq, frame.vp9.data(), frame.vp9.size(), frame.t_ms);
-                const std::string bytes(reinterpret_cast<const char*>(encoded.data()), encoded.size());
-                if (!ws->sendBinary(bytes).success) {
-                    sent = false;
-                    break;
-                }
-            }
-            if (!sent) continue;
-            if (!frames.empty() && (!replayed_up_to || frames.back().seq > *replayed_up_to)) {
-                replayed_up_to = frames.back().seq;
-            }
             return true;
         }
         throw OpenWatchError(ErrorCode::Transport, "failed to reconnect within hold_seconds");
@@ -376,11 +330,11 @@ struct LiveStream::Impl {
         explicit WsSession(Impl& stream) : owner(stream) {}
         uint64_t last_sent_ack = 0;
         uint64_t image_base = 0;
+        bool image_write_failed = false;
         bool ending = false;
         Clock::time_point end_deadline{};
         bool reconnecting = false;
         ReconnectWindow window{owner.created.hold_seconds};
-        std::optional<uint64_t> replayed_up_to;
         Clock::time_point next_ack_at = Clock::now() + std::chrono::seconds(ACK_INTERVAL_S);
 
         void retry() {
@@ -395,52 +349,66 @@ struct LiveStream::Impl {
 
         bool reattach() {
             uint64_t ack = 0;
-            if (!owner.resume(window.deadline(), image_base, replayed_up_to, ack)) return false;
-            window.attached(ack);
+            if (!owner.resume(window, image_base, image_write_failed, ack)) {
+                std::scoped_lock lock(owner.shared_mu, owner.loop_mu);
+                if (owner.end_requested && owner.log.has_pending(image_base, image_write_failed)) {
+                    throw OpenWatchError(ErrorCode::Transport, "closed with undelivered frames");
+                }
+                return false;
+            }
+            std::vector<BufferedFrame> frames;
+            {
+                std::lock_guard<std::mutex> lock(owner.shared_mu);
+                frames = owner.log.replay.resume(ack);
+            }
             reconnecting = false;
+            for (const auto& frame : frames) {
+                auto encoded = detail::pack_frame(frame.seq, frame.vp9.data(), frame.vp9.size(), frame.t_ms);
+                const std::string bytes(reinterpret_cast<const char*>(encoded.data()), encoded.size());
+                if (!owner.ws->sendBinary(bytes).success) return write_failed();
+            }
+            image_write_failed = false;
+            window.attached(ack);
             next_ack_at = Clock::now() + std::chrono::seconds(ACK_INTERVAL_S);
             owner.set_state(StreamState::Open);
             return true;
         }
 
-        bool wait(std::deque<WsEvent>& local_inbox, std::deque<OutboundFrame>& local_outbound,
+        void wait(std::deque<WsEvent>& local_inbox, size_t& send_budget,
                   bool& trigger_end) {
             bool tx_backpressured = (owner.ws && owner.ws->bufferedAmount() > MAX_WS_TX_BUFFER_BYTES);
 
-            {
-                std::unique_lock<std::mutex> lk(owner.loop_mu);
-                auto wake_at = ending ? end_deadline : next_ack_at;
-                if (tx_backpressured && !owner.outbound.empty()) {
-                    wake_at = std::min(wake_at, Clock::now() + std::chrono::milliseconds(20));
-                }
-                owner.loop_cv.wait_until(lk, wake_at, [&]() {
-                    if (owner.force_stop) return true;
-                    if (!owner.inbox.empty()) return true;
-                    if (!ending && owner.end_requested) return true;
-                    if (!ending && !tx_backpressured && !owner.outbound.empty()) return true;
-                    return false;
-                });
-
-                if (owner.force_stop) {
-                    throw OpenWatchError(ErrorCode::Transport, "stream drain timed out");
-                } else {
-                    local_inbox.swap(owner.inbox);
-                    if (!ending && owner.end_requested) {
-                        local_outbound.swap(owner.outbound);
-                        trigger_end = true;
-                        ending = true;
-                        end_deadline = Clock::now() + std::chrono::seconds(END_DRAIN_TIMEOUT_S);
-                    } else if (!ending && !tx_backpressured) {
-                        local_outbound.swap(owner.outbound);
-                    }
-                }
+            std::unique_lock<std::mutex> lk(owner.loop_mu);
+            auto wake_at = ending ? std::min(end_deadline, next_ack_at) : next_ack_at;
+            if (tx_backpressured && !owner.outbound.empty()) {
+                wake_at = std::min(wake_at, Clock::now() + std::chrono::milliseconds(20));
             }
-
-            return true;
+            owner.loop_cv.wait_until(lk, wake_at, [&]() {
+                return owner.force_stop || !owner.inbox.empty() ||
+                       (!ending && (owner.end_requested || (!tx_backpressured && !owner.outbound.empty())));
+            });
+            if (owner.force_stop) {
+                throw OpenWatchError(ErrorCode::Transport, "stream drain timed out");
+            }
+            local_inbox.swap(owner.inbox);
+            if (!ending && owner.end_requested) {
+                send_budget = owner.outbound.write_budget();
+                trigger_end = true;
+                ending = true;
+                end_deadline = Clock::now() + std::chrono::seconds(END_DRAIN_TIMEOUT_S);
+            } else if (!ending && !tx_backpressured) {
+                send_budget = owner.outbound.write_budget();
+            }
         }
 
         void deliver(detail::ReceivedFrame frame) {
             auto& result = frame.result;
+            for (const auto& answer : result.answers) {
+                const auto it = owner.question_kinds.find(answer.question);
+                if (it != owner.question_kinds.end() && it->second != answer.kind) {
+                    throw OpenWatchError(ErrorCode::Protocol, "unexpected answer kind for question " + answer.question);
+                }
+            }
             {
                 std::lock_guard<std::mutex> lock(owner.shared_mu);
                 if (result.seq < owner.log.replay.client_ack()) return;
@@ -458,10 +426,19 @@ struct LiveStream::Impl {
             owner.results.push(std::move(frame));
         }
 
+        void require_delivered() {
+            std::lock_guard<std::mutex> lock(owner.shared_mu);
+            if (owner.log.has_pending(image_base, image_write_failed))
+                throw OpenWatchError(ErrorCode::Transport, "closed with undelivered frames");
+        }
+
         bool dispatch(const WsEvent& ev) {
             if (ev.gen != owner.current_gen || ev.kind == WsEventKind::Open) return true;
             if (ev.kind == WsEventKind::Close) {
-                if (ev.close_code == 1000) return false;
+                if (ev.close_code == 1000) {
+                    require_delivered();
+                    return false;
+                }
                 if (!is_retryable_close_code(ev.close_code)) throw owner.make_ws_close_error(ev.close_code, ev.reason);
                 if (ending) throw OpenWatchError(ErrorCode::Transport, "WebSocket closed during drain");
                 retry();
@@ -478,82 +455,128 @@ struct LiveStream::Impl {
                 owner.log.replay.apply_server_ack(seq);
                 window.progress(0, seq);
             } else if (type == "dropped") {
-                if (!msg["count"].is_number_unsigned() || msg["count"] == 0 || !msg["reason"].is_string())
-                    throw OpenWatchError(ErrorCode::Protocol, "invalid dropped notification");
                 std::lock_guard<std::mutex> lock(owner.shared_mu);
-                owner.dropped_frames[msg["reason"].get<std::string>()] += msg["count"].get<uint64_t>();
+                if (msg.contains("seq")) {
+                    auto& replay = owner.log.replay;
+                    const auto seq = msg.at("seq").get<uint64_t>();
+                    if (seq < replay.client_ack()) return true;
+                    replay.record_result_received(seq);
+                    window.progress(replay.client_ack(), 0);
+                }
+                auto& total = owner.dropped_frames[msg.at("reason").get<std::string>()];
+                total += std::min(msg.at("count").get<uint64_t>(), UINT64_MAX - total);
             } else if (type == "result") {
                 deliver(detail::parse_result(std::move(msg)));
-            } else if (type == "error") {
-                const auto code = msg["code"].is_string() ? msg["code"].get<std::string>() : "protocol_error";
-                const auto message = msg["message"].is_string() ? msg["message"].get<std::string>() : code;
-                throw OpenWatchError(error_code_from_api(code), message,
-                                     std::nullopt, std::nullopt, code, false);
             } else if (type == "ended") {
                 return false;
             }
             return true;
         }
 
-        void flush(std::deque<OutboundFrame>& frames) {
-            while (!frames.empty() && !reconnecting) {
-                if (!ending && owner.ws->bufferedAmount() > MAX_WS_TX_BUFFER_BYTES) break;
-                auto cmd = std::move(frames.front());
-                frames.pop_front();
-                if (cmd.seq && replayed_up_to && *cmd.seq <= *replayed_up_to) continue;
-                std::string data(reinterpret_cast<const char*>(cmd.encoded.data()), cmd.encoded.size());
-                if (!cmd.seq) ++image_base;
-                if (!owner.ws->sendBinary(data).success) retry();
-            }
-            if (frames.empty()) return;
-            std::lock_guard<std::mutex> lock(owner.loop_mu);
-            while (!frames.empty()) {
-                owner.outbound.push_front(std::move(frames.back()));
-                frames.pop_back();
-            }
+        // IXWebSocket may report a failed send just before the close callback.
+        // Dispatch pending results and the peer's close before replacing the socket.
+        bool write_failed() {
+            auto deadline = Clock::now() + std::chrono::milliseconds(100);
+            if (ending) deadline = std::min(deadline, end_deadline);
+            do {
+                std::deque<WsEvent> pending;
+                {
+                    std::unique_lock<std::mutex> lock(owner.loop_mu);
+                    owner.loop_cv.wait_until(lock, deadline, [&] { return owner.force_stop || !owner.inbox.empty(); });
+                    if (owner.inbox.empty()) break;
+                    pending.swap(owner.inbox);
+                }
+                for (const auto& event : pending) {
+                    if (!dispatch(event)) {
+                        require_delivered();
+                        return false;
+                    }
+                    if (reconnecting) return true;
+                }
+            } while (Clock::now() < deadline);
+            retry();
+            return true;
         }
 
-        void acknowledge() {
-            if (!ending && owner.ws && Clock::now() >= next_ack_at) {
-                next_ack_at = Clock::now() + std::chrono::seconds(ACK_INTERVAL_S);
-                uint64_t cur_ack = 0;
-                {
-                    std::lock_guard<std::mutex> slk(owner.shared_mu);
-                    cur_ack = owner.log.replay.client_ack();
-                }
-                if (cur_ack > last_sent_ack) {
-                    std::string ack_txt = nlohmann::json{
-                        {"type", "ack"},
-                        {"seq", cur_ack},
-                    }.dump();
-                    auto info = owner.ws->sendText(ack_txt);
-                    if (info.success) {
-                        last_sent_ack = cur_ack;
-                    } else {
-                        retry();
-                    }
-                }
+        bool write_frame(detail::OutboundQueue::Frame&& cmd) {
+            auto* frame = std::get_if<BufferedFrame>(&cmd);
+            std::vector<uint8_t> payload;
+            if (frame) {
+                payload = detail::pack_frame(frame->seq, frame->vp9.data(), frame->vp9.size(), frame->t_ms);
+                std::lock_guard<std::mutex> lock(owner.shared_mu);
+                owner.log.replay.retain(std::move(*frame));
+            } else {
+                ++image_base;
+                payload = std::get<std::vector<uint8_t>>(std::move(cmd));
             }
+            std::string data(reinterpret_cast<const char*>(payload.data()), payload.size());
+            const bool sent = owner.ws->sendBinary(data).success;
+            if (!sent) image_write_failed = !frame;
+            return sent;
+        }
+
+        bool flush(size_t budget) {
+            for (size_t i = 0; i < budget && !reconnecting; ++i) {
+                if (!ending && owner.ws->bufferedAmount() > MAX_WS_TX_BUFFER_BYTES) break;
+                std::unique_lock<std::mutex> lock(owner.loop_mu);
+                if (owner.force_stop) throw OpenWatchError(ErrorCode::Transport, "stream drain timed out");
+                const bool sent = owner.outbound.write_one(std::move(lock),
+                    [this](auto&& cmd) { return write_frame(std::move(cmd)); });
+                if (!sent && !write_failed()) return false;
+            }
+            return true;
+        }
+
+        bool acknowledge(bool force) {
+            if (!owner.ws) return true;
+            const auto now = Clock::now();
+            const bool tick = now >= next_ack_at;
+            if (tick) next_ack_at = now + std::chrono::seconds(ACK_INTERVAL_S);
+            uint64_t seq;
+            {
+                std::lock_guard<std::mutex> lock(owner.shared_mu);
+                seq = owner.log.replay.client_ack();
+            }
+            if (seq <= last_sent_ack || (!force && !tick && seq - last_sent_ack < ACK_EVERY_RESULTS)) return true;
+            const auto text = nlohmann::json{{"type", "ack"}, {"seq", seq}}.dump();
+            if (!owner.ws->sendText(text).success) return false;
+            last_sent_ack = seq;
+            return true;
         }
 
         void run() {
             for (;;) {
                 if (reconnecting && !reattach()) return;
+                if (reconnecting) continue;
                 std::deque<WsEvent> incoming;
-                std::deque<OutboundFrame> frames;
+                size_t send_budget = 0;
                 bool trigger_end = false;
-                if (!wait(incoming, frames, trigger_end)) return;
+                wait(incoming, send_budget, trigger_end);
+                bool ack_failed = false;
                 for (const auto& ev : incoming) {
                     if (!dispatch(ev)) return;
                     if (reconnecting) break;
+                    // Drain this batch before handling a failed ACK. A peer close
+                    // already in the inbox may explain the failed write.
+                    if (!ack_failed && !acknowledge(false)) ack_failed = true;
                 }
-                flush(frames);
                 if (reconnecting) continue;
-                if (trigger_end && !owner.ws->sendText(R"({"type":"end"})").success)
-                    throw OpenWatchError(ErrorCode::Transport, "failed to send end");
+                if (ack_failed) {
+                    if (!write_failed()) return;
+                    continue;
+                }
+                if (!flush(send_budget)) return;
+                if (reconnecting) continue;
+                if (!acknowledge(trigger_end)) {
+                    if (!write_failed()) return;
+                    continue;
+                }
+                if (trigger_end && !owner.ws->sendText(R"({"type":"end"})").success) {
+                    write_failed();
+                    return;
+                }
                 if (ending && Clock::now() >= end_deadline)
                     throw OpenWatchError(ErrorCode::Transport, "stream drain timed out");
-                acknowledge();
             }
         }
     };
@@ -588,6 +611,7 @@ struct LiveStream::Impl {
         results.close(failure);
         {
             std::lock_guard lock(loop_mu);
+            inbox.clear();
             worker_done = true;
         }
         done_cv.notify_all();
@@ -747,7 +771,7 @@ std::optional<std::string> LiveStream::receive_event_json(int64_t timeout_ms) {
 Values LiveStream::values() const {
     if (!impl_) return {};
     std::lock_guard<std::mutex> lk(impl_->engine_mu);
-    return detail::typed_values(impl_->engine.values());
+    return impl_->engine.values();
 }
 
 std::string LiveStream::values_json() const {
@@ -820,9 +844,18 @@ LiveStream OpenWatchClient::connect(
             );
         }
     }
-    FilterCore engine(cfg.at("questions"), flt);
+    auto configured = nlohmann::json::array();
+    std::map<std::string, std::string> kinds;
+    for (const auto& q : cfg.at("questions")) {
+        const auto id = q.at("id").get<std::string>();
+        const auto& kind = q.at("type");
+        kinds.emplace(id, kind.is_string() ? kind.get<std::string>() : kind.begin().key());
+        if (flt.contains(id)) configured.push_back(q);
+    }
+    FilterCore engine(configured, flt);
     auto created = post_stream(cfg.dump());
     auto impl = std::make_unique<LiveStream::Impl>(*this, created, std::move(engine));
+    impl->question_kinds = std::move(kinds);
     impl->attach_initial();
     return LiveStream(std::move(impl));
 }

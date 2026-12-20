@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.1.0-alpha.8] (unreleased)
 
+- Ack results every 32 results as well as every second, keep acking while draining, and ack once more before `end`. Close `4408` (no ack for 60 s) is final and keeps its reason; close codes this SDK does not know now reconnect within the hold window.
 - Receive deadlines now reject with code `timeout`. Zero polls immediately. Only clean end resolves to `null`.
 - AnswerValue accepts exactly one answer kind. Filter aliases are normalized once and incompatible signal declarations fail before stream creation.
 - Brief negative samples following a rejected onset respect the off debounce and no longer trigger repeated verification.

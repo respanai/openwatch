@@ -1,6 +1,6 @@
 /** Location signals: where something is, kept as current state. */
 
-import type { Box, Point } from "../coordinates.js";
+import { snapshotLocation, type Box, type Point } from "../coordinates.js";
 import type { SignalEvent } from "../events.js";
 import type { Observation } from "../observations.js";
 import type { Question } from "../questions.js";
@@ -30,18 +30,19 @@ export class LocationSignal extends Signal {
   }
 
   get box(): Box | null {
-    return this.last?.where?.box ?? null;
+    const box = this.last?.where?.box;
+    return box ? [...box] : null;
   }
 
   get point(): Point | null {
     const point = this.last?.where?.point;
-    if (point) return point;
+    if (point) return [...point];
     const box = this.box;
     return box ? [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2] : null;
   }
 
   override get currentValue() {
-    return this.last?.value ?? null;
+    return snapshotLocation(this.last?.value ?? null);
   }
   update(observation: Observation): SignalEvent[] {
     if (this.minConf === null || (observation.conf ?? 0) >= this.minConf) this.last = observation;

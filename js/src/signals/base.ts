@@ -6,6 +6,10 @@ import type { EventClass, SignalEvent, Verification } from "../events.js";
 import type { Observation } from "../observations.js";
 import { AskVerifier, type VerifierFn, type VerifierLike } from "./verify.js";
 
+// Only the filter engine settles proposals. Keep this key out of the public barrel.
+export type Settlement = (action: "abort" | "commit") => SignalEvent[] | null;
+export const beginVerification = Symbol("beginVerification");
+
 /** What a verifier may use from the session. */
 export interface VerifierContext {
   ask(question: Question, opts?: { t?: number }): Promise<Answer>;
@@ -123,6 +127,11 @@ export abstract class Signal {
 
   /** Snapshot of this signal after filtering. */
   abstract get currentValue(): unknown;
+  /** @internal Capture this onset. Settlement returns null for obsolete checks. */
+  [beginVerification](_event: SignalEvent): Settlement {
+    return () => [];
+  }
+
   canDeliver(_t: number): boolean {
     return true;
   }

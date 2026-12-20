@@ -23,11 +23,14 @@ const httpMaxAttempts = 4
 // ClientOption customizes a Client created by NewClient.
 type ClientOption func(*Client)
 
-// WithHTTPClient configures a custom *http.Client for REST API calls.
+// WithHTTPClient reuses the caller's transport, cookie jar and timeout.
+// Stream requests do not follow redirects, even with a custom HTTP client.
 func WithHTTPClient(hc *http.Client) ClientOption {
 	return func(c *Client) {
 		if hc != nil {
-			c.httpClient = hc
+			c.httpClient.Transport = hc.Transport
+			c.httpClient.Jar = hc.Jar
+			c.httpClient.Timeout = hc.Timeout
 		}
 	}
 }
@@ -69,6 +72,10 @@ type Client struct {
 	pongTimeout  time.Duration
 }
 
+// String and GoString keep authorization and gateway credentials out of logs.
+func (Client) String() string     { return "openwatch.Client{…}" }
+func (c Client) GoString() string { return c.String() }
+
 // NewClient constructs a new OpenWatch Span-03 v2 Client.
 // A blank baseURL uses OPENWATCH_BASE_URL, then DefaultBaseURL.
 func NewClient(apiKey, baseURL string, opts ...ClientOption) (*Client, error) {
@@ -81,13 +88,14 @@ func NewClient(apiKey, baseURL string, opts ...ClientOption) (*Client, error) {
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
 	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
-		return nil, fmt.Errorf("%w: baseURL must start with http:// or https://, got %q", ErrInvalidConfig, baseURL)
+		return nil, fmt.Errorf("%w: baseURL must start with http:// or https://", ErrInvalidConfig)
 	}
 	c := &Client{
 		apiKey:  apiKey,
 		baseURL: baseURL,
 		httpClient: &http.Client{
-			Timeout: defaultHTTPRequestTimeout,
+			Timeout:       defaultHTTPRequestTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		dialer: &websocket.Dialer{
 			HandshakeTimeout: defaultWSConnectTimeout,
@@ -157,23 +165,31 @@ func (c *Client) doHTTP(
 	maxAttempts int,
 	shouldRetry func(status int) bool,
 	buildReq func() (*http.Request, error),
-) (int, []byte, error) {
+) ([]byte, error) {
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		req, err := buildReq()
 		if err != nil {
-			return 0, nil, fmt.Errorf("%w: %w", ErrTransport, err)
+			return nil, fmt.Errorf("%w: invalid HTTP request", ErrTransport)
 		}
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
-			return 0, nil, fmt.Errorf("%w: %w", ErrTransport, err)
+			// net/http puts the full request URL in the outer error.
+			if requestErr, ok := err.(*url.Error); ok {
+				err = requestErr.Err
+			}
+			return nil, fmt.Errorf("%w: %w", ErrTransport, err)
+		}
+		if req.Method == http.MethodDelete && (resp.StatusCode/100 == 2 || resp.StatusCode == http.StatusNotFound) {
+			_ = resp.Body.Close()
+			return nil, nil
 		}
 		body, readErr := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		if readErr != nil {
-			return 0, nil, fmt.Errorf("%w: %w", ErrTransport, readErr)
+			return nil, fmt.Errorf("%w: %w", ErrTransport, readErr)
 		}
 		if shouldRetry != nil && shouldRetry(resp.StatusCode) && attempt < maxAttempts-1 {
 			wait := retryDelay(attempt, resp.Header.Get("Retry-After"))
@@ -182,19 +198,16 @@ func (c *Client) doHTTP(
 			case <-timer.C:
 			case <-ctx.Done():
 				timer.Stop()
-				return 0, nil, fmt.Errorf("%w: %w", ErrTransport, ctx.Err())
+				return nil, fmt.Errorf("%w: %w", ErrTransport, ctx.Err())
 			}
 			continue
 		}
-		return resp.StatusCode, body, nil
+		if resp.StatusCode/100 != 2 {
+			return nil, parseHTTPError(resp.StatusCode, string(body))
+		}
+		return body, nil
 	}
-	return 0, nil, fmt.Errorf("%w: exhausted HTTP retry attempts", ErrTransport)
-}
-
-// doHTTPWithRetry executes an HTTP request and retries transient statuses
-// (429, 500, 502, 503, 504) with exponential backoff / Retry-After.
-func (c *Client) doHTTPWithRetry(ctx context.Context, buildReq func() (*http.Request, error)) (int, []byte, error) {
-	return c.doHTTP(ctx, httpMaxAttempts, IsHTTPRetryStatus, buildReq)
+	return nil, fmt.Errorf("%w: exhausted HTTP retry attempts", ErrTransport)
 }
 
 // CreateStream calls POST /v1/streams to create a Span-03 v2 stream.
@@ -209,7 +222,7 @@ func (c *Client) CreateStream(ctx context.Context, cfg StreamConfig) (*CreateStr
 		return nil, fmt.Errorf("%w: marshal StreamConfig: %w", ErrInvalidConfig, err)
 	}
 	idempotencyKey := newIdempotencyKey()
-	status, body, err := c.doHTTP(ctx, httpMaxAttempts, isCreateStreamRetryStatus, func() (*http.Request, error) {
+	body, err := c.doHTTP(ctx, httpMaxAttempts, isCreateStreamRetryStatus, func() (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/streams", bytes.NewReader(payload))
 		if err != nil {
 			return nil, err
@@ -222,37 +235,48 @@ func (c *Client) CreateStream(ctx context.Context, cfg StreamConfig) (*CreateStr
 	if err != nil {
 		return nil, err
 	}
-	if status >= 400 {
-		return nil, parseHTTPError(status, string(body))
-	}
 	var out CreateStreamResponse
 	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("%w: invalid create_stream JSON: %w", ErrTransport, err)
+		// A malformed token or URL can fail decoding after the stream was created.
+		var created struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(body, &created) == nil && validStreamID(created.ID) {
+			c.discardStream(created.ID)
+		}
+		return nil, fmt.Errorf("%w: invalid create_stream JSON", ErrTransport)
+	}
+	if !validStreamID(out.ID) {
+		return nil, fmt.Errorf("%w: invalid create_stream response id", ErrTransport)
+	}
+	if strings.TrimSpace(out.WSURL) == "" || strings.TrimSpace(out.Token) == "" {
+		c.discardStream(out.ID)
+		return nil, fmt.Errorf("%w: missing ws_url or token in create_stream response", ErrTransport)
 	}
 	return &out, nil
 }
 
+func validStreamID(id string) bool {
+	return strings.TrimSpace(id) != "" && id != "." && id != ".."
+}
+
+func (c *Client) discardStream(id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), defaultEndDrainTimeout)
+	defer cancel()
+	_ = c.deleteStreamOnce(ctx, id)
+}
+
 // GetStream calls GET /v1/streams/{id} to inspect stream status and progress.
 func (c *Client) GetStream(ctx context.Context, streamID string) (*StreamStatus, error) {
-	status, body, err := c.doHTTPWithRetry(ctx, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/streams/"+url.PathEscape(streamID), nil)
-		if err != nil {
-			return nil, err
-		}
-		c.setAuth(req)
-		return req, nil
-	})
+	body, err := c.streamRequest(ctx, http.MethodGet, streamID, httpMaxAttempts)
 	if err != nil {
 		return nil, err
 	}
-	if status >= 400 {
-		return nil, parseHTTPError(status, string(body))
+	var out *StreamStatus
+	if err := json.Unmarshal(body, &out); err != nil || out == nil {
+		return nil, fmt.Errorf("%w: invalid get_stream response", ErrTransport)
 	}
-	var out StreamStatus
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("%w: invalid get_stream JSON: %w", ErrTransport, err)
-	}
-	return &out, nil
+	return out, nil
 }
 
 // DeleteStream calls DELETE /v1/streams/{id} to end and clean up the stream.
@@ -265,28 +289,41 @@ func (c *Client) deleteStreamOnce(ctx context.Context, streamID string) error {
 }
 
 func (c *Client) deleteStream(ctx context.Context, streamID string, attempts int) error {
-	status, body, err := c.doHTTP(ctx, attempts, IsHTTPRetryStatus, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.baseURL+"/v1/streams/"+url.PathEscape(streamID), nil)
+	_, err := c.streamRequest(ctx, http.MethodDelete, streamID, attempts)
+	return err
+}
+
+func (c *Client) streamRequest(ctx context.Context, method, id string, attempts int) ([]byte, error) {
+	if !validStreamID(id) {
+		return nil, fmt.Errorf("%w: invalid stream id", ErrInvalidConfig)
+	}
+	endpoint := c.baseURL + "/v1/streams/" + url.PathEscape(id)
+	return c.doHTTP(ctx, attempts, IsHTTPRetryStatus, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, method, endpoint, nil)
 		if err != nil {
 			return nil, err
 		}
 		c.setAuth(req)
 		return req, nil
 	})
-	if err != nil {
-		return err
-	}
-	if status >= 400 && status != http.StatusNotFound {
-		return parseHTTPError(status, string(body))
-	}
-	return nil
 }
 
 // Connect creates a stream via POST /v1/streams and attaches to its Span-03 v2 WebSocket.
+// Only IDs present in filters produce events and values. Results include all questions.
 // Connect waits for the server's initial ack (ws_initial_ack) before returning; if attach
 // fails before initial ack, it DELETEs the created stream and returns the error.
 func (c *Client) Connect(ctx context.Context, cfg StreamConfig, filters map[string]FilterOptions) (*Stream, error) {
-	engine, err := NewFilterEngine(cfg.Questions, filters)
+	kinds, err := validateQuestions(cfg.Questions)
+	if err != nil {
+		return nil, err
+	}
+	configured := make([]Question, 0, len(filters))
+	for _, q := range cfg.Questions {
+		if _, ok := filters[q.ID]; ok {
+			configured = append(configured, q)
+		}
+	}
+	engine, err := NewFilterEngine(configured, filters)
 	if err != nil {
 		return nil, err
 	}
@@ -294,11 +331,9 @@ func (c *Client) Connect(ctx context.Context, cfg StreamConfig, filters map[stri
 	if err != nil {
 		return nil, err
 	}
-	stream, err := attachStream(ctx, c, *created, engine)
+	stream, err := attachStream(ctx, c, *created, engine, kinds)
 	if err != nil {
-		delCtx, cancel := context.WithTimeout(context.Background(), defaultEndDrainTimeout)
-		_ = c.DeleteStream(delCtx, created.ID)
-		cancel()
+		c.discardStream(created.ID)
 		return nil, err
 	}
 	return stream, nil

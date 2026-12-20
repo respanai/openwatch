@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// The stream lock protects sequence assignment and replay insertion together.
+// The stream lock protects sequence assignment and replay state.
 type sendLog struct {
 	replay       *replayBuffer
 	nextImageSeq uint64
@@ -26,9 +26,9 @@ func (s *sendLog) recordTime(seq, tMS uint64) {
 	}
 }
 
-func (s *sendLog) vp9(vp9 []byte, timestamp *uint64) (uint64, []byte, error) {
+func (s *sendLog) vp9(vp9 []byte, timestamp *uint64) (bufferedFrame, error) {
 	if s.nextImageSeq > 0 {
-		return 0, nil, fmt.Errorf("%w: cannot mix images and VP9 on one stream", ErrInvalidConfig)
+		return bufferedFrame{}, fmt.Errorf("%w: cannot mix images and VP9 on one stream", ErrInvalidConfig)
 	}
 	tMS := uint64(time.Since(s.started).Milliseconds())
 	if timestamp != nil {
@@ -37,16 +37,17 @@ func (s *sendLog) vp9(vp9 []byte, timestamp *uint64) (uint64, []byte, error) {
 		tMS = max(tMS, s.lastMS+1)
 	}
 	if len(s.timestamps) != 0 && tMS <= s.lastMS {
-		return 0, nil, fmt.Errorf("%w: t_ms must strictly increase", ErrInvalidConfig)
+		return bufferedFrame{}, fmt.Errorf("%w: t_ms must strictly increase", ErrInvalidConfig)
 	}
-	seq, err := s.replay.pushAt(vp9, tMS)
-	if err != nil {
-		return 0, nil, err
+	frame, err := s.replay.reserve(vp9, tMS)
+	if err == nil {
+		s.recordTime(frame.Seq, tMS)
 	}
-	s.recordTime(seq, tMS)
-	encoded := packFrame(seq, vp9, tMS)
+	return frame, err
+}
 
-	return seq, encoded, nil
+func (s *sendLog) hasPending(attemptedImages uint64) bool {
+	return s.nextImageSeq > attemptedImages || s.replay.nextSeq > max(s.replay.ServerAck(), s.replay.ClientAck())
 }
 
 func (s *sendLog) image() (uint64, error) {
@@ -60,6 +61,11 @@ func (s *sendLog) image() (uint64, error) {
 }
 
 func (s *sendLog) elapsedMS() uint64 { return uint64(time.Since(s.started).Milliseconds()) }
+
+func (s *sendLog) finish() {
+	s.replay.dropFront(s.replay.Len())
+	s.timestamps = nil
+}
 
 func (s *sendLog) resultTime(seq uint64) float64 {
 	ms, ok := s.timestamps[seq]

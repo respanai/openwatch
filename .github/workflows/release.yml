@@ -32,7 +32,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test-python:
+    if: "!inputs.retry_run"
+    uses: ./.github/workflows/python.yml
+  test-js:
+    if: "!inputs.retry_run"
+    uses: ./.github/workflows/js.yml
+  test-native:
+    if: "!inputs.retry_run"
+    uses: ./.github/workflows/native.yml
+
   verify-versions:
+    needs: [test-python, test-js, test-native]
     if: "!inputs.retry_run"
     runs-on: ubuntu-latest
     outputs:
@@ -110,8 +121,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
-    environment: pypi
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -149,8 +158,30 @@ jobs:
         with:
           name: python-dist
           path: python/dist/*
+
+  # Build and test on branches without requesting the protected publisher environment.
+  publish-python-media:
+    needs: [verify-versions, package-python]
+    if: >-
+      needs.verify-versions.outputs.dry_run == 'false' &&
+      (!inputs.target || inputs.target == 'all' || inputs.target == 'pypi')
+    environment: pypi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: media-*
+          path: bundles
+          merge-multiple: true
+      - name: Select the verified wheels from this run
+        run: |
+          mkdir wheels
+          mv bundles/*.whl wheels/
+          test "$(ls wheels | wc -l)" -eq 6
       - name: Publish openwatch-media wheels
-        if: needs.verify-versions.outputs.dry_run == 'false' && (!inputs.target || inputs.target == 'all' || inputs.target == 'pypi')
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: wheels/
@@ -183,7 +214,7 @@ jobs:
           jq -e '.event == "push" and .path == ".github/workflows/release.yml"' <<< "$run"
           job=publish-npm
           if [ "$TARGET" = pypi ]; then job=publish-python; fi
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" |
             jq -e --arg job "$job" 'any(.jobs[]; .name == $job and .conclusion == "failure")'
           tag=$(jq -r .head_branch <<< "$run")
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
@@ -194,11 +225,10 @@ jobs:
 
   # Distinct OIDC environments avoid matching the media-only PyPI publisher.
   publish-python:
-    needs: [verify-versions, package-python, verify-retry]
+    needs: [publish-python-media, verify-retry]
     if: >-
-      !cancelled() && ((needs.verify-retry.result == 'success' && inputs.target == 'pypi') ||
-      (needs.package-python.result == 'success' && needs.verify-versions.outputs.dry_run == 'false' &&
-      (!inputs.target || inputs.target == 'all' || inputs.target == 'pypi')))
+      !cancelled() && (needs.publish-python-media.result == 'success' ||
+      (needs.verify-retry.result == 'success' && inputs.target == 'pypi'))
     environment: pypi-sdk
     runs-on: ubuntu-latest
     permissions:

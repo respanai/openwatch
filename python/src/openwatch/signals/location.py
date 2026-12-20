@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from copy import copy
 from typing import Any
 
 from ..events import SignalEvent
@@ -36,7 +37,9 @@ class LocationSignal(Signal):
 
     @property
     def current_value(self) -> Any:
-        return list(self.last.value or []) if self.last else []
+        if not self.last or not self.last.value:
+            return []
+        return [copy(row) for row in self.last.value]
 
     def update(self, observation: Observation) -> list[SignalEvent]:
         if self.min_conf is None or (observation.conf or 0.0) >= self.min_conf:

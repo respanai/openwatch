@@ -4,7 +4,7 @@ import { StateEnded, StateStarted, type SignalEvent } from "../events.js";
 import { truthy } from "../internal/py.js";
 import type { Observation } from "../observations.js";
 import type { Question } from "../questions.js";
-import { EventSelector, Signal, checkOptions } from "./base.js";
+import { EventSelector, Signal, checkOptions, beginVerification, type Settlement } from "./base.js";
 
 const EPSILON = 1e-6;
 
@@ -22,11 +22,15 @@ function pair(
     if (!allowScalar) throw new RangeError(`${name} needs two values, e.g. [0.7, 0.4]`);
     return [value, value];
   }
-  const items = [...value];
-  if (items.length !== 2) {
-    throw new RangeError(`${name} needs one value or two values, got ${JSON.stringify(value)}`);
+  if (
+    !Array.isArray(value) ||
+    value.length !== 2 ||
+    typeof value[0] !== "number" ||
+    typeof value[1] !== "number"
+  ) {
+    throw new RangeError(`${name} needs a numeric pair`);
   }
-  return [Number(items[0]), Number(items[1])];
+  return [value[0], value[1]];
 }
 
 export interface StateSignalOptions {
@@ -64,9 +68,8 @@ export class StateSignal extends Signal {
   readonly minConf: number | null;
   readonly timeout: number;
   private count = 0;
-  private proposed: Value = UNKNOWN;
+  private proposed: StateStarted | null = null;
   private current: Value = UNKNOWN;
-  private unverified = false;
   private stateId: string | null = null;
   private startT = 0;
   private peak = 0;
@@ -119,12 +122,12 @@ export class StateSignal extends Signal {
 
   /** Current confirmed value, or `null` if unknown. */
   get value(): unknown {
-    return this.unverified || this.current === UNKNOWN ? null : this.current;
+    return this.current === UNKNOWN ? null : this.current;
   }
 
   /** Whether a tracked state is in progress (for yes/no: currently "yes"). */
   get active(): boolean {
-    return !this.unverified && this.tracked(this.current);
+    return this.tracked(this.current);
   }
 
   /** When the current state began. */
@@ -136,8 +139,7 @@ export class StateSignal extends Signal {
 
   reset(): void {
     this.last = null;
-    this.unverified = false;
-    this.proposed = UNKNOWN;
+    this.proposed = null;
     this.current = UNKNOWN;
     this.stateId = null;
     this.startT = 0;
@@ -161,9 +163,11 @@ export class StateSignal extends Signal {
     const [upper, lower] = this.hysteresis;
     let pYes = observation.probs.yes;
     if (pYes === undefined || pYes === null) {
+      if (observation.conf == null || observation.value == null) return UNKNOWN;
       pYes = truthy(observation.value) ? conf : 1 - conf;
     }
-    if (this.active && this.current === true) return !(pYes <= lower);
+    if (this.proposed?.value === true || (this.active && this.current === true))
+      return pYes > lower;
     return pYes >= upper;
   }
 
@@ -207,81 +211,74 @@ export class StateSignal extends Signal {
     const value = this.classify(observation);
     if (value === UNKNOWN) return events;
     const conf = observation.conf ?? 0;
-    if (value === this.proposed) return events;
-    this.proposed = UNKNOWN;
-    if (value === this.current) {
+    if (this.proposed && value === this.proposed.value) {
       this.candidate = UNKNOWN;
-      if (this.active) this.peak = Math.max(this.peak, conf);
       return events;
     }
-    if (value !== this.candidate) {
-      this.candidate = value;
-      this.candidateSince = t;
-      this.candidateConf = conf;
-    } else {
-      this.candidateConf = Math.max(this.candidateConf, conf);
+    const returning = value === this.current;
+    if (this.proposed !== null || !returning) {
+      if (this.candidate !== value) {
+        this.candidate = value;
+        this.candidateSince = t;
+        this.candidateConf = conf;
+      } else {
+        this.candidateConf = Math.max(this.candidateConf, conf);
+      }
+      // A debounced alternative supersedes a pending or rejected onset.
+      const delay =
+        this.proposed && this.kind === "yes_no" ? this.debounce[1] : this.delayFor(value);
+      if (t - this.candidateSince < delay - EPSILON) return events;
     }
-    if (t - this.candidateSince < this.delayFor(value) - EPSILON) return events;
+    this.proposed = null;
+    if (returning) {
+      if (this.active)
+        this.peak = Math.max(this.peak, value === this.candidate ? this.candidateConf : conf);
+      this.candidate = UNKNOWN;
+      return events;
+    }
 
     const begin = this.candidateSince;
-    if (this.kind === "choice" && this.requireVerification) {
-      this.proposed = value;
-      this.candidate = UNKNOWN;
-      this.count++;
-      events.push(
-        new StateStarted({
-          t: begin,
-          name: this.name,
-          source: observation.source,
-          id: this.name + "-" + this.count,
-          value,
-          previous: this.value,
-          confirmedT: t,
-          conf: this.candidateConf,
-        }),
-      );
+    this.candidate = UNKNOWN;
+    if (!this.tracked(value)) {
+      events.push(...this.end(begin, "changed", observation.source));
+      this.current = value;
       return events;
     }
-    events.push(...this.end(begin, "changed", observation.source));
-    const previous = this.value;
-    this.unverified = this.requireVerification && this.tracked(value);
-    this.current = value;
-    this.candidate = UNKNOWN;
-    if (this.tracked(value)) {
-      this.count += 1;
-      this.stateId = `${this.name}-${this.count}`;
-      this.startT = begin;
-      this.peak = this.candidateConf;
-      events.push(
-        new StateStarted({
-          t: begin,
-          name: this.name,
-          source: observation.source,
-          id: this.stateId,
-          value,
-          previous,
-          confirmedT: t,
-          conf: this.candidateConf,
-        }),
-      );
-    }
+    const started = new StateStarted({
+      t: begin,
+      name: this.name,
+      source: observation.source,
+      id: this.name + "-" + ++this.count,
+      value,
+      previous: this.value,
+      confirmedT: t,
+      conf: this.candidateConf,
+    });
+    if (this.verifier) this.proposed = started;
+    else events.push(...this.commitStart(started));
+    events.push(started);
     return events;
   }
 
-  /** @internal Commit a verified replacement before publishing its start. */
-  commitChoice(event: StateStarted): SignalEvent[] {
+  override [beginVerification](event: SignalEvent): Settlement {
+    return (action) => {
+      if (!this.proposed || event !== this.proposed) return null;
+      if (action === "abort") {
+        this.proposed = null;
+        return [];
+      }
+      return this.commitStart(this.proposed);
+    };
+  }
+
+  private commitStart(event: StateStarted): SignalEvent[] {
     const ended = this.end(event.t, "changed", event.source);
     this.current = event.value;
-    this.proposed = UNKNOWN;
+    this.proposed = null;
     this.stateId = event.id;
     this.startT = event.t;
     this.peak = event.conf;
     return ended;
-  }
-
-  override admit(): boolean {
-    this.unverified = false;
-    return true;
   }
 
   override finish(reason = "session_ended"): SignalEvent[] {
@@ -293,11 +290,10 @@ export class StateSignal extends Signal {
   }
 
   private clearState(): void {
-    this.proposed = UNKNOWN;
+    this.proposed = null;
     this.current = UNKNOWN;
     this.candidate = UNKNOWN;
     this.stateId = null;
-    this.unverified = false;
     this.lastT = null;
   }
 

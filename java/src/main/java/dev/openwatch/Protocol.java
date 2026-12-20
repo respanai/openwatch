@@ -273,6 +273,10 @@ public final class Protocol {
             }
             if (typeObj instanceof Map<?, ?> rawMap) {
                 Map<String, Object> tmap = Json.asMap(rawMap);
+                if (tmap.size() != 1) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                            "question type must contain exactly one kind");
+                }
                 if (tmap.containsKey("choice")) {
                     List<Object> arr = Json.asList(tmap.get("choice"));
                     if (arr == null) {
@@ -290,15 +294,14 @@ public final class Protocol {
                     }
                     return choice(id, text, opts);
                 }
-                if (tmap.containsKey("points")) {
-                    Map<String, Object> inner = Json.asMap(tmap.get("points"));
-                    boolean hm = inner != null && Boolean.TRUE.equals(Json.asBoolean(inner.get("heatmap")));
-                    return points(id, text, hm);
-                }
-                if (tmap.containsKey("boxes")) {
-                    Map<String, Object> inner = Json.asMap(tmap.get("boxes"));
-                    boolean hm = inner != null && Boolean.TRUE.equals(Json.asBoolean(inner.get("heatmap")));
-                    return boxes(id, text, hm);
+                if (tmap.containsKey("points") || tmap.containsKey("boxes")) {
+                    boolean isPoint = tmap.containsKey("points");
+                    Map<String, Object> inner = Json.asMap(tmap.get(isPoint ? "points" : "boxes"));
+                    if (inner == null || !(inner.get("heatmap") instanceof Boolean heatmap)) {
+                        throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                                "location question requires a boolean heatmap flag");
+                    }
+                    return isPoint ? points(id, text, heatmap) : boxes(id, text, heatmap);
                 }
             }
             throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
@@ -448,13 +451,12 @@ public final class Protocol {
         }
 
         public static StreamConfig fromMap(Map<String, Object> map) {
-            if ((map.containsKey("model") && !(map.get("model") instanceof String))
-                    || (map.containsKey("res") && !(map.get("res") instanceof Number))) {
+            Integer res = Json.asInt(map.getOrDefault("res", DEFAULT_RES));
+            if ((map.containsKey("model") && !(map.get("model") instanceof String)) || res == null) {
                 throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "invalid model or res");
             }
             String model = Json.asString(map.get("model"));
             if (model == null) model = DEFAULT_MODEL;
-            Integer res = Json.asInt(map.get("res"));
             Map<String, Integer> aps = new LinkedHashMap<>();
             if (map.containsKey("answers_per_s")) {
                 Map<String, Object> rates = Json.asMap(map.get("answers_per_s"));
@@ -479,13 +481,16 @@ public final class Protocol {
                     qs.add(Question.fromMap(qm));
                 }
             }
-            Map<String, Object> meta = Json.asMap(map.get("metadata"));
+            Map<String, Object> meta = Json.asMap(map.getOrDefault("metadata", Map.of()));
+            if (meta == null) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "metadata must be an object");
+            }
             return new StreamConfig(
                     model,
-                    res != null ? res : DEFAULT_RES,
+                    res,
                     qs,
                     aps,
-                    meta != null ? meta : Map.of()
+                    meta
             );
         }
     }
@@ -493,19 +498,34 @@ public final class Protocol {
     /**
      * {@code POST /v1/streams} HTTP 201 response.
      */
-    public record CreateStreamResponse(String id, String wsUrl, String token, long holdSeconds) {
+    public record CreateStreamResponse(String id, String wsUrl, String token, double holdSeconds) {
+        @Override
+        public String toString() {
+            return "CreateStreamResponse[id=" + id + ", holdSeconds=" + holdSeconds + "]";
+        }
+
         public static CreateStreamResponse fromJson(String json) {
             return fromMap(Json.parseObject(json));
+        }
+
+        static boolean validId(String id) {
+            return id != null && !id.isBlank() && !id.equals(".") && !id.equals("..");
         }
 
         public static CreateStreamResponse fromMap(Map<String, Object> map) {
             String id = Json.asString(map.get("id"));
             String wsUrl = Json.asString(map.get("ws_url"));
             String token = Json.asString(map.get("token"));
-            Long hold = Json.asLong(map.get("hold_seconds"));
-            if (id == null || wsUrl == null || token == null) {
+            Double hold = Json.asDouble(map.get("hold_seconds"));
+            if (map.containsKey("hold_seconds") && (hold == null || hold < 0)) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL, "invalid hold_seconds");
+            }
+            if (!validId(id) || wsUrl == null || token == null || token.isBlank()) {
                 throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,
                         "invalid create_stream response: missing id, ws_url, or token");
+            }
+            if (wsUrl.isBlank()) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "invalid ws_url");
             }
             return new CreateStreamResponse(id, wsUrl, token, hold != null ? hold : DEFAULT_HOLD_SECONDS);
         }
@@ -650,7 +670,10 @@ public final class Protocol {
             if (q == null || q.isEmpty()) {
                 throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL, "answer missing question");
             }
-            double conf = optionalDouble(map, "confidence", 0.0);
+            Double conf = Json.asDouble(map.get("confidence"));
+            if (conf == null) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL, "missing or invalid confidence");
+            }
             Heatmap hm = null;
             if (map.containsKey("heatmap") && map.get("heatmap") != null) {
                 Map<String, Object> hmMap = Json.asMap(map.get("heatmap"));
@@ -787,7 +810,10 @@ public final class Protocol {
             Object errObj = map.get("error");
             String err = errObj == null ? null : (errObj instanceof String s ? s : Json.stringify(errObj));
             List<Answer> answers = new ArrayList<>();
-            if (map.containsKey("answers") && map.get("answers") != null) {
+            if (map.get("answers") == null && err == null) {
+                throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL, "result requires answers or error");
+            }
+            if (map.get("answers") != null) {
                 List<Object> rawAnswers = Json.asList(map.get("answers"));
                 if (rawAnswers == null) {
                     throw new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL,

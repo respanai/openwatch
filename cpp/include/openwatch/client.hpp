@@ -54,7 +54,7 @@ struct CreateStreamResponse {
     std::string id;
     std::string ws_url;
     std::string token;
-    uint64_t hold_seconds = 60;
+    double hold_seconds = DEFAULT_HOLD_SECONDS;
 
     std::string to_json() const;
 };
@@ -118,6 +118,7 @@ public:
     std::optional<uint64_t> send_image(const uint8_t* data, size_t len);
     std::optional<uint64_t> send_image(const std::vector<uint8_t>& image_bytes);
 
+    /// After ErrorCode::ResultOverflow, read again for retained results.
     /// Wait for the next typed FrameResult, or std::nullopt at clean end.
     /// Zero polls, negative waits indefinitely. A deadline raises ErrorCode::Timeout.
     /// Throws OpenWatchError if the stream failed fatally (e.g. 4001/4004 or reconnect timeout).

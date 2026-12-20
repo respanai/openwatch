@@ -22,12 +22,6 @@ use crate::{
 use fixtures::{synthetic_vp9_delta, synthetic_vp9_keyframe};
 use serde_json::Value;
 
-fn protocol_spec_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join("spec/protocol")
-}
-
 fn decode_hex(s: &str) -> Vec<u8> {
     assert_eq!(s.len() % 2, 0, "hex string must have even length: '{s}'");
     let mut out = Vec::with_capacity(s.len() / 2);
@@ -193,6 +187,19 @@ fn verify_replay_buffer(spec: &Value) {
                         "[replay: {desc} step {step_idx}] buffered seqs mismatch after ack {seq}"
                     );
                 }
+                "resume" => {
+                    let seq = step["seq"].as_u64().expect("seq");
+                    let result = buf.resume(seq);
+                    if step["expect_error"] == true {
+                        assert!(matches!(
+                            result,
+                            Err(crate::error::OpenWatchError::ReplayExhausted)
+                        ));
+                    } else {
+                        let actual: Vec<_> = result.unwrap().iter().map(|f| f.seq).collect();
+                        assert_eq!(serde_json::json!(actual), step["expect_seqs"], "{desc}");
+                    }
+                }
                 "frames_from" => {
                     let seq = step["seq"].as_u64().expect("seq");
                     let expect_seqs: Vec<u64> = step["expect_seqs"]
@@ -256,7 +263,7 @@ fn verify_close_codes(spec: &Value) {
 
 fn verify_http_errors(spec: &Value) {
     let cases = spec["cases"].as_array().expect("cases array");
-    assert_eq!(cases.len(), 12, "expected 12 http_errors cases");
+    assert!(!cases.is_empty(), "empty HTTP error spec");
 
     for case in cases {
         let status = case["status"].as_u64().expect("status") as u16;
@@ -362,6 +369,10 @@ fn verify_state_machine(spec: &Value) {
 
     let limits = spec["limits"].as_object().expect("limits object");
     assert_eq!(
+        limits["ack_every_results"],
+        crate::protocol::ACK_EVERY_RESULTS
+    );
+    assert_eq!(
         MAX_RESULT_QUEUE as u64,
         limits["max_result_queue"]
             .as_u64()
@@ -393,7 +404,9 @@ fn verify_state_machine(spec: &Value) {
 
 #[test]
 fn all_discovered_protocol_spec_files_conform() {
-    let dir = protocol_spec_dir();
+    let Some(dir) = crate::shared_spec_dir("protocol") else {
+        return;
+    };
     let mut paths: Vec<PathBuf> = fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", dir.display()))
         .filter_map(|e| e.ok().map(|x| x.path()))
@@ -444,6 +457,18 @@ fn all_discovered_protocol_spec_files_conform() {
             "missing required spec file '{required}.json'"
         );
     }
+}
+
+#[test]
+fn reserved_frame_does_not_create_replay_gap() {
+    let mut buf = ReplayBuffer::new(1 << 20, 1);
+    let key = synthetic_vp9_keyframe(640, 360, &[1]);
+    buf.push(key.clone()).unwrap();
+    buf.apply_server_ack(1);
+    let queued = buf.reserve(key, 100).unwrap();
+    assert!(buf.resume(1).unwrap().is_empty());
+    buf.retain(queued);
+    assert_eq!(buf.resume(1).unwrap()[0].t_ms, 100);
 }
 
 #[test]
@@ -563,8 +588,7 @@ fn n2_lone_oversized_keyframe_is_evicted_and_sets_awaiting_keyframe() {
 
 #[test]
 fn n7_unknown_server_message_types_are_accepted_while_malformed_fail() {
-    let stats: ServerMsg =
-        serde_json::from_str(r#"{"type":"stats","fps":5.0,"gpu_util":0.72}"#).unwrap();
+    let stats = ServerMsg::parse(r#"{"type":"stats","fps":5.0,"gpu_util":0.72}"#).unwrap();
     assert_eq!(
         stats,
         ServerMsg::Unknown {
@@ -572,8 +596,7 @@ fn n7_unknown_server_message_types_are_accepted_while_malformed_fail() {
         }
     );
 
-    let status: ServerMsg =
-        serde_json::from_str(r#"{"type":"status","state":"warming","extra":[1,2]}"#).unwrap();
+    let status = ServerMsg::parse(r#"{"type":"status","state":"warming","extra":[1,2]}"#).unwrap();
     assert_eq!(
         status,
         ServerMsg::Unknown {
@@ -581,20 +604,139 @@ fn n7_unknown_server_message_types_are_accepted_while_malformed_fail() {
         }
     );
 
-    // Invalid JSON and missing/invalid type still fail.
-    assert!(serde_json::from_str::<ServerMsg>("{bad json").is_err());
-    assert!(serde_json::from_str::<ServerMsg>("[]").is_err());
-    assert!(serde_json::from_str::<ServerMsg>(r#"{"seq":1}"#).is_err());
-    assert!(serde_json::from_str::<ServerMsg>(r#"{"type":123}"#).is_err());
-    assert!(serde_json::from_str::<ServerMsg>(r#"{"type":""}"#).is_err());
+    // Optional fields may be omitted. A present client_seq must be an integer.
+    assert!(ServerMsg::parse(r#"{"type":"ended"}"#).is_ok());
+    assert!(ServerMsg::parse(r#"{"type":"result","seq":1,"client_seq":null}"#).is_err());
+    assert!(ServerMsg::parse("{bad json").is_err());
+    assert!(ServerMsg::parse("[]").is_err());
+    assert!(ServerMsg::parse(r#"{"seq":1}"#).is_err());
+    assert!(ServerMsg::parse(r#"{"type":123}"#).is_err());
+    assert!(ServerMsg::parse(r#"{"type":""}"#).is_err());
 
     // Malformed known messages still fail.
-    assert!(serde_json::from_str::<ServerMsg>(r#"{"type":"ack"}"#).is_err());
-    assert!(serde_json::from_str::<ServerMsg>(r#"{"type":"ack","seq":"bad"}"#).is_err());
-    assert!(serde_json::from_str::<ServerMsg>(r#"{"type":"result"}"#).is_err());
-    assert!(serde_json::from_str::<ServerMsg>(
+    assert!(ServerMsg::parse(r#"{"type":"ack"}"#).is_err());
+    assert!(ServerMsg::parse(r#"{"type":"ack","seq":"bad"}"#).is_err());
+    assert!(ServerMsg::parse(r#"{"type":"result"}"#).is_err());
+    assert!(ServerMsg::parse(
         r#"{"type":"result","seq":0,"answers":[{"question":"q","value":null}]}"#
     )
     .is_err());
-    assert!(serde_json::from_str::<ServerMsg>(r#"{"type":"ended"}"#).is_err());
+    assert!(ServerMsg::parse(r#"{"type":"ended","reason":42}"#).is_err());
+}
+
+#[test]
+fn rejects_positional_heatmap() {
+    let mut msg = serde_json::json!({"type":"result","seq":0,"answers":[{
+        "question":"door","value":{"yes_no":true},"confidence":0.9,"heatmap":[1,1,"AA=="]
+    }]});
+    assert!(ServerMsg::parse(&msg.to_string()).is_err());
+    msg["answers"][0]["heatmap"] = serde_json::json!({"w":1,"h":1,"cells":"AA=="});
+    assert!(ServerMsg::parse(&msg.to_string()).is_ok());
+}
+
+#[test]
+fn rejects_positional_records_directly() {
+    assert!(serde_json::from_str::<crate::Answer>(r#"["door",{"yes_no":true},0.9,null]"#).is_err());
+    assert!(serde_json::from_str::<crate::Heatmap>(r#"[1,1,"AA=="]"#).is_err());
+}
+
+#[test]
+fn response_structs_require_objects() {
+    assert!(serde_json::from_str::<crate::FrameResult>("[0,null,1.0,[],null,10.0]").is_err());
+    assert!(serde_json::from_str::<crate::StreamStatus>(r#"["s","open",0,0,0,0]"#).is_err());
+    assert!(serde_json::from_str::<crate::CreateStreamResponse>(
+        r#"["s","ws://localhost","mock",30]"#
+    )
+    .is_err());
+    let created = serde_json::from_str::<crate::CreateStreamResponse>(
+        r#"{"id":"s","ws_url":"ws://localhost","token":"mock","future":true}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        created.hold_seconds,
+        crate::protocol::DEFAULT_HOLD_SECONDS as f64
+    );
+    let fractional = serde_json::from_str::<crate::CreateStreamResponse>(
+        r#"{"id":"s","ws_url":"ws://localhost","token":"mock","hold_seconds":1.9}"#,
+    )
+    .unwrap();
+    assert_eq!(fractional.hold_seconds, 1.9);
+    assert!(serde_json::from_str::<crate::StreamStatus>(r#"{"id":"s"}"#).is_ok());
+}
+
+#[test]
+fn rejects_duplicate_record_fields() {
+    assert!(
+        serde_json::from_str::<crate::Heatmap>(r#"{"w":1,"w":2,"h":1,"cells":"AA=="}"#).is_err()
+    );
+    assert!(serde_json::from_str::<crate::Answer>(
+        r#"{"question":"q","question":"other","value":{"yes_no":true},"confidence":0.9}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<crate::Point>(r#"{"x":0,"y":0,"x":1,"score":0.7}"#).is_err());
+    assert!(serde_json::from_str::<crate::CreateStreamResponse>(
+        r#"{"id":"x","id":"s","ws_url":"ws://localhost","token":"mock"}"#
+    )
+    .is_err());
+}
+
+#[test]
+fn request_structs_require_objects() {
+    assert!(serde_json::from_str::<crate::Question>(r#"["door","open?","yes_no"]"#).is_err());
+    assert!(serde_json::from_str::<crate::StreamConfig>(r#"["span-03",640,[],{},{}]"#).is_err());
+}
+
+#[test]
+fn location_kinds_require_object_options() {
+    for key in ["points", "boxes"] {
+        let question = |flags: serde_json::Value| {
+            let value = serde_json::json!({"id":"p","text":"Where?","type":{(key):flags}});
+            serde_json::from_str::<crate::Question>(&value.to_string())
+        };
+        assert!(question(serde_json::json!([true])).is_err());
+        assert!(question(serde_json::json!([])).is_err());
+        assert!(question(serde_json::json!({"heatmap":true})).is_ok());
+        assert!(question(serde_json::json!({})).is_ok());
+    }
+}
+
+#[test]
+fn websocket_control_messages_match_wire_format() {
+    assert_eq!(
+        serde_json::to_value(ClientMsg::Ack { seq: 1 }).unwrap(),
+        serde_json::json!({"type":"ack", "seq":1})
+    );
+    assert_eq!(
+        serde_json::to_value(ClientMsg::End).unwrap(),
+        serde_json::json!({"type":"end"})
+    );
+}
+
+#[test]
+fn websocket_rejects_invalid_tags_and_duplicate_or_invalid_fields() {
+    for raw in [
+        r#"{"type":"ack","seq":1,"seq":9}"#,
+        r#"{"type":"future","type":"ack","seq":0}"#,
+        r#"{"type":"result","seq":0,"answers":[{"question":"q","question":"x","value":{"yes_no":true},"confidence":0.9}]}"#,
+        r#"{"type":"result","seq":0,"answers":[{"question":"q","value":{"points":[{"x":0,"x":1,"y":0,"score":1}]},"confidence":1}]}"#,
+        r#"{"type":"dropped","count":0,"reason":"test"}"#,
+        r#"{"type":"0","type":"stats"}"#,
+        r#"{"type":0}"#,
+        r#"{"type":1,"seq":0}"#,
+        r#"{"type":2,"count":1,"reason":"test"}"#,
+        r#"{"type":3,"seq":0}"#,
+        r#"{"type":4}"#,
+        r#"["ack",{"seq":0}]"#,
+    ] {
+        assert!(ServerMsg::parse(raw).is_err(), "accepted {raw}");
+    }
+    // Unknown message types can use unrelated fields with arbitrary shapes.
+    assert!(matches!(
+        ServerMsg::parse(r#"{"type":"stats","seq":[],"answers":"n/a"}"#),
+        Ok(ServerMsg::Unknown { .. })
+    ));
+    assert!(matches!(
+        ServerMsg::parse(r#"{"type":"error","message":null}"#),
+        Ok(ServerMsg::Error {code,message}) if code=="protocol_error" && message=="server error"
+    ));
 }

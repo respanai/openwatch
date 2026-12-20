@@ -1,4 +1,4 @@
-use super::{pack_vp9, BTreeMap, Instant, OpenWatchError, ReplayBuffer, Result};
+use super::{BTreeMap, BufferedFrame, Instant, OpenWatchError, ReplayBuffer, Result};
 
 pub(super) struct SendLog {
     pub(super) replay: ReplayBuffer,
@@ -28,7 +28,7 @@ impl SendLog {
         }
     }
 
-    pub(super) fn vp9(&mut self, bytes: Vec<u8>, timestamp: Option<u64>) -> Result<(u64, Vec<u8>)> {
+    pub(super) fn vp9(&mut self, bytes: Vec<u8>, timestamp: Option<u64>) -> Result<BufferedFrame> {
         if self.next_image != 0 {
             return Err(Self::mixed_input());
         }
@@ -42,11 +42,13 @@ impl SendLog {
                 "t_ms must strictly increase".into(),
             ));
         }
-        let seq = self.replay.next_seq();
-        let encoded = pack_vp9(seq, &bytes, ms);
-        self.replay.push_at(bytes, ms)?;
-        self.record(seq, ms);
-        Ok((seq, encoded))
+        let frame = self.replay.reserve(bytes, ms)?;
+        self.record(frame.seq, ms);
+        Ok(frame)
+    }
+
+    pub(super) fn has_pending(&self, attempted_images: u64, image_write_failed: bool) -> bool {
+        image_write_failed || self.next_image > attempted_images || self.replay.has_pending()
     }
 
     pub(super) fn image(&mut self) -> Result<u64> {
@@ -59,6 +61,11 @@ impl SendLog {
         Ok(seq)
     }
 
+    pub(super) fn finish(&mut self) {
+        self.replay.clear_frames();
+        self.times.clear();
+    }
+
     pub(super) fn result_time(&self, input: u64) -> f64 {
         self.times
             .get(&input)
@@ -69,5 +76,19 @@ impl SendLog {
 
     fn mixed_input() -> OpenWatchError {
         OpenWatchError::InvalidConfig("cannot mix images and VP9 on one stream".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attempted_image_is_pending_when_the_write_failed() {
+        let mut log = SendLog::new(ReplayBuffer::with_defaults());
+        assert_eq!(log.image().unwrap(), 0);
+        assert!(log.has_pending(0, false));
+        assert!(log.has_pending(1, true));
+        assert!(!log.has_pending(1, false));
     }
 }

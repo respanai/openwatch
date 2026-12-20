@@ -10,15 +10,27 @@ export function attachWsUrl(
   imageElapsedMs = 0,
 ): string {
   const url = new URL(wsUrl);
-  url.searchParams.set("token", token);
-  url.searchParams.set("ack", String(ack));
+  // Mutating url.searchParams would also re-encode opaque routing values.
+  const routing = url.search
+    .slice(1)
+    .split("&")
+    .filter((part) => {
+      if (!part) return false;
+      const raw = part.split("=", 1)[0]!;
+      try {
+        return !["token", "ack", "image_base", "image_elapsed_ms"].includes(
+          decodeURIComponent(raw),
+        );
+      } catch {
+        return true;
+      }
+    });
+  const session = new URLSearchParams({ token, ack: String(ack) });
   if (imageBase > 0) {
-    url.searchParams.set("image_base", String(imageBase));
-    url.searchParams.set("image_elapsed_ms", String(imageElapsedMs));
-  } else {
-    url.searchParams.delete("image_base");
-    url.searchParams.delete("image_elapsed_ms");
+    session.set("image_base", String(imageBase));
+    session.set("image_elapsed_ms", String(imageElapsedMs));
   }
+  url.search = "?" + [...routing, session.toString()].join("&");
   return url.toString();
 }
 
@@ -54,20 +66,29 @@ function extractFatalHandshakeError(event: Event): OpenWatchError | null {
     )?.[1],
   );
   const code = fatalUpgradeCodes.get(status);
-  return code
-    ? new OpenWatchError(message || "WebSocket handshake HTTP " + status, code, status)
-    : null;
+  return code ? new OpenWatchError("WebSocket handshake HTTP " + status, code, status) : null;
 }
 
 export function backoffMs(attempt: number): number {
   return Math.min(200 * 2 ** (attempt - 1), 3000);
 }
 
+class PeerClosedBeforeAck extends OpenWatchError {}
+
+function createSocket(url: string): WebSocket {
+  try {
+    return new WebSocket(url);
+  } catch {
+    // Browser constructor errors can echo the signed attachment URL.
+    throw new OpenWatchError("WebSocket connect failed", "transport_error", undefined, true);
+  }
+}
+
 export function openWebSocketAndAwaitAck<T>(
   url: string,
   timeoutMs: number,
-  attach: (socket: WebSocket, ack: number) => T,
-  ws = new WebSocket(url),
+  attach: (socket: WebSocket, ack: number) => T | Promise<T>,
+  ws = createSocket(url),
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -126,16 +147,22 @@ export function openWebSocketAndAwaitAck<T>(
         if (settled) return;
         // Bind the stream synchronously. A second frame may arrive before the next microtask.
         cleanup();
-        try {
-          const attached = attach(ws, initialAck);
-          settled = true;
-          resolve(attached);
-        } catch (err) {
+        const rejectAttach = (err: unknown) =>
           fail(
             err instanceof OpenWatchError
               ? err
               : new OpenWatchError(String(err), "transport_error", undefined, true),
           );
+        try {
+          // Keep ownership until asynchronous replay has also succeeded.
+          const attached = attach(ws, initialAck);
+          if (attached instanceof Promise) {
+            attached.then(resolve, rejectAttach);
+          } else {
+            resolve(attached);
+          }
+        } catch (err) {
+          rejectAttach(err);
         }
       } else if (msg.type === "ended") {
         fail(new OpenWatchError("stream closed before initial ack", "closed"));
@@ -162,7 +189,7 @@ export function openWebSocketAndAwaitAck<T>(
       }
       const action = classifyCloseCode(event.code);
       if (action === "clean_end") {
-        fail(new OpenWatchError(event.reason || "stream closed before initial ack", "closed"));
+        fail(new PeerClosedBeforeAck(event.reason || "stream closed before initial ack", "closed"));
         return;
       }
       if (action === "reconnect") {
@@ -195,10 +222,11 @@ export function openWebSocketAndAwaitAck<T>(
 /** Retain the first drop's deadline until the stream advances or stays attached for a hold window. */
 export class ReconnectController {
   private deadline: number | null = null;
-  private attached = Date.now();
+  private attached = performance.now();
+  private attempt = 0;
   private clientAck = 0;
   private serverAck = 0;
-  private pending: WebSocket | null = null;
+  #pending: WebSocket | null = null;
   private readonly abort = new AbortController();
 
   constructor(
@@ -213,11 +241,11 @@ export class ReconnectController {
   cancel(): void {
     this.abort.abort();
     try {
-      this.pending?.close(1000);
+      this.#pending?.close(1000);
     } catch {
       /* Queue shutdown must still complete. */
     }
-    this.pending = null;
+    this.#pending = null;
   }
 
   private delay(ms: number): Promise<void> {
@@ -227,33 +255,47 @@ export class ReconnectController {
         this.abort.signal.removeEventListener("abort", done);
         resolve();
       };
-      const timer = setTimeout(done, ms);
+      const timer = setTimeout(done, Math.ceil(ms));
       this.abort.signal.addEventListener("abort", done, { once: true });
     });
+  }
+
+  deadlineFor(dropTime: number): number {
+    return this.deadline === null || dropTime - this.attached >= this.holdMs
+      ? dropTime + this.holdMs
+      : this.deadline;
   }
 
   async resume(
     client: number,
     server: number,
     url: () => string,
-    attach: (ws: WebSocket, ack: number) => void,
-  ): Promise<boolean> {
-    const now = Date.now();
-    if (this.deadline === null || now - this.attached >= this.holdMs) {
-      this.deadline = now + this.holdMs;
+    attach: (ws: WebSocket, ack: number) => void | Promise<void>,
+    dropTime = performance.now(),
+  ): Promise<boolean | "peer_closed"> {
+    const deadline = this.deadlineFor(dropTime);
+    if (this.deadline !== deadline) {
+      this.deadline = deadline;
+      this.attempt = 0;
       this.clientAck = client;
       this.serverAck = server;
     }
-    const deadline = this.deadline;
-    for (let attempt = 1; !this.abort.signal.aborted && Date.now() < deadline; attempt++) {
-      await this.delay(Math.min(backoffMs(attempt), deadline - Date.now()));
+    while (!this.abort.signal.aborted && performance.now() < deadline) {
+      this.attempt++;
+      // Timers can wake before the monotonic clock reaches the scheduled instant.
+      const retryAt = Math.min(deadline, performance.now() + backoffMs(this.attempt));
+      while (!this.abort.signal.aborted) {
+        const wait = retryAt - performance.now();
+        if (wait <= 0) break;
+        await this.delay(wait);
+      }
       if (this.abort.signal.aborted) return false;
-      const remaining = deadline - Date.now();
+      const remaining = deadline - performance.now();
       if (remaining <= 0) break;
       const target = url();
       try {
-        const socket = new WebSocket(target);
-        this.pending = socket;
+        const socket = createSocket(target);
+        this.#pending = socket;
         await openWebSocketAndAwaitAck(
           target,
           Math.min(this.timeoutMs, remaining),
@@ -262,20 +304,22 @@ export class ReconnectController {
               ws.close(1000);
               return;
             }
-            attach(ws, ack);
-            this.attached = Date.now();
-            this.progress(client, ack);
+            return Promise.resolve(attach(ws, ack)).then(() => {
+              this.attached = performance.now();
+              this.progress(client, ack);
+            });
           },
           socket,
         );
         return !this.abort.signal.aborted;
       } catch (err) {
         if (err instanceof OpenWatchError) {
+          if (err instanceof PeerClosedBeforeAck) return "peer_closed";
           if (err.code === "closed") return false;
           if (!err.retryable) throw err;
         }
       } finally {
-        this.pending = null;
+        this.#pending = null;
       }
     }
     if (this.abort.signal.aborted) return false;
