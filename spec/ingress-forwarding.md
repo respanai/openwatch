@@ -76,7 +76,11 @@ SPS/PPS or VPS/SPS/PPS. Access units arrive in decode order, so the decoder
 can see reordered presentation timestamps. Preserve state across chunks.
 For fMP4, install the init segment before consuming fragments. On discontinuity,
 flush the old decoder safely and require usable configuration and a fresh
-random access point. Reject gaps, bad sizes and invalid headers explicitly.
+random access point. A discontinuity on an init segment (flags 6) starts a
+new timeline for the following media. Retain that reset across the init
+segment even when the next media unit has flags 0. Preserve the last
+outgoing timestamp as the lower bound for the new timeline. Reject input
+index gaps, bad sizes and invalid headers explicitly.
 
 ## 3. Separate input flow control from model results
 
