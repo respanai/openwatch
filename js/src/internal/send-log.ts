@@ -1,8 +1,10 @@
 import { OpenWatchError } from "../error.js";
+import { ImageResend } from "./image-resend.js";
 import { DEFAULT_MAX_BUFFER_FRAMES, type Vp9Delivery, Vp9ReplayBuffer } from "../vp9.js";
 
 export class SendLog {
   readonly replay = new Vp9ReplayBuffer();
+  readonly images = new ImageResend();
   private nextImageSeq = 0;
   private readonly startedAt = performance.now();
   private readonly timestamps = new Map<number, number>();
@@ -36,10 +38,6 @@ export class SendLog {
     const seq = this.nextImageSeq++;
     this.recordTime(seq, this.elapsedMs());
     return seq;
-  }
-
-  attemptedImages(queued: number): number {
-    return this.nextImageSeq - queued;
   }
 
   finish(): void {
