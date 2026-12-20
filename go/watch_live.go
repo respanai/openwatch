@@ -29,7 +29,7 @@ func (c *Client) watchCompressed(ctx context.Context, encoding string, next func
 		return err
 	}
 	defer c.discardStream(created.ID)
-	addr, err := buildWSAttachURL(created.WSURL, created.Token, 0, 0, 0)
+	addr, err := buildWSAttachURL(created.WSURL, created.Token, 0, nil, 0)
 	if err != nil {
 		return err
 	}
