@@ -60,12 +60,17 @@ SDK reconnect attempts start after 200 ms. The delay doubles up to 3 seconds and
 
 The first accepted input fixes the stream mode. Sending encoded images and raw VP9 on the same stream is invalid. A rejected input consumes no sequence number.
 
-On transparent reconnects, `image_elapsed_ms` carries the elapsed time and `image_base` counts previous image send attempts,
-including skipped images and excluding queued images still awaiting their first
-send. The receiver adds this offset to the new socket's input indices. A retained
-explicit bridge already tracks its own input count. Older gateways can restart
-at zero. Replayed results from a previous attachment and direct VP9 results may
-lack `client_seq`. Image input is not replayed.
+Each SDK keeps the images it sent that have no result yet, up to 256 images and
+32 MiB (the oldest go first). A result naming `client_seq` k answers every image up to
+k: results come in input order, so an earlier image without one was dropped. On a
+transparent reconnect, `image_base` names the oldest image kept (or the number sent,
+if every one was answered), even when it is 0, and `image_elapsed_ms` carries the
+elapsed time. The SDK then resends the kept images in order before any new one. The
+gateway skips the ones it already received and encodes the ones lost with the old
+socket. A result for an image already answered, which an older gateway can send, is
+acknowledged but not delivered. The [image resend cases](../../spec/protocol/image_resend.json)
+pin this down for every SDK. Replayed results from a previous attachment and direct
+VP9 results may lack `client_seq`.
 
 After sending `end`, read through all queued results. An abnormal WebSocket
 closure before `ended` surfaces as a terminal transport error after those results.

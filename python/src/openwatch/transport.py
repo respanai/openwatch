@@ -61,7 +61,7 @@ class StreamCredentials(dict[str, Any]):
         self._url = url
         self._token = token
 
-    def attach_url(self, ack: int, image_base: int = 0, image_elapsed_ms: int = 0) -> str:
+    def attach_url(self, ack: int, image_base: int | None = None, image_elapsed_ms: int = 0) -> str:
         return build_ws_attach_url(self._url, self._token, ack, image_base, image_elapsed_ms)
 
     def __repr__(self) -> str:
@@ -69,7 +69,7 @@ class StreamCredentials(dict[str, Any]):
 
 
 def build_ws_attach_url(
-    ws_url: str, token: str, ack: int, image_base: int = 0, image_elapsed_ms: int = 0
+    ws_url: str, token: str, ack: int, image_base: int | None = None, image_elapsed_ms: int = 0
 ) -> str:
     parts = urlsplit(ws_url)
     if parts.scheme not in ("ws", "wss"):
@@ -82,7 +82,9 @@ def build_ws_attach_url(
         if part and unquote(part.partition("=")[0]) not in reserved
     ]
     session = [("token", token), ("ack", str(ack))]
-    if image_base:
+    # An image stream always names its base, 0 included: the gateway then knows the images
+    # that follow may be ones it already received.
+    if image_base is not None:
         session.extend(
             [("image_base", str(image_base)), ("image_elapsed_ms", str(image_elapsed_ms))]
         )

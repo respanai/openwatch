@@ -746,7 +746,7 @@ async def test_close_cancels_stalled_reattach(pending: bool) -> None:
 
 
 @pytest.mark.asyncio
-async def test_image_reconnect_counts_attempts_independently_of_ack() -> None:
+async def test_image_reconnect_resends_the_unanswered_image() -> None:
     resume = asyncio.Event()
     state = MockServerState(image_mode=True, drop_once_after_seq=0, resume_reconnect_event=resume)
     async with (
@@ -760,11 +760,12 @@ async def test_image_reconnect_counts_attempts_independently_of_ack() -> None:
         await asyncio.wait_for(state.reattach_event.wait(), timeout=3)
         assert await stream.send_image(b"second") == 1
         resume.set()
-        result = await stream.receive(wait_s=5)
-        assert result is not None
-        assert result["seq"] == 1
-        assert state.image_bases == [None, "1"]
-        assert state.received_images == [b"first", b"second"]
+        results = [await stream.receive(wait_s=5) for _ in range(2)]
+        # "first", lost with the socket, is answered now, then "second".
+        assert [r["seq"] for r in results if r is not None] == [0, 1]
+        # "first" had no result: the reattach names it and resends it before "second".
+        assert state.image_bases == [None, "0"]
+        assert state.received_images == [b"first", b"first", b"second"]
 
 
 @pytest.mark.asyncio

@@ -318,6 +318,11 @@ class Stream:
             return
 
         seq = int(message["seq"])
+        client_seq = message.get("client_seq")
+        if client_seq is not None and not self._log.images.answered(client_seq):
+            # An image resent after a reconnect, answered twice by an older gateway.
+            self._log.replay.record_result_received(seq)
+            return
         t = self._log.result_time(message.get("client_seq", seq))
         result = frame_result(message, t)
         try:
@@ -378,7 +383,7 @@ class Stream:
         def __init__(self, stream: Stream) -> None:
             self.stream = stream
             self.retry = ReconnectController(stream._created.hold_seconds)
-            self.ack_cursor = self.image_base = 0
+            self.ack_cursor = 0
             # Delivery may finish several batches before the socket writer runs.
             self.ack_batches: deque[int] = deque(maxlen=MAX_RESULT_QUEUE // ACK_EVERY_RESULTS)
             self.ack_due = asyncio.Event()
@@ -412,7 +417,7 @@ class Stream:
 
                 url = self.stream._created.attach_url(
                     self.stream._log.replay.client_ack,
-                    self.image_base,
+                    self.stream._log.images.image_base(),
                     self.stream._log.elapsed_ms(),
                 )
                 try:
@@ -472,7 +477,7 @@ class Stream:
                     if new_ws is not None:
                         ws = new_ws
                     if stream._closed and (
-                        self.image_write_failed or stream._log.has_pending(self.image_base)
+                        self.image_write_failed or stream._log.has_pending(stream._log.images.sent)
                     ):
                         raise OpenWatchError("closed with undelivered frames", code="transport")
                     if new_ws is None or stream._closed:
@@ -598,7 +603,9 @@ class Stream:
             return await self.stream._take_cmd()
 
         def _require_delivered(self) -> None:
-            if self.image_write_failed or self.stream._log.has_pending(self.image_base):
+            if self.image_write_failed or self.stream._log.has_pending(
+                self.stream._log.images.sent
+            ):
                 raise OpenWatchError("closed with undelivered frames", code="transport")
 
         async def _replay(
@@ -607,6 +614,9 @@ class Stream:
             async with asyncio.timeout(deadline - time.monotonic()):
                 for frame in frames:
                     await ws.send_bytes(pack_frame(frame.seq, frame.vp9, frame.t_ms))
+                # From the image_base the attach named: the gateway skips those it received.
+                for image in self.stream._log.images.unanswered():
+                    await ws.send_bytes(image)
             self.image_write_failed = False
             self.retry.attached(ack)
             if not self.stream._closed:
@@ -700,7 +710,7 @@ class Stream:
                                 self.stream._log.replay.retain(cmd)
                                 payload = pack_frame(cmd.seq, cmd.vp9, cmd.t_ms)
                             else:
-                                self.image_base += 1
+                                self.stream._log.images.record_sent(cmd.encoded)
                                 payload = cmd.encoded
                             try:
                                 await ws.send_bytes(payload)
