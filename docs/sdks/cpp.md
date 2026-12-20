@@ -1,11 +1,13 @@
 # OpenWatch C++17 SDK
 
-100% pure native C++17 SDK for the OpenWatch Span-03 protocol v2 real-time video perception API. No external runtime or cross-language bridge required — just CMake, a C++17 compiler, and OpenSSL.
+For files and RTSP cameras, try [`client.watch()` with OpenWatch Media](../quickstart.md#c) in the development checkout. The published alpha.8 package uses the lower-level stream API.
+
+C++17 SDK for the OpenWatch Span-03 protocol v2 real-time video perception API. Build with CMake, a C++17 compiler, OpenSSL and libcurl 7.62 or newer.
 
 For RTSP cameras or files, see the [VP9 source guide](../guides/vp9-source.md)
-for the optional native GStreamer worker and FFmpeg fallback.
+for the shared native GStreamer worker and FFmpeg fallback.
 
-Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.7) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
+See [runtime setup](../guides/vp9-source.md#install-openwatch-media) for automatic installation, supported platforms and offline builds. The development SDK forwards original video files by default. Compressed live forwarding requires gateway support.
 
 ## Features
 

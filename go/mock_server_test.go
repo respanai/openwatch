@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -165,6 +166,159 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		cfg.Metadata = meta
 		return cfg
 	}
+
+	t.Run("watch_video", func(t *testing.T) {
+		path := os.Getenv("OPENWATCH_WATCH_VIDEO")
+		if path == "" {
+			t.Skip("set OPENWATCH_WATCH_VIDEO to media/packaging/test.mp4")
+		}
+		c := newClient(t)
+		var count uint64
+		err := c.Watch(context.Background(), path, scenarioCfg("normal", nil), func(result *openwatch.FrameResult) error {
+			if result.Seq != count || result.T != float64(count)/5 || len(result.Answers) == 0 {
+				t.Fatalf("unexpected result: %+v", result)
+			}
+			count++
+			return nil
+		})
+		if err != nil || count != 5 {
+			t.Fatalf("Watch returned %d results: %v", count, err)
+		}
+		stop := errors.New("stop")
+		err = c.Watch(context.Background(), path, scenarioCfg("normal", nil), func(*openwatch.FrameResult) error { return stop })
+		if !errors.Is(err, stop) {
+			t.Fatalf("Watch: %v", err)
+		}
+	})
+
+	t.Run("watch_sources", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		c := newClient(t)
+		for name, n := range map[string]int{"live.ts": 2, "photo.jpg": 1, "camera.mjpg": 2, "clip.mp4": 5, "live.m3u8": 2, "init.m3u8": 2, "master.m3u8": 2} {
+			count := 0
+			err := c.Watch(ctx, ms.url+"/source/"+name, scenarioCfg("normal", nil), func(result *openwatch.FrameResult) error {
+				if result.Seq != uint64(count) || len(result.Answers) == 0 {
+					t.Fatalf("%s: invalid result: %+v", name, result)
+				}
+				count++
+				return nil
+			})
+			if err != nil || count != n {
+				t.Errorf("%s: got %d results, err=%v", name, count, err)
+			}
+		}
+		large := scenarioCfg("normal", nil)
+		large.Model = "mock:large"
+		received := 0
+		if err := c.Watch(ctx, ms.url+"/source/clip.mp4", large, func(*openwatch.FrameResult) error { received++; return nil }); err != nil || received != 5 {
+			t.Errorf("HTTP 413 fallback got %d results: %v", received, err)
+		}
+		legacy := scenarioCfg("normal", nil)
+		legacy.Model = "mock:legacy"
+		if err := c.Watch(ctx, ms.url+"/source/live.m3u8", legacy, func(*openwatch.FrameResult) error { t.Fatal("sent compressed packet without negotiation"); return nil }); !errors.Is(err, openwatch.ErrProtocol) {
+			t.Fatalf("legacy gateway: %v", err)
+		}
+		path := os.Getenv("OPENWATCH_WATCH_VIDEO")
+		if path == "" {
+			return
+		}
+		for _, model := range []string{"mock:truncated", "mock:error", "mock:large"} {
+			cfg := scenarioCfg("normal", nil)
+			cfg.Model = model
+			count := 0
+			err := c.Watch(ctx, path, cfg, func(*openwatch.FrameResult) error { count++; return nil })
+			if count != 5 || (err == nil) != (model == "mock:large") {
+				t.Errorf("%s: got %d results, err=%v", model, count, err)
+			}
+		}
+	})
+
+	t.Run("watch_delayed_result", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		cfg := scenarioCfg("normal", nil)
+		cfg.Model = "mock:delayed"
+		stop := errors.New("stop")
+		err := newClient(t).Watch(ctx, ms.url+"/source/stalled.ts", cfg, func(*openwatch.FrameResult) error { return stop })
+		if !errors.Is(err, stop) {
+			t.Fatalf("result blocked by pending input: %v", err)
+		}
+	})
+
+	t.Run("watch_images", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		c := newClient(t)
+		cfg := scenarioCfg("normal", nil)
+		images := []string{"GIF89aFixture", "BMFixture", "II*\x00Fixture", "MM\x00*Fixture", "\x00\x00\x00\x18ftypavif", "\x00\x00\x00\x18ftypheic", "RIFFxxxxWEBP", "\x89PNG\r\n\x1a\n"}
+		sent, received := 0, 0
+		err := c.WatchImages(ctx, func() ([]byte, error) {
+			if sent != received {
+				t.Fatal("requested another image before result")
+			}
+			if sent == len(images) {
+				return nil, io.EOF
+			}
+			sent++
+			return []byte(images[sent-1]), nil
+		}, cfg, func(*openwatch.FrameResult) error { received++; return nil })
+		if err != nil || received != len(images) {
+			t.Fatalf("received %d: %v", received, err)
+		}
+		gif := filepath.Join(t.TempDir(), "animation.bin")
+		if err = os.WriteFile(gif, []byte(images[0]), 0600); err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		err = c.Watch(ctx, gif, cfg, func(*openwatch.FrameResult) error { count++; return nil })
+		if err != nil || count != 5 {
+			t.Fatalf("GIF did not use video upload: %d results: %v", count, err)
+		}
+	})
+
+	t.Run("watch_media", func(t *testing.T) {
+		if os.Getenv("OPENWATCH_RTSP_TEST") != "1" {
+			t.Skip("requires GStreamer capture worker")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		c := newClient(t)
+		resp, err := http.Get(ms.url + "/source/rtsp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		url, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, codec := range []string{"h264", "h265", "mjpeg"} {
+			count := 0
+			err := c.Watch(ctx, strings.Replace(string(url), "/h264", "/"+codec, 1), scenarioCfg("normal", nil), func(*openwatch.FrameResult) error { count++; return nil })
+			if err != nil || count != 2 {
+				t.Errorf("%s: got %d results, err=%v", codec, count, err)
+			}
+		}
+		stop := errors.New("received local camera frame")
+		err = c.WatchWithOptions(ctx, string(url), scenarioCfg("normal", nil), openwatch.WatchOptions{EncodeLocally: true}, func(*openwatch.FrameResult) error { return stop })
+		if !errors.Is(err, stop) {
+			t.Fatalf("local camera VP9: %v", err)
+		}
+		if path := os.Getenv("OPENWATCH_WATCH_VIDEO"); path != "" {
+			count := 0
+			err := c.WatchWithOptions(ctx, path, scenarioCfg("normal", nil), openwatch.WatchOptions{EncodeLocally: true}, func(result *openwatch.FrameResult) error {
+				if result.T != float64(count)/5 {
+					t.Errorf("expected sample %d, got t=%f", count, result.T)
+				}
+				count++
+				return nil
+			})
+			if err != nil || count != 5 {
+				t.Errorf("local VP9: got %d results, err=%v", count, err)
+			}
+		}
+	})
 
 	t.Run("cancel_stalled_drain", func(t *testing.T) {
 		stream, err := newClient(t).Connect(context.Background(), scenarioCfg("stall_during_drain", nil), nil)

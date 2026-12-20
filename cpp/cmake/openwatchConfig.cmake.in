@@ -3,6 +3,7 @@
 include(CMakeFindDependencyMacro)
 
 find_dependency(Threads)
+find_dependency(CURL 7.62)
 find_dependency(OpenSSL)
 find_dependency(ixwebsocket CONFIG)
 

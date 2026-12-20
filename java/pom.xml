@@ -10,7 +10,7 @@
     <packaging>jar</packaging>
 
     <name>OpenWatch Java SDK</name>
-    <description>100% pure Java 17+ SDK for OpenWatch Span-03 v2 with zero external runtime dependencies and zero native libraries.</description>
+    <description>Java 17+ SDK for OpenWatch Span-03 v2 with managed media capture and optional local VP9 encoding.</description>
     <url>https://openwatch.dev</url>
 
     <licenses>

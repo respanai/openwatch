@@ -9,7 +9,7 @@
  * // app/api/span03/[...path]/route.ts
  * import { createOpenWatchProxy } from "openwatch/next";
  *
- * export const { GET, POST, DELETE } = createOpenWatchProxy({
+ * export const { GET, POST, PUT, DELETE } = createOpenWatchProxy({
  *   authorize: async (request) => Boolean(await getSession(request)),
  * });
  * ```
@@ -49,7 +49,7 @@ export interface OpenWatchProxyOptions {
    * Without it the API path is found by its `/v1/` or `/healthz` suffix.
    */
   prefix?: string;
-  /** Largest request body forwarded for JSON, in bytes. Default 16 MiB. */
+  /** Largest request body or upload part forwarded, in bytes. Default 16 MiB. */
   maxBodyBytes?: number;
   /** Upstream connect/header timeout in seconds. Default 120. */
   timeout?: number;
@@ -67,15 +67,20 @@ export type RouteHandler = (request: Request, context?: RouteContext) => Promise
 export interface OpenWatchProxy {
   GET: RouteHandler;
   POST: RouteHandler;
+  PUT: RouteHandler;
   DELETE: RouteHandler;
-  /** Handles any method; the same function as `GET`, `POST`, and `DELETE`. */
+  /** Handles any method; the same function as `GET`, `POST`, `PUT`, and `DELETE`. */
   handle: RouteHandler;
 }
 
 const STREAM_ID = "[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}";
 
-/** Endpoints the proxy forwards, with the methods each allows (Span-03 `/v1/streams` contract). */
+/** Endpoints the proxy forwards, with the methods each allows. */
 const ROUTES: readonly [RegExp, readonly string[]][] = [
+  [/^v1\/videos(?:\/uploads)?$/, ["POST"]],
+  [/^v1\/videos\/uploads\/[a-zA-Z0-9_-]{1,128}\/parts\/[1-9]\d{0,4}$/, ["PUT"]],
+  [/^v1\/videos\/uploads\/[a-zA-Z0-9_-]{1,128}:complete$/, ["POST"]],
+  [/^v1\/videos\/[a-zA-Z0-9_-]{1,128}(?:\/results)?$/, ["GET"]],
   [/^healthz$/, ["GET"]],
   [/^v1\/streams$/, ["POST"]],
   [new RegExp(`^v1/streams/${STREAM_ID}$`), ["GET", "DELETE"]],
@@ -198,7 +203,7 @@ export function createOpenWatchProxy(options: OpenWatchProxyOptions): OpenWatchP
     }
     headers.set("authorization", `Bearer ${key}`);
     let body: BodyInit | undefined;
-    if (request.method === "POST") {
+    if (request.method === "POST" || request.method === "PUT") {
       const read = await readBody(request, maxBody);
       if (read instanceof Response) return read;
       body = read;
@@ -224,9 +229,12 @@ export function createOpenWatchProxy(options: OpenWatchProxyOptions): OpenWatchP
         redirect: "manual",
       };
       upstream = await doFetch(url, init);
-      // Hand the stream to the caller as soon as deletion is confirmed.
+      // Stream NDJSON as it arrives, and return immediately after deletion.
       // Clients can discard the unused body without waiting for the proxy to read it.
-      if (request.method === "DELETE" && (upstream.ok || upstream.status === 404)) {
+      if (
+        path === "v1/videos" ||
+        (request.method === "DELETE" && (upstream.ok || upstream.status === 404))
+      ) {
         responseBody = upstream.body;
       } else {
         responseBody = [204, 205, 304].includes(upstream.status)
@@ -254,5 +262,5 @@ export function createOpenWatchProxy(options: OpenWatchProxyOptions): OpenWatchP
     return new Response(responseBody, { status: upstream.status, headers: out });
   };
 
-  return { GET: handle, POST: handle, DELETE: handle, handle };
+  return { GET: handle, POST: handle, PUT: handle, DELETE: handle, handle };
 }

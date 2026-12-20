@@ -41,6 +41,8 @@ pub struct Vp9Source {
     backend: Vp9Backend,
     first: Option<Vec<u8>>,
     finished: bool,
+    pub(crate) codec: &'static str,
+    pub(crate) pts: u64,
 }
 
 impl Vp9Source {
@@ -65,14 +67,14 @@ impl Vp9Source {
             ));
         }
         if backend != Vp9Backend::Ffmpeg {
-            let worker = std::env::var_os("OPENWATCH_MEDIA_BIN")
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "openwatch-gst-vp9".into());
-            let mut command = Command::new(worker);
-            command
-                .args([&fps.to_string(), &res.to_string(), &keyint.to_string()])
-                .arg(source);
-            let result = Self::start(command, Vp9Backend::Gstreamer).await;
+            let result = async {
+                let mut command = Command::new(crate::media_runtime::worker().await?);
+                command
+                    .args([&fps.to_string(), &res.to_string(), &keyint.to_string()])
+                    .arg(source);
+                Self::start(command, Vp9Backend::Gstreamer, false).await
+            }
+            .await;
             if result.is_ok() || backend == Vp9Backend::Gstreamer {
                 return result;
             }
@@ -116,10 +118,16 @@ impl Vp9Source {
             "ivf",
             "pipe:1",
         ]);
-        Self::start(command, Vp9Backend::Ffmpeg).await
+        Self::start(command, Vp9Backend::Ffmpeg, false).await
     }
 
-    async fn start(mut command: Command, backend: Vp9Backend) -> io::Result<Self> {
+    pub(crate) async fn camera(input: &str) -> io::Result<Self> {
+        let mut command = Command::new(crate::media_runtime::worker().await?);
+        command.args(["copy", "0", "0", input]);
+        Self::start(command, Vp9Backend::Gstreamer, true).await
+    }
+
+    async fn start(mut command: Command, backend: Vp9Backend, copy: bool) -> io::Result<Self> {
         let mut child = command
             .kill_on_drop(true)
             .stdin(Stdio::null())
@@ -127,13 +135,21 @@ impl Vp9Source {
             .stdout(Stdio::piped())
             .spawn()?;
         let mut reader = BufReader::new(child.stdout.take().expect("piped stdout"));
-        let first = tokio::time::timeout(Duration::from_secs(20), async {
+        let (codec, first, pts) = tokio::time::timeout(Duration::from_secs(20), async {
             let mut header = [0; 32];
             reader.read_exact(&mut header).await?;
-            if &header[..12] != b"DKIF\x00\x00\x20\x00VP90" {
-                return Err(invalid("invalid VP9 IVF header"));
+            if &header[..8] != b"DKIF\0\0 \0" {
+                return Err(invalid("invalid media header"));
             }
-            Self::read(&mut reader, true).await
+            let codec = match (&header[8..12], copy) {
+                (b"VP90", false) => "vp9",
+                (b"H264", true) => "h264",
+                (b"H265", true) => "h265",
+                (b"MJPG", true) => "mjpg",
+                _ => return Err(invalid("unexpected media codec")),
+            };
+            let (first, pts) = Self::read(&mut reader, !copy, copy).await?;
+            Ok((codec, first, pts))
         })
         .await??;
         Ok(Self {
@@ -142,13 +158,20 @@ impl Vp9Source {
             backend,
             first: Some(first),
             finished: false,
+            codec,
+            pts,
         })
     }
 
-    async fn read(reader: &mut BufReader<ChildStdout>, first: bool) -> io::Result<Vec<u8>> {
+    async fn read(
+        reader: &mut BufReader<ChildStdout>,
+        first: bool,
+        copy: bool,
+    ) -> io::Result<(Vec<u8>, u64)> {
         let size = reader.read_u32_le().await? as usize;
-        reader.read_u64_le().await?;
-        if !(1..=MAX_VP9_FRAME_BYTES).contains(&size) {
+        let pts = reader.read_u64_le().await?;
+        let limit = if copy { 16 << 20 } else { MAX_VP9_FRAME_BYTES };
+        if !(1..=limit).contains(&size) {
             return Err(invalid("invalid IVF frame size"));
         }
         let mut frame = vec![0; size];
@@ -160,7 +183,7 @@ impl Vp9Source {
         {
             return Err(invalid("expected initial VP9 keyframe"));
         }
-        Ok(frame)
+        Ok((frame, pts))
     }
 
     pub fn backend(&self) -> Vp9Backend {
@@ -182,7 +205,9 @@ impl Vp9Source {
                 }
                 return Ok(None);
             }
-            Self::read(&mut self.reader, false).await.map(Some)
+            let (frame, pts) = Self::read(&mut self.reader, false, self.codec != "vp9").await?;
+            self.pts = pts;
+            Ok(Some(frame))
         })
         .await
         .unwrap_or_else(|_| Err(io::Error::new(ErrorKind::TimedOut, "VP9 capture timeout")));

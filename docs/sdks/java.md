@@ -1,5 +1,7 @@
 # OpenWatch Java SDK (`dev.openwatch:openwatch`)
 
+For files and RTSP cameras, try [`client.watch()` with OpenWatch Media](../quickstart.md#java) in the development checkout. The published alpha.8 package uses the lower-level stream API.
+
 A **100% pure Java 17+ SDK** for the OpenWatch Span-03 protocol v2 streaming perception API.
 
 - **Zero external runtime dependencies**: Built exclusively on the JDK 17+ standard library (`java.net.http.HttpClient`, `java.net.http.WebSocket`, and an internal strict JSON parser/serializer).
@@ -9,7 +11,7 @@ A **100% pure Java 17+ SDK** for the OpenWatch Span-03 protocol v2 streaming per
 
 For RTSP cameras or files, use [`Vp9Source`](../guides/vp9-source.md#java-17). It tries the native GStreamer worker first and falls back to FFmpeg if needed before the first frame.
 
-Extract the matching [media archive](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.7) and add its `bin` directory to PATH, or point `OPENWATCH_MEDIA_BIN` at the executable.
+See [runtime setup](../guides/vp9-source.md#install-openwatch-media) for automatic installation, supported platforms and offline builds. The development SDK forwards original video files by default. Compressed live forwarding requires gateway support.
 
 ## Installation (Maven)
 
@@ -17,7 +19,7 @@ Extract the matching [media archive](https://github.com/respanai/openwatch/relea
 <dependency>
     <groupId>dev.openwatch</groupId>
     <artifactId>openwatch</artifactId>
-    <version>0.1.0-alpha.7</version>
+    <version>0.1.0-alpha.8</version>
 </dependency>
 ```
 

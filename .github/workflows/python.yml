@@ -19,6 +19,9 @@ defaults:
   run:
     working-directory: python
 
+env:
+  OPENWATCH_WATCH_VIDEO: ${{ github.workspace }}/media/packaging/test.mp4
+
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -31,7 +34,10 @@ jobs:
         run: |
           python -m venv .venv
           .venv/bin/pip install --upgrade pip
-          .venv/bin/pip install -e . --group dev
+          # Matching platform wheels are built later in this release.
+          .venv/bin/python -c 'import tomllib; print(*[d for d in tomllib.load(open("pyproject.toml","rb"))["project"]["dependencies"] if not d.startswith("openwatch-media")], sep="\n")' > "$RUNNER_TEMP/sdk-requirements.txt"
+          .venv/bin/pip install -r "$RUNNER_TEMP/sdk-requirements.txt" --group dev
+          .venv/bin/pip install --no-deps -e .
       - run: .venv/bin/ruff check .
       - run: .venv/bin/ruff format --check .
       - run: .venv/bin/pyright
@@ -60,6 +66,8 @@ jobs:
           cmake -S media -B media/build -DCMAKE_BUILD_TYPE=Release
           cmake --build media/build --parallel
           echo "$PWD/media/build" >> "$GITHUB_PATH"
+          echo "OPENWATCH_MEDIA_BIN=$PWD/media/build/openwatch-gst-vp9" >> "$GITHUB_ENV"
+          echo "OPENWATCH_RTSP_TEST=1" >> "$GITHUB_ENV"
           video="$RUNNER_TEMP/test sample.mp4"
           ffmpeg -nostdin -v error -y -f lavfi -i testsrc2=size=960x540:rate=10 \
             -f lavfi -i sine -t 2 -c:v libx264 -pix_fmt yuv420p -c:a aac "$video"
@@ -68,5 +76,8 @@ jobs:
         run: |
           python -m venv .venv
           .venv/bin/pip install --upgrade pip
-          .venv/bin/pip install -e . --group dev
+          # Matching platform wheels are built later in this release.
+          .venv/bin/python -c 'import tomllib; print(*[d for d in tomllib.load(open("pyproject.toml","rb"))["project"]["dependencies"] if not d.startswith("openwatch-media")], sep="\n")' > "$RUNNER_TEMP/sdk-requirements.txt"
+          .venv/bin/pip install -r "$RUNNER_TEMP/sdk-requirements.txt" --group dev
+          .venv/bin/pip install --no-deps -e .
       - run: .venv/bin/pytest

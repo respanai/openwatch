@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -25,11 +24,13 @@ type VP9SourceOptions struct {
 // VP9Source yields raw VP9 frames in order. Use one reader and defer Close.
 // Cancel the context passed to NewVP9Source to interrupt a pending read.
 type VP9Source struct {
-	cmd     *exec.Cmd
-	output  io.ReadCloser
-	stderr  *stderrTail
-	first   []byte
-	backend string
+	cmd      *exec.Cmd
+	output   io.ReadCloser
+	stderr   *stderrTail
+	first    []byte
+	backend  string
+	encoding string
+	pts      uint64
 }
 
 const (
@@ -118,12 +119,12 @@ func NewVP9Source(ctx context.Context, input string, opts VP9SourceOptions) (*VP
 	fps, res, gop := strconv.Itoa(opts.FPS), strconv.Itoa(opts.Res), strconv.Itoa(opts.Keyint)
 	var gstErr error
 	if opts.Backend != "ffmpeg" {
-		worker := os.Getenv("OPENWATCH_MEDIA_BIN")
-		if worker == "" {
-			worker = "openwatch-gst-vp9"
+		worker, err := mediaWorker(ctx)
+		var src *VP9Source
+		if err == nil {
+			cmd := exec.CommandContext(ctx, worker, fps, res, gop, input)
+			src, err = startVP9Source(cmd, "gstreamer", input)
 		}
-		cmd := exec.CommandContext(ctx, worker, fps, res, gop, input)
-		src, err := startVP9Source(cmd, "gstreamer", input)
 		if err == nil || opts.Backend == "gstreamer" {
 			return src, err
 		}
@@ -164,13 +165,23 @@ func startVP9Source(cmd *exec.Cmd, backend, input string) (*VP9Source, error) {
 	src := &VP9Source{cmd: cmd, output: out, stderr: stderr, backend: backend}
 	var header [32]byte
 	if _, err = io.ReadFull(out, header[:]); err == nil {
-		if string(header[:12]) != "DKIF\x00\x00\x20\x00VP90" {
+		if backend == "copy" {
+			src.encoding = strings.ToLower(string(header[8:12]))
+			if string(header[:8]) != "DKIF\x00\x00\x20\x00" || (src.encoding != "h264" && src.encoding != "h265" && src.encoding != "mjpg") {
+				err = errors.New("unsupported camera stream")
+			} else if src.first, err = src.readFrame(false); err == nil {
+				return src, nil
+			}
+		} else if string(header[:12]) != "DKIF\x00\x00\x20\x00VP90" {
 			err = errors.New("output is not VP9 in IVF")
 		} else if src.first, err = src.readFrame(true); err == nil {
 			return src, nil
 		}
 	}
 	src.Close()
+	if backend == "copy" {
+		return nil, fmt.Errorf("RTSP capture failed: %w", err)
+	}
 	return nil, fmt.Errorf("%s failed to produce an initial VP9 keyframe: %w", backend, stderr.wrap(err))
 }
 
@@ -180,8 +191,13 @@ func (s *VP9Source) readFrame(first bool) ([]byte, error) {
 		return nil, err
 	}
 	size := binary.LittleEndian.Uint32(packet[:4])
-	if size == 0 || size > MaxVP9FrameBytes {
-		return nil, errors.New("invalid VP9 IVF frame size")
+	s.pts = binary.LittleEndian.Uint64(packet[4:])
+	limit := uint32(MaxVP9FrameBytes)
+	if s.backend == "copy" {
+		limit = maxSegment
+	}
+	if size == 0 || size > limit {
+		return nil, errors.New("invalid media frame size")
 	}
 	frame := make([]byte, size)
 	if _, err := io.ReadFull(s.output, frame); err != nil {

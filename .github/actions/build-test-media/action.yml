@@ -1,0 +1,15 @@
+name: Build Linux test media runtime
+description: Use the worker from this commit for SDK camera and local encoding tests.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        cd "$GITHUB_WORKSPACE"
+        sudo apt-get update
+        sudo apt-get install -y ffmpeg pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+          gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+        cmake -S media -B media/build -DCMAKE_BUILD_TYPE=Release
+        cmake --build media/build --parallel
+        echo "OPENWATCH_MEDIA_BIN=$PWD/media/build/openwatch-gst-vp9" >> "$GITHUB_ENV"
+        echo "OPENWATCH_RTSP_TEST=1" >> "$GITHUB_ENV"

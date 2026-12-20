@@ -1,3 +1,4 @@
+import { responseObject } from "./internal/response.js";
 import { OpenWatchError } from "./error.js";
 import { env, resolveBaseUrl } from "./internal/gateway.js";
 import {
@@ -11,6 +12,7 @@ import {
 import { prepareFilters } from "./filters.js";
 import { attachWsUrl, backoffMs, openWebSocketAndAwaitAck } from "./transport.js";
 import { Stream } from "./stream.js";
+import { watchVideo, type WatchOptions, type WatchSource } from "./watch.js";
 
 /** Safe retryable HTTP statuses for `POST /v1/streams` stream creation. */
 const POST_CREATE_RETRY_STATUSES: readonly number[] = [429, 503];
@@ -27,20 +29,6 @@ function encodeStreamConfig(body: object): string {
     // Serialization errors may include private metadata.
     throw new OpenWatchError("stream config must be valid JSON", "invalid_config");
   }
-}
-
-function responseObject(text: string, operation: string): Record<string, unknown> {
-  let data: unknown;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    // SyntaxError may include a snippet of the response.
-    throw new OpenWatchError(`invalid ${operation} JSON`, "transport_error");
-  }
-  if (!data || typeof data !== "object" || Array.isArray(data)) {
-    throw new OpenWatchError(`invalid ${operation} response`, "transport_error");
-  }
-  return data as Record<string, unknown>;
 }
 
 function validStreamId(id: unknown): id is string {
@@ -272,6 +260,18 @@ export class OpenWatch {
         timeoutMs: opts?.timeoutMs,
       },
     );
+  }
+
+  /** Yield raw results from a file, URL, image sequence or browser capture. Break to close. */
+  watch(source: WatchSource, options: WatchOptions) {
+    return watchVideo(this, source, options, {
+      base: this.#baseUrl,
+      headers: this.headers(),
+      retries: this.maxHttpRetries,
+      timeout: this.httpTimeoutMs,
+      handshake: this.wsConnectTimeoutMs,
+      remove: (id) => this.deleteStreamBestEffort(id),
+    });
   }
 
   /** single best-effort DELETE with short timeout (<= 5s) and no retry loop. */

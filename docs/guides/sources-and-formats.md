@@ -1,5 +1,21 @@
 # Sources and formats
 
+In the [source preview](../quickstart.md), pass a file or camera URL to `watch()`. The SDK opens the source on your machine. The gateway receives media bytes. Camera credentials and playlist URLs stay local.
+
+| Source | Default upload | When to encode locally |
+|---|---|---|
+| Local video or finite HTTP video | Original file | For a local file, choose VP9 to control sampling before upload |
+| RTSP with H.264 or H.265 | Original compressed frames | Choose VP9 for limited uplink bandwidth or a gateway without compressed forwarding |
+| HLS or continuous MPEG-TS | Original segments or transport packets | Use unencrypted full segments. Local VP9 capture from HLS is not supported |
+| MJPEG | Individual JPEGs | Use the image path directly |
+| Browser camera | Captured JPEGs | Choose VP9 on browsers with a compatible WebCodecs encoder |
+
+**Gateway requirement** · Compressed live forwarding requires [Ingress support](../../spec/ingress-forwarding.md) and a matching [media runtime](vp9-source.md#install-openwatch-media) for RTSP. The SDK stops if the gateway refuses the requested encoding. It never silently changes to local VP9.
+
+Forwarding a 30 fps H.264 camera at a requested 5 fps sends all compressed frames over your uplink. Ingress samples the decoded stream for inference. To sample before upload, use local VP9 capture (`encode_locally=True` in Python).
+
+## Send frames yourself
+
 Choose one input format per stream. Use a separate stream to change between images and VP9.
 
 | Input | Python | TypeScript |

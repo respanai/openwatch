@@ -1,28 +1,24 @@
 # Local VP9 capture
 
+For the shortest path from video to answers, use [`client.watch()` in the source preview](../quickstart.md).
+
 Use `Vp9Source` to read an RTSP camera or a local video file. It produces raw VP9
 frames for an existing v2 stream. It does not contact OpenWatch, read an API key,
 or upload the video. Browsers use [WebCodecs](local-vp9.md) instead.
 
 ## Install OpenWatch Media
 
-For local file and RTSP capture, install the optional GStreamer runtime alongside the SDK.
+The development SDKs integrate one shared GStreamer runtime. The platform packages remain separate implementation artifacts. The published alpha.8 release still uses the older installation instructions and has no compressed RTSP copy mode.
 
-```sh
-python -m pip install "openwatch[media]==0.1.0a7"
-# Or, for Node.js
-npm install openwatch openwatch-media
-```
+| Environment | How the worker is obtained |
+|---|---|
+| Python | Installing the SDK pulls the matching platform wheel. The old `[media]` extra remains compatible. |
+| Node.js | Installing the SDK pulls the loader and one optional platform dependency. Keep npm optional dependencies enabled. |
+| Browser | JPEG capture or WebCodecs in the browser. No worker executable is launched. |
+| Go, Java and Rust | The first capture requiring a worker can download the matching release ZIP and verify it against the release SHA256SUMS file before caching it. Set `OPENWATCH_MEDIA_OFFLINE=1` to disable downloads. |
+| C++ | CMake downloads and verifies the release ZIP at configure time. Supply `-DOPENWATCH_MEDIA_DIR=/absolute/path/to/bin` for a local runtime or `-DOPENWATCH_INSTALL_MEDIA=OFF` to omit it. |
 
-npm downloads one optional runtime for the host OS and Node.js architecture.
-Keep optional dependencies enabled. When upgrading from the combined package,
-update both `openwatch` and `openwatch-media` together.
-
-Go, Java, Rust and C++ use the same executable. Download the appropriate
-[release ZIP](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.7),
-verify it against `SHA256SUMS`, extract it and add the entire `bin` directory
-to PATH. Keep the plugins and libraries beside the executable. All six SDKs
-also accept an absolute executable path in `OPENWATCH_MEDIA_BIN`.
+For offline or source builds, set `OPENWATCH_MEDIA_BIN` to the absolute path to a compatible worker. Preserve the libraries and plugins alongside it. See the [release assets](https://github.com/respanai/openwatch/releases). To test the unreleased RTSP path, build the worker from the same source revision as the SDK.
 
 | Platform | x64 | ARM64 |
 |---|---|---|
@@ -51,9 +47,9 @@ to other SDKs with `openwatch-gst-vp9 --path`.
 
 ## Build the GStreamer worker from source (optional)
 
-This optional executable links the GStreamer C API. It builds a pipeline, pulls
+The worker links the GStreamer C API. It builds a pipeline, pulls
 samples from `GstAppSink`, and checks the GStreamer bus for errors. Each SDK starts
-one local worker per source and reads VP9 frames over a pipe. There is no server to
+one local worker per source and reads framed data over a pipe. There is no server to
 manage. The SDKs do not launch `gst-launch-1.0` or require per-language bindings.
 
 Install a C++17 compiler, CMake, pkg-config, GStreamer 1.18+ development headers
@@ -79,7 +75,7 @@ openwatch-gst-vp9 5 640 10 videotestsrc > /dev/null
 For a persistent installation use `cmake --install media/build --prefix <prefix>`
 and include `<prefix>/bin` on PATH. Install the GStreamer runtime and plugins on
 the same host. If a worker fails, run the last command directly to see its diagnostic.
-The worker accepts `FPS MAX_EDGE KEYINT FILE_OR_RTSP` and writes VP9 IVF to stdout.
+For local VP9, the worker accepts `FPS MAX_EDGE KEYINT FILE_OR_RTSP` and writes VP9 IVF to stdout. The SDK also invokes `copy 0 0 RTSP_URL` for compressed camera forwarding. That private pipe uses a 32-byte DKIF header with H264, H265 or MJPG and a millisecond time base. Each record has a little-endian size and presentation timestamp followed by the original access unit or JPEG. This pipe framing stays local.
 Keep camera credentials out of command histories. Local encoder arguments may be
 visible to other processes on the host.
 
@@ -184,6 +180,10 @@ while (auto frame = source.next_frame()) {
 For direct in-process integration, see the [C++ appsink example](../../cpp/examples/gstreamer_stream.cpp).
 
 ## Run the cross-SDK capture tests
+
+To exercise `watch()` against the local mock gateway, set
+`OPENWATCH_WATCH_VIDEO="$PWD/media/packaging/test.mp4"` in the repository root and
+export it before running the suites. Set `OPENWATCH_MEDIA_BIN` to the worker from this checkout and `OPENWATCH_RTSP_TEST=1` for the loopback camera fixtures. All six SDKs check five results at 200 ms intervals.
 
 Put the worker and FFmpeg (with libx264 and libvpx) on PATH. Set the following
 fixture before running the SDK test suites to exercise all three modes. Each

@@ -1,6 +1,15 @@
 /** Encoded frame data types, browser/WebCodecs capture, and header sniffing helpers. */
 
-export type ImageType = "image/jpeg" | "image/png" | "image/webp";
+export type ImageType =
+  | "image/jpeg"
+  | "image/png"
+  | "image/webp"
+  | "image/gif"
+  | "image/bmp"
+  | "image/tiff"
+  | "image/heic"
+  | "image/heif"
+  | "image/avif";
 
 /** Structural type for `OffscreenCanvas` (works in both browser and Node typings). */
 export interface OffscreenCanvasLike {
@@ -59,7 +68,7 @@ const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 const RIFF_MAGIC = [0x52, 0x49, 0x46, 0x46] as const;
 const WEBP_MAGIC = [0x57, 0x45, 0x42, 0x50] as const;
 
-/** Content type of an encoded frame. Image streams accept JPEG, PNG and WebP. */
+/** Content type of an encoded frame. Detect common image types by signature rather than file extension. */
 export function sniffImageType(bytes: Uint8Array): ImageType {
   if (startsWith(bytes, JPEG_MAGIC)) return "image/jpeg";
   if (startsWith(bytes, PNG_MAGIC)) return "image/png";
@@ -70,7 +79,17 @@ export function sniffImageType(bytes: Uint8Array): ImageType {
   ) {
     return "image/webp";
   }
-  throw new TypeError("frame must be JPEG, PNG or WebP bytes");
+  const header = String.fromCharCode(...bytes.subarray(0, 12));
+  if (/^GIF8[79]a/.test(header)) return "image/gif";
+  if (header.startsWith("BM")) return "image/bmp";
+  if (header.startsWith("II*\0") || header.startsWith("MM\0*")) return "image/tiff";
+  if (header.slice(4, 8) === "ftyp") {
+    const brand = header.slice(8, 12);
+    if (/^(avif|avis)$/.test(brand)) return "image/avif";
+    if (/^hei[cxsm]$/.test(brand)) return "image/heic";
+    if (/^(mif1|msf1|hev[cx])$/.test(brand)) return "image/heif";
+  }
+  throw new TypeError("unrecognized image signature");
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -141,7 +160,7 @@ async function drawMediaToJpegBytes(
   );
 }
 
-/** Raw JPEG/PNG/WebP bytes of an encoded or drawable frame. */
+/** Pass through encoded image bytes or convert a drawable frame to JPEG. */
 export async function imageBytes(
   image: FrameData,
   opts: { quality?: number } = {},

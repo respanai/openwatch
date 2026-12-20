@@ -11,12 +11,13 @@
 mod client;
 mod engine;
 mod error;
+mod media_runtime;
 mod protocol;
 mod replay_buffer;
 mod vp9;
 mod vp9_source;
 
-pub use client::{LiveStream, OpenWatchClient};
+pub use client::{LiveStream, OpenWatchClient, WatchOptions};
 pub use engine::{DebounceSpec, FilterEngine, FilterOptions, StreamEvent, WhereLoc};
 pub use error::{ErrorCode, OpenWatchError, Result};
 pub use protocol::{

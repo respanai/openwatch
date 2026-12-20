@@ -1,16 +1,38 @@
 # OpenWatch Go SDK
 
-Pure Go (no cgo) SDK for streaming VP9 video to Span-03, Respan's real-time video understanding model. It handles the v2 WebSocket protocol, keyframe-aligned replay and reconnects, and turns answers into filtered events, current values and a timeline.
+OpenWatch streams video to Span-03 and returns answers to your questions. The Go SDK runs without cgo. The development checkout adds `Watch` and `WatchImages`. The published alpha.8 package provides the lower-level stream API.
 
-> **Status:** alpha pre-release (`v0.1.0-alpha.7`). The API is stabilizing.
+> **Status:** alpha pre-release (`v0.1.0-alpha.8`). The API is stabilizing.
 
 ## Install
 
 ```bash
-go get github.com/respanai/openwatch/go@v0.1.0-alpha.7
+go get github.com/respanai/openwatch/go@v0.1.0-alpha.8
 ```
 
-## Quickstart
+## Watch a file or camera (development checkout)
+
+```go
+cfg := openwatch.NewStreamConfig(
+    openwatch.Question{ID: "people", Text: "How many people are visible?", Kind: openwatch.KindCount()},
+)
+show := func(r *openwatch.FrameResult) error {
+    fmt.Println(r.T, r.Answers)
+    return nil
+}
+err := client.Watch(ctx, "entrance.mp4", cfg, show)
+```
+
+Replace the path with a local image, HTTP(S) URL, or RTSP(S) camera URL. Cancel `ctx` or return an error from `show` to stop. `WatchImages(ctx, next, cfg, show)` accepts a lazy `func() ([]byte, error)` that returns one encoded image at a time and `io.EOF` when finished.
+
+- Recordings upload unchanged, including animated GIFs. Large and unknown-length recordings use multipart uploads. Results arrive as the gateway processes the recording.
+- The SDK reads HTTP sources locally without following redirects. It supports multipart MJPEG, continuous MPEG-TS (`video/mp2t`), and unencrypted HLS with complete TS or fragmented MP4 segments. Byte-range HLS and partial-only playlists are unsupported.
+- For RTSP(S), a local worker extracts H.264, H.265 or MJPEG without re-encoding. The gateway must acknowledge compressed stream support before the SDK sends H.264, H.265 or HLS segments.
+- To encode a file or camera locally at 5 fps, use `client.WatchWithOptions(ctx, input, cfg, openwatch.WatchOptions{EncodeLocally: true}, show)`.
+
+Only RTSP(S) and local encoding need a worker. The SDK looks for `OPENWATCH_MEDIA_BIN`, then `openwatch-gst-vp9` on PATH, then its user cache. On a cache miss it downloads the matching macOS, Linux, or Windows release for x64 or arm64 and checks its SHA-256 against the release manifest. Set `OPENWATCH_MEDIA_OFFLINE=1` to prevent downloads. For unreleased camera support, set `OPENWATCH_MEDIA_BIN` to the executable built from this checkout.
+
+## Lower-level stream API
 
 ```go
 package main

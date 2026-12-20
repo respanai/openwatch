@@ -14,6 +14,7 @@ import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -131,6 +132,24 @@ public final class OpenWatchClient implements AutoCloseable {
         }
     }
 
+    /** Forward a file, HTTP(S) source or camera. Return false to stop early. */
+    public void watch(String input, Protocol.StreamConfig config,
+                      Predicate<Protocol.FrameResult> onResult) throws IOException {
+        watch(input, config, false, onResult);
+    }
+
+    /** Set encodeLocally to encode a video file or RTSP camera as VP9 on this machine. */
+    public void watch(String input, Protocol.StreamConfig config, boolean encodeLocally,
+                      Predicate<Protocol.FrameResult> onResult) throws IOException {
+        new Watch(this, http, config, onResult).run(input, encodeLocally);
+    }
+
+    /** Send one image at a time, stopping when the handler returns false. */
+    public void watch(Iterable<byte[]> images, Protocol.StreamConfig config,
+                      Predicate<Protocol.FrameResult> onResult) throws IOException {
+        new Watch(this, http, config, onResult).images(images);
+    }
+
     /**
      * Create a stream via {@code POST /v1/streams} and attach to its v2 WebSocket.
      */
@@ -182,7 +201,7 @@ public final class OpenWatchClient implements AutoCloseable {
         // java.net.http.HttpClient does not require explicit closing on JDK 17.
     }
 
-    private HttpRequest.Builder request(String path, Duration timeout) {
+    HttpRequest.Builder request(String path, Duration timeout) {
         try {
             HttpRequest.Builder req = HttpRequest.newBuilder(URI.create(baseUrl + path)).timeout(timeout);
             if (!apiKey.isEmpty()) {
@@ -239,7 +258,7 @@ public final class OpenWatchClient implements AutoCloseable {
         }
     }
 
-    private String sendWithRetry(HttpRequest request) {
+    String sendWithRetry(HttpRequest request) {
         boolean createMode = request.method().equals("POST");
         OpenWatchException lastTransportErr = null;
         for (int attempt = 1; attempt <= MAX_HTTP_ATTEMPTS; attempt++) {
@@ -252,6 +271,13 @@ public final class OpenWatchClient implements AutoCloseable {
                 boolean retryableStatus = createMode
                         ? isCreateRetryableStatus(status)
                         : OpenWatchException.isRetryableHttpStatus(status);
+                if (status == 400 && request.method().equals("PUT")) {
+                    try {
+                        retryableStatus = "part_failed".equals(Json.parseObject(resp.body()).get("error"));
+                    } catch (RuntimeException ignored) {
+                        // A malformed error body is not a reason to repeat the request.
+                    }
+                }
                 if (!retryableStatus || attempt == MAX_HTTP_ATTEMPTS) {
                     throw OpenWatchException.fromHttp(status, resp.body());
                 }

@@ -87,14 +87,16 @@ function createSocket(url: string): WebSocket {
 export function openWebSocketAndAwaitAck<T>(
   url: string,
   timeoutMs: number,
-  attach: (socket: WebSocket, ack: number) => T | Promise<T>,
+  attach: (socket: WebSocket, ack: number, message: Record<string, unknown>) => T | Promise<T>,
   ws = createSocket(url),
+  signal?: AbortSignal,
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     let settled = false;
 
     const cleanup = () => {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       ws.removeEventListener("message", onMessage);
       ws.removeEventListener("close", onClose);
       ws.removeEventListener("error", onError);
@@ -155,7 +157,7 @@ export function openWebSocketAndAwaitAck<T>(
           );
         try {
           // Keep ownership until asynchronous replay has also succeeded.
-          const attached = attach(ws, initialAck);
+          const attached = attach(ws, initialAck, msg);
           if (attached instanceof Promise) {
             attached.then(resolve, rejectAttach);
           } else {
@@ -213,6 +215,9 @@ export function openWebSocketAndAwaitAck<T>(
       }
     };
 
+    const onAbort = () => fail(new OpenWatchError("Handshake canceled", "closed"));
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) return onAbort();
     ws.addEventListener("message", onMessage);
     ws.addEventListener("close", onClose);
     ws.addEventListener("error", onError);

@@ -1165,6 +1165,91 @@ json make_scenario_config(
 void test_shared_mock_server_scenarios() {
     NodeMockServer mock;
     openwatch::OpenWatchClient client("test-key", mock.url());
+    if (const auto* video = std::getenv("OPENWATCH_WATCH_VIDEO")) {
+        for (bool stop_early : {false, true}) {
+            uint64_t count = 0;
+            client.watch(video, make_scenario_config("normal").dump(), [&](const auto& result) {
+                OW_CHECK(result.seq == count && result.t == count / 5.0);
+                OW_CHECK(!result.answers.empty());
+                ++count;
+                return !stop_early;
+            });
+            OW_CHECK(count == (stop_early ? 1u : 5u));
+        }
+    }
+    auto cfg = make_scenario_config("normal");
+    if (std::getenv("OPENWATCH_RTSP_TEST")) {
+        ix::HttpClient http(false);
+        auto resp = http.get(mock.url() + "/source/rtsp", http.createRequest());
+        OW_CHECK(resp && resp->statusCode == 200);
+        for (auto codec : {"h264", "h265", "mjpeg"}) {
+            auto camera = resp->body.substr(0, resp->body.rfind('/') + 1) + codec;
+            int count = 0;
+            client.watch(camera, cfg.dump(), [&](const auto&) { ++count; return true; });
+            OW_CHECK(count == 2);
+        }
+    }
+    if (auto video = std::getenv("OPENWATCH_WATCH_VIDEO")) {
+        int count = 0;
+        client.watch(video, cfg.dump(), [&](const auto& frame) {
+            OW_CHECK(frame.t == count / 5.0);
+            ++count;
+            return true;
+        }, true);
+        OW_CHECK(count == 5);
+    }
+    for (const auto& [source, expected] : std::map<std::string,int>{{"clip.mp4",5},{"photo.jpg",1},
+            {"camera.mjpg",2},{"thumbnail.mjpg",2},{"master.m3u8",2},{"init.m3u8",2}}) {
+        int count = 0;
+        client.watch(mock.url() + "/source/" + source, cfg.dump(), [&](const auto&) {
+            ++count;
+            return true;
+        });
+        OW_CHECK(count == expected);
+    }
+    {
+        const std::vector<std::string> signatures = {"\xff\xd8\xff", "\x89PNG\r\n\x1a\n",
+            "RIFF0000WEBP", "GIF89a", "BM", std::string("II*\0",4), "0000ftypavif", "0000ftypheic", "0000ftypmif1"};
+        size_t sent = 0, received = 0;
+        client.watch_images([&]() -> std::optional<std::vector<uint8_t>> {
+            OW_CHECK(sent == received);
+            if (sent == signatures.size()) return std::nullopt;
+            const auto& bytes = signatures[sent++];
+            return std::vector<uint8_t>(bytes.begin(), bytes.end());
+        }, cfg.dump(), [&](const auto&) { ++received; return true; });
+        OW_CHECK(received == signatures.size());
+    }
+    {
+        int count = 0;
+        client.watch(mock.url() + "/source/live.ts", cfg.dump(), [&](const auto&) { ++count; return true; });
+        OW_CHECK(count > 0);
+        cfg["model"] = "mock:delayed";
+        auto start = std::chrono::steady_clock::now();
+        count = 0;
+        client.watch(mock.url() + "/source/stalled.ts", cfg.dump(), [&](const auto&) { ++count; return false; });
+        OW_CHECK(count == 1 && std::chrono::steady_clock::now() - start < std::chrono::seconds(6));
+        cfg["model"] = "mock:legacy";
+        try {
+            client.watch(mock.url() + "/source/live.m3u8", cfg.dump(), [](const auto&) { return true; });
+            OW_CHECK(false);
+        } catch (const openwatch::OpenWatchError& error) {
+            OW_CHECK(error.code() == openwatch::ErrorCode::Protocol);
+        }
+    }
+    for (auto model : {"mock:large", "mock:truncated", "mock:error"}) {
+        cfg["model"] = model;
+        int count = 0;
+        bool failed = false;
+        try {
+            client.watch(mock.url() + "/source/clip.mp4", cfg.dump(), [&](const auto& result) {
+                OW_CHECK(result.t == count / 5.0);
+                ++count;
+                return true;
+            });
+        } catch (const openwatch::OpenWatchError&) { failed = true; }
+        OW_CHECK(failed == (cfg["model"] != "mock:large"));
+        OW_CHECK(count == 5);
+    }
     auto kf = fixtures::synthetic_vp9_keyframe(640, 480, {1, 2});
     auto delta = fixtures::synthetic_vp9_delta({3, 4});
 

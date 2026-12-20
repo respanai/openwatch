@@ -31,6 +31,11 @@ public:
     std::optional<std::vector<uint8_t>> next_frame();
 
 private:
+    friend class OpenWatchClient;
+    static Vp9Source copy(const std::string& source);
+    const std::string& codec() const;
+    uint64_t pts() const;
+    Vp9Source() = default;
     struct Capture;
     std::unique_ptr<Capture> capture_;
 };

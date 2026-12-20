@@ -35,6 +35,7 @@ if(APPLE AND NOT DEFINED OPENSSL_ROOT_DIR AND NOT DEFINED ENV{OPENSSL_ROOT_DIR})
 endif()
 
 find_package(Threads REQUIRED)
+find_package(CURL 7.62 REQUIRED)
 find_package(OpenSSL REQUIRED)
 
 include(FetchContent)
@@ -85,11 +86,14 @@ add_library(openwatch STATIC
     src/replay_buffer.cpp
     src/engine.cpp
     src/client.cpp
+    src/watch.cpp
     src/http.cpp
     src/protocol.cpp
     src/vp9_source.cpp
 )
 add_library(openwatch::openwatch ALIAS openwatch)
+include(cmake/Media.cmake)
+openwatch_install_media()
 
 target_include_directories(openwatch
     PUBLIC
@@ -104,6 +108,7 @@ target_link_libraries(openwatch
     PRIVATE
         $<BUILD_INTERFACE:nlohmann_json::nlohmann_json>
         ixwebsocket::ixwebsocket
+        CURL::libcurl
         OpenSSL::SSL
         OpenSSL::Crypto
 )

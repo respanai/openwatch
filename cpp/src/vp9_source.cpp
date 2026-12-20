@@ -6,12 +6,15 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include <stdexcept>
 #include <utility>
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
-#include <filesystem>
 #include <chrono>
 #else
 #include <csignal>
@@ -25,6 +28,41 @@ extern char** environ;
 
 namespace openwatch {
 
+namespace {
+std::string worker_path() {
+    const char* worker = std::getenv("OPENWATCH_MEDIA_BIN");
+    if (worker && *worker) return worker;
+    namespace fs = std::filesystem;
+    fs::path host;
+#ifdef _WIN32
+    constexpr auto name = "openwatch-gst-vp9.exe";
+    std::wstring path(32768, L'\0');
+    auto count = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+    if (count && count < path.size()) host = path.substr(0, count);
+#else
+    constexpr auto name = "openwatch-gst-vp9";
+#ifdef __APPLE__
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::vector<char> path(size);
+    if (_NSGetExecutablePath(path.data(), &size) == 0) host = path.data();
+#elif defined(__linux__)
+    std::error_code error;
+    host = fs::read_symlink("/proc/self/exe", error);
+#endif
+#endif
+    if (!host.empty()) {
+        auto dir = host.parent_path();
+        for (const auto& candidate : {dir / "openwatch-media" / name, dir / name})
+            if (fs::is_regular_file(candidate)) return candidate.u8string();
+    }
+#ifdef OPENWATCH_MEDIA_PATH
+    if (fs::is_regular_file(OPENWATCH_MEDIA_PATH)) return OPENWATCH_MEDIA_PATH;
+#endif
+    return name;
+}
+} // namespace
+
 struct Vp9Source::Capture {
 #ifdef _WIN32
     HANDLE process = nullptr;
@@ -36,6 +74,9 @@ struct Vp9Source::Capture {
     int fd = -1;
 #endif
     Vp9Backend backend;
+    bool copy = false;
+    std::string codec;
+    uint64_t pts = 0;
     std::optional<std::vector<uint8_t>> first;
 
     explicit Capture(Vp9Backend selected) : backend(selected) {}
@@ -172,9 +213,11 @@ struct Vp9Source::Capture {
 
     void header() {
         std::array<uint8_t, 32> header{};
-        if (!read_all(header.data(), header.size()) ||
-            std::memcmp(header.data(), "DKIF\0\0 \0VP90", 12) != 0)
-            throw std::runtime_error("missing VP9 IVF header");
+        if (!read_all(header.data(), header.size()) || std::memcmp(header.data(), "DKIF\0\0 \0", 8))
+            throw std::runtime_error("missing media header");
+        codec.assign(reinterpret_cast<const char*>(header.data() + 8), 4);
+        if (copy ? (codec != "H264" && codec != "H265" && codec != "MJPG") : codec != "VP90")
+            throw std::runtime_error("unsupported media encoding");
         first = packet(true);
         if (!first) throw std::runtime_error("missing initial VP9 frame");
     }
@@ -218,10 +261,12 @@ struct Vp9Source::Capture {
             return std::nullopt;
         }
         uint32_t size = h[0] | (uint32_t(h[1]) << 8) | (uint32_t(h[2]) << 16) | (uint32_t(h[3]) << 24);
-        if (!size || size > MAX_VP9_FRAME_BYTES) throw std::runtime_error("invalid IVF frame size");
+        pts = 0;
+        for (int i = 11; i >= 4; --i) pts = (pts << 8) | h[i];
+        if (!size || size > (copy ? 16u << 20 : MAX_VP9_FRAME_BYTES)) throw std::runtime_error("invalid IVF frame size");
         std::vector<uint8_t> frame(size);
         if (!read_all(frame.data(), size)) throw std::runtime_error("missing VP9 payload");
-        if (initial && !parse_vp9_header(frame).is_keyframe)
+        if (initial && !copy && !parse_vp9_header(frame).is_keyframe)
             throw std::runtime_error("expected initial VP9 keyframe");
         return frame;
     }
@@ -236,8 +281,7 @@ Vp9Source::Vp9Source(const std::string& source, Vp9SourceOptions opts) {
     if (opts.backend != Vp9Backend::FFmpeg) {
         try {
             capture_ = std::make_unique<Capture>(Vp9Backend::GStreamer);
-            const char* worker = std::getenv("OPENWATCH_MEDIA_BIN");
-            capture_->start({worker && *worker ? worker : "openwatch-gst-vp9", fps, res, keyint, source});
+            capture_->start({worker_path(), fps, res, keyint, source});
             return;
         } catch (const std::runtime_error&) {
             if (opts.backend != Vp9Backend::Auto) throw;
@@ -257,6 +301,18 @@ Vp9Source::Vp9Source(const std::string& source, Vp9SourceOptions opts) {
     capture_ = std::make_unique<Capture>(Vp9Backend::FFmpeg);
     capture_->start(std::move(args));
 }
+
+Vp9Source Vp9Source::copy(const std::string& source) {
+    if (source.find('\0') != std::string::npos) throw std::invalid_argument("invalid camera URL");
+    Vp9Source result;
+    result.capture_ = std::make_unique<Capture>(Vp9Backend::GStreamer);
+    result.capture_->copy = true;
+    result.capture_->start({worker_path(), "copy", "0", "0", source});
+    return result;
+}
+
+const std::string& Vp9Source::codec() const { return capture_->codec; }
+uint64_t Vp9Source::pts() const { return capture_->pts; }
 
 Vp9Source::~Vp9Source() = default;
 Vp9Source::Vp9Source(Vp9Source&&) noexcept = default;

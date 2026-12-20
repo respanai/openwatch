@@ -10,7 +10,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { inspect } from "node:util";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   StateEnded,
   StateStarted,
@@ -18,6 +18,7 @@ import {
   FilterEngine,
   type Question,
 } from "../../src/index.js";
+import { JPEG, PNG } from "../fakes/images.js";
 import { OpenWatch } from "../../src/api.js";
 import { OpenWatchError } from "../../src/error.js";
 import { LIMITS } from "../../src/protocol.js";
@@ -130,6 +131,176 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     const resp = await fetch(`${baseUrl}/_reset`, { method: "POST" });
     expect(resp.status).toBe(204);
   });
+
+  const questions = [{ id: "door", text: "Open?", type: "yes_no" as const }];
+  it
+    .skipIf(!process.env.OPENWATCH_WATCH_VIDEO)
+    .each([false, ...(process.env.OPENWATCH_RTSP_TEST ? [true] : [])])(
+    "watches the file through EOF in media time (encodeLocally=%s)",
+    async (encodeLocally) => {
+      const client = new OpenWatch({ apiKey: "test", baseUrl });
+      const results = [];
+      for await (const result of client.watch(process.env.OPENWATCH_WATCH_VIDEO!, {
+        questions,
+        encodeLocally,
+      })) {
+        expect(result.seq).toBe(results.length);
+        expect(result.answers?.length).toBeGreaterThan(0);
+        results.push(result.t);
+      }
+      expect(results).toEqual([0, 0.2, 0.4, 0.6, 0.8]);
+    },
+  );
+
+  it("releases capture on abort and closes a late connection", async () => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl });
+    const abort = new AbortController();
+    const options = { questions, signal: abort.signal };
+    const stream = await client.connect({ questions });
+    const close = vi.spyOn(stream, "close");
+    const opening = vi.spyOn(client, "connect").mockImplementation(async () => {
+      abort.abort();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return stream;
+    });
+    try {
+      await expect(client.watch(JPEG, options).next()).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+    } finally {
+      opening.mockRestore();
+      close.mockRestore();
+      await stream.close();
+    }
+  });
+
+  it("stops a live capture immediately on break, without waiting for another frame", async () => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl });
+    let closed = false;
+    async function* capture() {
+      try {
+        yield JPEG;
+        throw new Error("camera read ahead");
+      } finally {
+        closed = true;
+      }
+    }
+    for await (const result of client.watch(capture(), { questions })) {
+      expect(result.seq).toBe(0);
+      break;
+    }
+    expect(closed).toBe(true);
+  });
+
+  it.each([
+    ["clip.mp4", 5],
+    ["photo.jpg", 1],
+    ["camera.mjpg", 2],
+    ["master.m3u8", 2],
+    ["init.m3u8", 2],
+  ])("forwards %s locally without leaking credentials", async (name, n) => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl });
+    const out = [];
+    for await (const row of client.watch(baseUrl + "/source/" + name, { questions }))
+      out.push(row.seq);
+    expect(out).toEqual(Array.from({ length: n }, (_, i) => i));
+  });
+
+  it("relays continuous transport stream packets", async () => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl });
+    let count = 0;
+    for await (const row of client.watch(baseUrl + "/source/live.ts", { questions })) {
+      expect(row.seq).toBe(count++);
+    }
+    expect(count).toBeGreaterThan(0);
+  });
+
+  it("rejects a gateway without the compressed codec echo", async () => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl });
+    const rows = client.watch(baseUrl + "/source/live.m3u8", { questions, model: "mock:legacy" });
+    await expect(rows.next()).rejects.toMatchObject({ code: "unsupported_encoding" });
+  });
+
+  it("delivers delayed results after input ACK while the source is idle, then cancels both sides", async () => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl, httpTimeoutMs: 2000 });
+    const abort = new AbortController();
+    const stream = client.watch(baseUrl + "/source/stalled.ts", {
+      questions,
+      model: "mock:delayed",
+      signal: abort.signal,
+    });
+    expect((await stream.next()).value.seq).toBe(0);
+    const waiting = stream.next();
+    abort.abort(new Error("User canceled relay"));
+    await expect(waiting).rejects.toBe(abort.signal.reason);
+  });
+
+  it("closes an idle application iterator on cancellation without waiting for another frame", async () => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl });
+    const abort = new AbortController();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let count = 0;
+    const close = vi.fn(async () => ({ value: undefined, done: true as const }));
+    const source = {
+      [Symbol.asyncIterator]() {
+        return {
+          next: async () => {
+            if (count++ === 0) return { value: JPEG, done: false as const };
+            release();
+            return new Promise<IteratorResult<Uint8Array>>(() => {});
+          },
+          return: close,
+        };
+      },
+    };
+    const stream = client.watch(source, { questions, signal: abort.signal });
+    expect((await stream.next()).value.seq).toBe(0);
+    const waiting = stream.next();
+    await pending;
+    abort.abort();
+    await expect(waiting).rejects.toBe(abort.signal.reason);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it.skipIf(!process.env.OPENWATCH_RTSP_TEST).each(["h264", "h265", "mjpeg"])(
+    "relays fragmented %s RTP",
+    async (codec) => {
+      const client = new OpenWatch({ apiKey: "test", baseUrl });
+      const url = await (await fetch(baseUrl + "/source/rtsp")).text();
+      const out = [];
+      for await (const row of client.watch(url.replace("h264", codec), { questions }))
+        out.push(row.t);
+      if (codec === "mjpeg") expect(out).toHaveLength(2);
+      else expect(out).toEqual([0, 0.2]);
+    },
+  );
+
+  it("watches a mixed image sequence", async () => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl });
+    const seq = [];
+    for await (const row of client.watch([JPEG, PNG], { questions })) seq.push(row.seq);
+    expect(seq).toEqual([0, 1]);
+  });
+  it("recovers from HTTP 413 with multipart upload and paginates", async () => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl });
+    const times = [];
+    for await (const row of client.watch(new Blob(["movie"]), { questions, model: "mock:large" }))
+      times.push(row.t);
+    expect(times).toEqual([0, 0.2, 0.4, 0.6, 0.8]);
+  });
+  it.each(["mock:truncated", "mock:error"])(
+    "propagates %s after incremental results",
+    async (model) => {
+      const client = new OpenWatch({ apiKey: "test", baseUrl });
+      const rows = client.watch(new Blob(["movie"]), { questions, model });
+      for (let i = 0; i < 5; i++) expect((await rows.next()).value.seq).toBe(i);
+      await expect(rows.next()).rejects.toMatchObject({ code: "fatal_protocol" });
+    },
+  );
 
   it.each(["bad_null", "bad_array", "bad_string", "bad_json"])(
     "rejects non-object status responses without echoing %s",

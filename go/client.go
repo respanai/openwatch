@@ -175,6 +175,12 @@ func (c *Client) doHTTP(
 			return nil, fmt.Errorf("%w: invalid HTTP request", ErrTransport)
 		}
 		resp, err := c.httpClient.Do(req)
+		if err != nil && req.Method == http.MethodPut && attempt+1 < maxAttempts {
+			if err := waitRetry(ctx, attempt, ""); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if err != nil {
 			// net/http puts the full request URL in the outer error.
 			if requestErr, ok := err.(*url.Error); ok {
@@ -188,19 +194,21 @@ func (c *Client) doHTTP(
 		}
 		body, readErr := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
-		if readErr != nil {
-			return nil, fmt.Errorf("%w: %w", ErrTransport, readErr)
+		// A failed numbered part can be replayed independently, even when
+		// the object store returns HTTP 400 for a truncated upload.
+		retryPart := false
+		if req.Method == http.MethodPut {
+			var detail struct{ Error string }
+			retryPart = readErr != nil || (resp.StatusCode == 400 && json.Unmarshal(body, &detail) == nil && detail.Error == "part_failed")
 		}
-		if shouldRetry != nil && shouldRetry(resp.StatusCode) && attempt < maxAttempts-1 {
-			wait := retryDelay(attempt, resp.Header.Get("Retry-After"))
-			timer := time.NewTimer(wait)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return nil, fmt.Errorf("%w: %w", ErrTransport, ctx.Err())
+		if (retryPart || shouldRetry != nil && shouldRetry(resp.StatusCode)) && attempt+1 < maxAttempts {
+			if err := waitRetry(ctx, attempt, resp.Header.Get("Retry-After")); err != nil {
+				return nil, err
 			}
 			continue
+		}
+		if readErr != nil {
+			return nil, fmt.Errorf("%w: %w", ErrTransport, readErr)
 		}
 		if resp.StatusCode/100 != 2 {
 			return nil, parseHTTPError(resp.StatusCode, string(body))
@@ -208,6 +216,17 @@ func (c *Client) doHTTP(
 		return body, nil
 	}
 	return nil, fmt.Errorf("%w: exhausted HTTP retry attempts", ErrTransport)
+}
+
+func waitRetry(ctx context.Context, attempt int, header string) error {
+	timer := time.NewTimer(retryDelay(attempt, header))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %w", ErrTransport, ctx.Err())
+	}
 }
 
 // CreateStream calls POST /v1/streams to create a Span-03 v2 stream.

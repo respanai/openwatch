@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import subprocess
 import time
 import traceback
-from collections.abc import Generator
+from collections.abc import AsyncGenerator, Generator
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -86,6 +87,166 @@ def _default_questions() -> list[dict[str, Any]]:
         {"id": "door", "text": "is the door open?", "type": "yes_no"},
         {"id": "people", "text": "how many people?", "type": "count"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_watch_video(mock_server_url: str) -> None:
+    path = os.getenv("OPENWATCH_WATCH_VIDEO")
+    if not path:
+        pytest.skip("set OPENWATCH_WATCH_VIDEO to media/packaging/test.mp4")
+    async with OpenWatch(api_key="test", base_url=mock_server_url) as client:
+        results = [r async for r in client.watch(Path(path), questions=_default_questions())]
+    assert [r["seq"] for r in results] == list(range(5))
+    assert [r["t"] for r in results] == [0, 0.2, 0.4, 0.6, 0.8]
+    assert all(r["answers"] for r in results)
+
+
+@pytest.mark.parametrize(
+    ("name", "count"),
+    [
+        ("photo.jpg", 1),
+        ("camera.mjpg", 2),
+        ("clip.mp4", 5),
+        ("master.m3u8", 2),
+        ("init.m3u8", 2),
+    ],
+)
+async def test_watch_remote(mock_server_url: str, name: str, count: int) -> None:
+    async with OpenWatch(api_key="test", base_url=mock_server_url) as client:
+        rows = [
+            r
+            async for r in client.watch(
+                mock_server_url + "/source/" + name, questions=_default_questions()
+            )
+        ]
+        assert [r["seq"] for r in rows] == list(range(count))
+
+
+@pytest.mark.parametrize("model", ["mock:truncated", "mock:error", "mock:large"])
+async def test_watch_job(mock_server_url: str, model: str) -> None:
+    async with OpenWatch(api_key="test", base_url=mock_server_url) as client:
+        rows = client.watch(
+            mock_server_url + "/source/clip.mp4", model=model, questions=_default_questions()
+        )
+        assert [(await anext(rows))["seq"] for _ in range(5)] == list(range(5))
+        if model == "mock:large":
+            with pytest.raises(StopAsyncIteration):
+                await anext(rows)
+        else:
+            with pytest.raises(OpenWatchError):
+                await anext(rows)
+
+
+@pytest.mark.skipif(not os.getenv("OPENWATCH_RTSP_TEST"), reason="requires new media worker")
+@pytest.mark.parametrize("codec", ["h264", "h265", "mjpeg"])
+async def test_watch_rtsp(mock_server_url: str, codec: str) -> None:
+    async with httpx.AsyncClient() as http:
+        url = (await http.get(mock_server_url + "/source/rtsp")).text.replace("h264", codec)
+    async with OpenWatch(api_key="test", base_url=mock_server_url) as client:
+        assert [r["seq"] async for r in client.watch(url, questions=_default_questions())] == [0, 1]
+
+
+@pytest.mark.skipif(not os.getenv("OPENWATCH_RTSP_TEST"), reason="requires new media worker")
+async def test_watch_camera_disconnect(mock_server_url: str) -> None:
+    async with httpx.AsyncClient() as http:
+        url = (await http.get(mock_server_url + "/source/rtsp")).text + "-disconnect"
+    async with OpenWatch(api_key="test", base_url=mock_server_url) as client:
+        with pytest.raises(OpenWatchError, match="camera disconnected"):
+            async for _ in client.watch(url, questions=_default_questions()):
+                pass
+
+
+async def test_watch_local(mock_server_url: str) -> None:
+    path = os.getenv("OPENWATCH_WATCH_VIDEO")
+    if not path:
+        pytest.skip("needs test.mp4")
+    async with OpenWatch(api_key="test", base_url=mock_server_url) as client:
+        rows = client.watch(path, questions=_default_questions(), encode_locally=True)
+        assert [r["t"] async for r in rows] == [0, 0.2, 0.4, 0.6, 0.8]
+
+
+async def test_watch_legacy_rejection(mock_server_url: str) -> None:
+    async with OpenWatch(api_key="test", base_url=mock_server_url) as client:
+        rows = client.watch(
+            mock_server_url + "/source/live.m3u8",
+            questions=_default_questions(),
+            model="mock:legacy",
+        )
+        with pytest.raises(OpenWatchError) as failure:
+            await anext(rows)
+        assert failure.value.code == "unsupported_encoding"
+
+
+async def test_watch_late_result(mock_server_url: str) -> None:
+    async with OpenWatch(api_key="test", base_url=mock_server_url) as client:
+        rows = client.watch(
+            mock_server_url + "/source/stalled.ts",
+            questions=_default_questions(),
+            model="mock:delayed",
+        )
+        async with asyncio.timeout(3):
+            assert (await anext(rows))["seq"] == 0
+            await rows.aclose()
+
+
+async def test_watch_pixels(mock_server_url: str) -> None:
+    import numpy as np
+    from PIL import Image
+
+    async with OpenWatch(api_key="test", base_url=mock_server_url) as client:
+        frames = [Image.new("RGB", (32, 32)), np.zeros((32, 32, 3), dtype=np.uint8)]
+        assert [r["seq"] async for r in client.watch(frames, questions=_default_questions())] == [
+            0,
+            1,
+        ]
+
+
+@pytest.mark.asyncio
+async def test_watch_break(mock_server_url: str) -> None:
+    closed = False
+
+    async def camera() -> AsyncGenerator[bytes]:
+        nonlocal closed
+        try:
+            yield b"\xff\xd8\xff\xe0\x00\x04OW\xff\xd9"
+            raise AssertionError("camera read ahead")
+        finally:
+            closed = True
+
+    async with OpenWatch(api_key="test", base_url=mock_server_url) as client:
+        results = client.watch(camera(), questions=_default_questions())
+        async for result in results:
+            assert result["seq"] == 0
+            break
+    assert closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_reader", [False, True])
+async def test_watch_shutdown_during_camera_read(mock_server_url: str, cancel_reader: bool) -> None:
+    reading = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def camera() -> AsyncGenerator[bytes]:
+        try:
+            reading.set()
+            await asyncio.Event().wait()
+            yield b""
+        finally:
+            stopped.set()
+
+    async with OpenWatch(api_key="test", base_url=mock_server_url) as client:
+        results = client.watch(camera(), questions=_default_questions())
+        read = asyncio.ensure_future(anext(results))
+        await asyncio.wait_for(reading.wait(), 2)
+        if cancel_reader:
+            read.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await read
+    assert stopped.is_set()
+    if not cancel_reader:
+        with pytest.raises(StopAsyncIteration):
+            await read
 
 
 @pytest.mark.asyncio
