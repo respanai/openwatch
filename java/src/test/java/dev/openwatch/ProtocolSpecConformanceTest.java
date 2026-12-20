@@ -58,6 +58,7 @@ class ProtocolSpecConformanceTest {
                 case "replay_buffer.json" -> verifyReplayBufferSpec(root);
                 case "close_codes.json" -> verifyCloseCodesSpec(root);
                 case "http_errors.json" -> verifyHttpErrorsSpec(root);
+                case "image_resend.json" -> verifyImageResendSpec(root);
                 case "questions.json" -> verifyQuestionsSpec(root);
                 case "state_machine.json" -> verifyStateMachineSpec(root);
                 default -> fail("Unhandled spec/protocol file discovered: " + name);
@@ -66,11 +67,45 @@ class ProtocolSpecConformanceTest {
         }
 
         assertEquals(
-                Set.of("vp9.json", "replay_buffer.json", "close_codes.json",
-                        "http_errors.json", "questions.json", "state_machine.json"),
+                Set.of("vp9.json", "replay_buffer.json", "close_codes.json", "http_errors.json",
+                        "image_resend.json", "questions.json", "state_machine.json"),
                 verified,
-                "Expected all 6 canonical spec/protocol/*.json files to be verified"
+                "Expected all 7 canonical spec/protocol/*.json files to be verified"
         );
+    }
+
+    private void verifyImageResendSpec(Map<String, Object> root) {
+        Map<String, Object> limits = Json.asMap(root.get("limits"));
+        assertEquals(ImageResend.MAX_RESEND_IMAGES, Json.asLong(limits.get("max_images")).longValue());
+        assertEquals(ImageResend.MAX_RESEND_BYTES, Json.asLong(limits.get("max_bytes")).longValue());
+        for (Object item : Json.asList(root.get("cases"))) {
+            Map<String, Object> c = Json.asMap(item);
+            String desc = Json.asString(c.get("description"));
+            long maxImages = c.containsKey("max_images") ? Json.asLong(c.get("max_images")) : ImageResend.MAX_RESEND_IMAGES;
+            long maxBytes = c.containsKey("max_bytes") ? Json.asLong(c.get("max_bytes")) : ImageResend.MAX_RESEND_BYTES;
+            ImageResend images = new ImageResend((int) maxImages, maxBytes);
+            for (Object s : Json.asList(c.get("steps"))) {
+                Map<String, Object> step = Json.asMap(s);
+                switch (Json.asString(step.get("op"))) {
+                    case "send" -> {
+                        // Each image's first byte is its index, so a resend names what it carries.
+                        byte[] image = new byte[Json.asInt(step.get("size"))];
+                        Arrays.fill(image, (byte) images.sent());
+                        images.recordSent(image);
+                    }
+                    case "result" -> assertEquals(Json.asBoolean(step.get("expect_delivered")),
+                            images.answered(Json.asLong(step.get("client_seq"))), desc);
+                    case "reattach" -> {
+                        Object base = step.get("expect_image_base");
+                        assertEquals(base == null ? null : Json.asLong(base), images.imageBase(), desc);
+                        List<Long> resent = images.unanswered().stream().map(i -> (long) i[0]).toList();
+                        List<Long> expected = Json.asList(step.get("expect_resend")).stream().map(Json::asLong).toList();
+                        assertEquals(expected, resent, desc);
+                    }
+                    default -> fail("unknown op in " + desc);
+                }
+            }
+        }
     }
 
     private void verifyVp9Spec(Map<String, Object> root) {

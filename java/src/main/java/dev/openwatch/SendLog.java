@@ -7,6 +7,7 @@ import java.util.concurrent.TimeUnit;
 /** One input sequence and clock per attachment history. Guarded by the stream lock. */
 final class SendLog {
     final ReplayBuffer replay = new ReplayBuffer();
+    final ImageResend images = new ImageResend();
     private final long started = System.nanoTime();
     private final Map<Long, Long> times = new HashMap<>();
     private long lastMs = -1;
