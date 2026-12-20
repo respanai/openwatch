@@ -66,7 +66,8 @@ func TestReservedFrameDoesNotCreateReplayGap(t *testing.T) {
 
 func TestImageReattachPreservesOpaqueRouting(t *testing.T) {
 	input := "wss://example.test/ws?tag=%2f&ack&to%6Ben=old&tag=x+y&image_base=7&image_elapsed%5fms=50"
-	got, err := buildWSAttachURL(input, "a+b &", 4, 5, 100)
+	base := uint64(5)
+	got, err := buildWSAttachURL(input, "a+b &", 4, &base, 100)
 	want := "wss://example.test/ws?tag=%2f&tag=x+y&token=a%2Bb+%26&ack=4&image_base=5&image_elapsed_ms=100"
 	if err != nil || got != want {
 		t.Fatalf("unexpected attach URL %q, %v", got, err)
@@ -75,7 +76,7 @@ func TestImageReattachPreservesOpaqueRouting(t *testing.T) {
 
 func TestURLDiagnosticsOmitCredentials(t *testing.T) {
 	_, configErr := NewClient("", "bad://marker-base")
-	_, attachErr := buildWSAttachURL("wss://[bad?token=marker-query", "marker-token", 0, 0, 0)
+	_, attachErr := buildWSAttachURL("wss://[bad?token=marker-query", "marker-token", 0, nil, 0)
 	for _, err := range []error{configErr, attachErr} {
 		if !errors.Is(err, ErrInvalidConfig) || strings.Contains(err.Error(), "marker-") {
 			t.Errorf("invalid URL diagnostics exposed credentials or changed error type")
@@ -183,5 +184,17 @@ func TestDrainDeadlineInterruptsStalledWrite(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("write outlived drain")
+	}
+}
+
+func TestImageAttachNamesBaseZero(t *testing.T) {
+	zero := uint64(0)
+	got, err := buildWSAttachURL("wss://example.test/ws", "t", 0, &zero, 7)
+	want := "wss://example.test/ws?token=t&ack=0&image_base=0&image_elapsed_ms=7"
+	if err != nil || got != want {
+		t.Fatalf("unexpected attach URL %q, %v", got, err)
+	}
+	if got, _ := buildWSAttachURL("wss://example.test/ws", "t", 0, nil, 7); got != "wss://example.test/ws?token=t&ack=0" {
+		t.Fatalf("a stream with no image named image_base: %q", got)
 	}
 }

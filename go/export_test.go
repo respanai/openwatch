@@ -279,3 +279,20 @@ var ParseHTTPError = parseHTTPError
 func (fe *FilterEngine) ValidateAnswerKind(ans Answer) error {
 	return validateAnswerKind(fe.machines[ans.Question].kind, ans)
 }
+
+// ImageResend exposes the kept-image log to the shared image_resend.json cases.
+type ImageResend struct{ r imageResend }
+
+const (
+	MaxResendImages = maxResendImages
+	MaxResendBytes  = maxResendBytes
+)
+
+func NewImageResend(maxImages, maxBytes int) *ImageResend {
+	return &ImageResend{r: newImageResend(maxImages, maxBytes)}
+}
+func (i *ImageResend) RecordSent(image []byte)      { i.r.recordSent(image) }
+func (i *ImageResend) Answer(clientSeq uint64) bool { return i.r.answer(clientSeq) }
+func (i *ImageResend) ImageBase() *uint64           { return i.r.imageBase() }
+func (i *ImageResend) Unanswered() [][]byte         { return i.r.unanswered() }
+func (i *ImageResend) Sent() uint64                 { return i.r.sent }

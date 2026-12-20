@@ -16,7 +16,9 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-func buildWSAttachURL(wsURL, token string, ack, imageBase, imageElapsedMS uint64) (string, error) {
+// imageBase is nil on a stream that sent no image; an image stream names it, 0 included, so
+// the gateway knows the images that follow may be ones it already received.
+func buildWSAttachURL(wsURL, token string, ack uint64, imageBase *uint64, imageElapsedMS uint64) (string, error) {
 	u, err := url.Parse(wsURL)
 	if err != nil {
 		return "", fmt.Errorf("%w: invalid ws_url", ErrInvalidConfig)
@@ -36,8 +38,8 @@ func buildWSAttachURL(wsURL, token string, ack, imageBase, imageElapsedMS uint64
 		}
 	}
 	query.WriteString("token=" + url.QueryEscape(token) + "&ack=" + strconv.FormatUint(ack, 10))
-	if imageBase > 0 {
-		query.WriteString("&image_base=" + strconv.FormatUint(imageBase, 10))
+	if imageBase != nil {
+		query.WriteString("&image_base=" + strconv.FormatUint(*imageBase, 10))
 		query.WriteString("&image_elapsed_ms=" + strconv.FormatUint(imageElapsedMS, 10))
 	}
 	u.RawQuery = query.String()
@@ -217,7 +219,7 @@ func attachStream(
 	engine *FilterEngine,
 	questionKinds map[string]KindType,
 ) (*Stream, error) {
-	initialURL, err := buildWSAttachURL(created.WSURL, created.Token, 0, 0, 0)
+	initialURL, err := buildWSAttachURL(created.WSURL, created.Token, 0, nil, 0)
 	if err != nil {
 		return nil, err
 	}

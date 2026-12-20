@@ -39,6 +39,7 @@ func TestSpecProtocolAutoDiscovery(t *testing.T) {
 	handlers := map[string]func(t *testing.T, raw []byte){
 		"vp9.json":           runSpecVP9,
 		"replay_buffer.json": runSpecReplayBuffer,
+		"image_resend.json":  runSpecImageResend,
 		"close_codes.json":   runSpecCloseCodes,
 		"http_errors.json":   runSpecHTTPErrors,
 		"questions.json":     runSpecQuestions,
@@ -570,5 +571,71 @@ func TestProtocolWireJSONRoundTrip(t *testing.T) {
 		if !reflect.DeepEqual(out, v) {
 			t.Fatalf("round-trip value = %+v, want %+v", out, v)
 		}
+	}
+}
+
+func runSpecImageResend(t *testing.T, raw []byte) {
+	var spec struct {
+		Limits struct {
+			MaxImages int `json:"max_images"`
+			MaxBytes  int `json:"max_bytes"`
+		} `json:"limits"`
+		Cases []struct {
+			Description string `json:"description"`
+			MaxImages   *int   `json:"max_images"`
+			MaxBytes    *int   `json:"max_bytes"`
+			Steps       []struct {
+				Op              string   `json:"op"`
+				Size            int      `json:"size"`
+				ClientSeq       uint64   `json:"client_seq"`
+				ExpectDelivered bool     `json:"expect_delivered"`
+				ExpectImageBase *uint64  `json:"expect_image_base"`
+				ExpectResend    []uint64 `json:"expect_resend"`
+			} `json:"steps"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatalf("unmarshal image_resend.json: %v", err)
+	}
+	if spec.Limits.MaxImages != openwatch.MaxResendImages || spec.Limits.MaxBytes != openwatch.MaxResendBytes {
+		t.Fatalf("limits %+v differ from the SDK's (%d, %d)", spec.Limits, openwatch.MaxResendImages, openwatch.MaxResendBytes)
+	}
+	for _, tc := range spec.Cases {
+		tc := tc
+		t.Run(tc.Description, func(t *testing.T) {
+			maxImages, maxBytes := spec.Limits.MaxImages, spec.Limits.MaxBytes
+			if tc.MaxImages != nil {
+				maxImages = *tc.MaxImages
+			}
+			if tc.MaxBytes != nil {
+				maxBytes = *tc.MaxBytes
+			}
+			images := openwatch.NewImageResend(maxImages, maxBytes)
+			for i, step := range tc.Steps {
+				switch step.Op {
+				case "send":
+					// Each image's first byte is its index, so a resend names what it carries.
+					images.RecordSent(bytes.Repeat([]byte{byte(images.Sent())}, step.Size))
+				case "result":
+					if got := images.Answer(step.ClientSeq); got != step.ExpectDelivered {
+						t.Fatalf("step %d: delivered %v, want %v", i, got, step.ExpectDelivered)
+					}
+				case "reattach":
+					base := images.ImageBase()
+					if (base == nil) != (step.ExpectImageBase == nil) || (base != nil && *base != *step.ExpectImageBase) {
+						t.Fatalf("step %d: image_base %v, want %v", i, base, step.ExpectImageBase)
+					}
+					resend := []uint64{}
+					for _, image := range images.Unanswered() {
+						resend = append(resend, uint64(image[0]))
+					}
+					if !reflect.DeepEqual(resend, append([]uint64{}, step.ExpectResend...)) {
+						t.Fatalf("step %d: resend %v, want %v", i, resend, step.ExpectResend)
+					}
+				default:
+					t.Fatalf("step %d: unknown op %q", i, step.Op)
+				}
+			}
+		})
 	}
 }
