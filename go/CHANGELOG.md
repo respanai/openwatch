@@ -1,8 +1,12 @@
 # Changelog
 
-## [0.1.0-alpha.8] (unreleased)
+## [0.1.0-alpha.9]
 
+- Add `watch()` for files, images and live sources (HTTP(S), RTSP) with the OpenWatch Media runtime, and pipeline compressed live input under a negotiated count and size window.
 - After a reconnect the stream resends the images that have no result yet (up to 256 images and 32 MiB), from the oldest, and names it as `image_base`. A duplicate result for an image already answered is acknowledged but not delivered.
+
+## [0.1.0-alpha.8]
+
 - Closing appends final state endings after the bounded live backlog. Both readers drain before returning the terminal error or `io.EOF`.
 - Use the stream and filter APIs instead of replay buffers, raw messages, transition tables and test-only observation helpers. Use IsHTTPRetryStatus to check retry policy.
 - One worker now owns reconnect, replay and shutdown. Frame submission uses a bounded channel and preserves sequence order across senders.
