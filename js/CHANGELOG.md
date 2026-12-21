@@ -4,7 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [0.1.0-alpha.8] (unreleased)
+## [0.1.0-alpha.9]
+
+- Add `watch()` for files, images and live sources (HTTP(S), RTSP) with the OpenWatch Media runtime, and pipeline compressed live input under a negotiated count and size window.
+
+## [0.1.0-alpha.8]
 
 - Ack results every 32 results as well as every second, keep acking while draining, and ack once more before `end`. Close `4408` (no ack for 60 s) is final and keeps its reason; close codes this SDK does not know now reconnect within the hold window.
 - Receive deadlines now reject with code `timeout`. Zero polls immediately. Only clean end resolves to `null`.

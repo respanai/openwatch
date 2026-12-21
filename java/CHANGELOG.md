@@ -1,6 +1,10 @@
 # Changelog
 
-## [0.1.0-alpha.8] (unreleased)
+## [0.1.0-alpha.9]
+
+- Add `watch()` for files, images and live sources (HTTP(S), RTSP) with the OpenWatch Media runtime, and pipeline compressed live input under a negotiated count and size window.
+
+## [0.1.0-alpha.8]
 
 - Zero polls, negative waits indefinitely, and expired reads throw `TIMEOUT`. Both readers drain before reporting terminal errors. Use event record constructors in place of static factories.
 - Use typed results and events in place of JSON convenience methods. Read answer and event fields on the matching record. Successful sendVp9 calls return a long.

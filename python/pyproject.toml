@@ -29,7 +29,7 @@ dependencies = [
     "python-multipart>=0.0.20,<1",
     "pydantic>=2.7",
     "websockets>=14.0",
-    "openwatch-media==0.1.0a8",
+    "openwatch-media==0.1.0a9",
 ]
 
 [project.optional-dependencies]
