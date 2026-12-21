@@ -52,7 +52,7 @@ When sending images through ingress, use the optional source index on each resul
 | C++ | JSON field `client_seq` | `stream.dropped_frames()` |
 | Rust | `result.client_seq` | `stream.dropped_frames()` |
 
-On reconnect, the SDK sends the number of previously attempted images as `image_base`. Updated transparent gateways use this to keep input numbering continuous across sockets, including skipped images. Older gateways may restart numbering at zero. Explicit image mode preserves the count across reconnects while the same bridge session is retained. Older servers and VP9 streams can omit the input index. The counters reflect received notifications only. Reasons include `encoder_busy`, `not_ready`, `decode_failed`, `unsupported_format` and `replay_full`. If the socket closes abnormally while draining, read through the queued results to observe the terminal transport error.
+On reconnect, the SDK resends the images that have no result yet, from the oldest, and names that image as `image_base`. The gateway skips the ones it already received, so an image lost with the old socket is still answered, once. Older servers and VP9 streams can omit the input index. The counters reflect received notifications only. Reasons include `encoder_busy`, `not_ready`, `decode_failed`, `unsupported_format` and `replay_full`. If the socket closes abnormally while draining, read through the queued results to observe the terminal transport error.
 
 ## License
 

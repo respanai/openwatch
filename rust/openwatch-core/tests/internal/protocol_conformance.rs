@@ -3,6 +3,7 @@
 //! Auto-discovers and verifies ALL `spec/protocol/*.json` files:
 //! * `vp9.json` (header parsing, v2 framing, invalid wire payloads)
 //! * `replay_buffer.json` (keyframe-first, mid-GOP ack snapping, replay, caps)
+//! * `image_resend.json` (unanswered images kept, released by results, resent on reattach)
 //! * `close_codes.json` (canonical WebSocket close code classification)
 //! * `http_errors.json` (canonical HTTP status/body error mapping and retryability)
 //! * `questions.json` (question serialization and validation vectors)
@@ -15,6 +16,7 @@ use std::path::PathBuf;
 use crate::fixtures;
 use crate::{
     error::error_from_http,
+    image_resend::{ImageResend, MAX_RESEND_BYTES, MAX_RESEND_IMAGES},
     protocol::*,
     replay_buffer::ReplayBuffer,
     vp9::{decode_v2_frame, encode_v2_frame_at, parse_vp9_header},
@@ -402,6 +404,63 @@ fn verify_state_machine(spec: &Value) {
     );
 }
 
+fn verify_image_resend(spec: &Value) {
+    let limits = &spec["limits"];
+    let limit = |case: &Value, key: &str| {
+        case.get(key)
+            .unwrap_or(&limits[key])
+            .as_u64()
+            .expect("numeric limit") as usize
+    };
+    assert_eq!(
+        (MAX_RESEND_IMAGES, MAX_RESEND_BYTES),
+        (
+            limit(&Value::Null, "max_images"),
+            limit(&Value::Null, "max_bytes")
+        )
+    );
+    for case in spec["cases"].as_array().expect("cases array") {
+        let desc = case["description"].as_str().unwrap_or("?");
+        let mut images = ImageResend::new(limit(case, "max_images"), limit(case, "max_bytes"));
+        for step in case["steps"].as_array().expect("steps array") {
+            match step["op"].as_str().expect("op") {
+                // Each image's first byte is its index, so a resend names what it carries.
+                "send" => {
+                    let size = step["size"].as_u64().expect("size") as usize;
+                    images.record_sent(vec![images.sent() as u8; size]);
+                }
+                "result" => assert_eq!(
+                    images.answered(step["client_seq"].as_u64().expect("client_seq")),
+                    step["expect_delivered"]
+                        .as_bool()
+                        .expect("expect_delivered"),
+                    "{desc}"
+                ),
+                "reattach" => {
+                    assert_eq!(
+                        images.image_base(),
+                        step["expect_image_base"].as_u64(),
+                        "{desc}"
+                    );
+                    let resent: Vec<u64> = images
+                        .unanswered()
+                        .iter()
+                        .map(|i| u64::from(i[0]))
+                        .collect();
+                    let expected: Vec<u64> = step["expect_resend"]
+                        .as_array()
+                        .expect("expect_resend")
+                        .iter()
+                        .map(|v| v.as_u64().expect("index"))
+                        .collect();
+                    assert_eq!(resent, expected, "{desc}");
+                }
+                other => panic!("{desc}: unknown op {other}"),
+            }
+        }
+    }
+}
+
 #[test]
 fn all_discovered_protocol_spec_files_conform() {
     let Some(dir) = crate::shared_spec_dir("protocol") else {
@@ -433,6 +492,7 @@ fn all_discovered_protocol_spec_files_conform() {
         match stem.as_str() {
             "vp9" => verify_vp9(&spec),
             "replay_buffer" => verify_replay_buffer(&spec),
+            "image_resend" => verify_image_resend(&spec),
             "close_codes" => verify_close_codes(&spec),
             "http_errors" => verify_http_errors(&spec),
             "questions" => verify_questions(&spec),

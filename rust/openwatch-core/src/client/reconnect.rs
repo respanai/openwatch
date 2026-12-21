@@ -60,7 +60,6 @@ impl ReconnectController {
         &mut self,
         created: &CreateStreamResponse,
         session: &Session,
-        image_base: u64,
         image_write_failed: bool,
     ) -> Result<Option<WsStream>> {
         let shared = &session.shared;
@@ -84,7 +83,9 @@ impl ReconnectController {
             hold.delay = (hold.delay * 2).min(Duration::from_secs(3));
             let (client_ack, image) = {
                 let log = &shared.lock().unwrap().log;
-                let image = (image_base > 0).then(|| (image_base, log.elapsed_ms()));
+                // An image stream always names its base, 0 included: the gateway then
+                // knows the images that follow may be ones it already received.
+                let image = log.images.image_base().map(|base| (base, log.elapsed_ms()));
                 (log.replay.client_ack(), image)
             };
             let url = build_ws_attach_url(&created.ws_url, &created.token, client_ack, image)?;
@@ -93,12 +94,7 @@ impl ReconnectController {
                 Ok(Some(pair)) => pair,
                 Ok(None) => return Ok(None),
                 Err(OpenWatchError::Closed) => {
-                    if shared
-                        .lock()
-                        .unwrap()
-                        .log
-                        .has_pending(image_base, image_write_failed)
-                    {
+                    if shared.lock().unwrap().log.has_pending(image_write_failed) {
                         return Err(OpenWatchError::Transport(
                             "closed with undelivered frames".into(),
                         ));
@@ -112,9 +108,17 @@ impl ReconnectController {
                 }) if HTTP_RETRY_STATUSES.contains(&status) => continue,
                 Err(err) => return Err(err),
             };
-            let frames = shared.lock().unwrap().log.replay.resume(seq)?;
-            for frame in frames {
-                let encoded = pack_vp9(frame.seq, &frame.vp9, frame.t_ms);
+            let (frames, images) = {
+                let log = &mut shared.lock().unwrap().log;
+                (log.replay.resume(seq)?, log.images.unanswered())
+            };
+            // VP9 frames from the ack, then the images from the image_base the attach named:
+            // the gateway skips the ones it already received.
+            let replay = frames
+                .into_iter()
+                .map(|frame| pack_vp9(frame.seq, &frame.vp9, frame.t_ms))
+                .chain(images);
+            for encoded in replay {
                 if !matches!(
                     tokio::time::timeout(
                         deadline
@@ -129,12 +133,7 @@ impl ReconnectController {
                         self.begin(&mut shared.lock().unwrap(), duration)?;
                         continue 'retry;
                     }
-                    if shared
-                        .lock()
-                        .unwrap()
-                        .log
-                        .has_pending(image_base, image_write_failed)
-                    {
+                    if shared.lock().unwrap().log.has_pending(image_write_failed) {
                         return Err(OpenWatchError::Transport(
                             "closed with undelivered frames".into(),
                         ));

@@ -514,6 +514,28 @@ async def test_image_drop_once(mock_server_url: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_image_lost_in_transit(mock_server_url: str) -> None:
+    """Images written after the gateway's last one are resent from the oldest unanswered."""
+    async with (
+        OpenWatch(api_key="test", base_url=mock_server_url) as client,
+        await client.connect(
+            questions=_default_questions(), metadata={"scenario": "image_lost_in_transit"}
+        ) as stream,
+    ):
+        assert await stream.send_image(bytes([255, 216, 0, 255, 217])) == 0
+        first = await stream.receive(wait_s=3)
+        assert first is not None
+        assert first["client_seq"] == 0
+        for index in range(1, 4):
+            assert await stream.send_image(bytes([255, 216, index, 255, 217])) == index
+        results = [await stream.receive(wait_s=3) for _ in range(3)]
+        assert [r["client_seq"] for r in results if r is not None] == [1, 2, 3]
+    info = await _inspect(mock_server_url, stream.stream_id)
+    assert info["attach_count"] == 2
+    assert info["received_seqs"] == [0, 1, 2, 3]
+
+
+@pytest.mark.asyncio
 async def test_mock_scenario_drop_1011_once(mock_server_url: str) -> None:
     """Scenario: drop_1011_once — reconnects with keyframe replay, zero duplicates."""
     await _reset(mock_server_url)

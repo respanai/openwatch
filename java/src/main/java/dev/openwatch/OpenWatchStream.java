@@ -115,7 +115,7 @@ public final class OpenWatchStream implements AutoCloseable {
             List<Protocol.Question> questions,
             FilterEngine engine
     ) {
-        String url = buildWsAttachUrl(created.wsUrl(), created.token(), 0L, 0L, 0L);
+        String url = buildWsAttachUrl(created.wsUrl(), created.token(), 0L, null, 0L);
         Attachment attachment = connectAndAwaitAck(http, url, System.nanoTime() + OpenWatchClient.WS_CONNECT_TIMEOUT.toNanos(), false);
         return start(client, http, created, questions, engine, attachment);
     }
@@ -429,7 +429,6 @@ public final class OpenWatchStream implements AutoCloseable {
         private Attachment current;
         private long lastAckTickNanos = System.nanoTime();
         private long lastSentAck = 0L;
-        private long imageBase = 0L;
         private boolean imageWriteFailed;
         private CountDownLatch endingLatch = null;
         // Non-null while reconnecting. Keep the latest cause until replay succeeds.
@@ -460,8 +459,10 @@ public final class OpenWatchStream implements AutoCloseable {
                 }
 
                 long clientAck;
+                Long imageBase;
                 synchronized (stateLock) {
                     clientAck = log.replay.clientAck();
+                    imageBase = log.images.imageBase();
                 }
                 String reconnectUrl = buildWsAttachUrl(
                         created.wsUrl(), created.token(), clientAck, imageBase, log.elapsedMs());
@@ -513,13 +514,23 @@ public final class OpenWatchStream implements AutoCloseable {
             WebSocket newWs = attachment.socket();
             if (isStopping()) return false;
             List<ReplayBuffer.BufferedFrame> frames;
+            List<byte[]> images;
             synchronized (stateLock) {
                 frames = log.replay.resume(attachment.ack());
+                images = log.images.unanswered();
             }
             for (ReplayBuffer.BufferedFrame frame : frames) {
                 if (isStopping()) return false;
                 if (!writer.binary(newWs,
                         Vp9.packFrame(frame.seq(), frame.vp9(), frame.tMs()), deadline)) {
+                    writeFailed(attachment.listener(), deadline);
+                    return false;
+                }
+            }
+            // From the image_base the attach named: the gateway skips those it received.
+            for (byte[] image : images) {
+                if (isStopping()) return false;
+                if (!writer.binary(newWs, image, deadline)) {
                     writeFailed(attachment.listener(), deadline);
                     return false;
                 }
@@ -549,6 +560,12 @@ public final class OpenWatchStream implements AutoCloseable {
             synchronized (stateLock) {
                 // Drop duplicate / already-acknowledged results before delivery and filtering.
                 if (seq < log.replay.clientAck()) {
+                    return;
+                }
+                if (parsed.clientSeq() != null && !log.images.answered(parsed.clientSeq())) {
+                    // An image resent after a reconnect, answered twice by an older gateway.
+                    log.replay.recordResultReceived(seq);
+                    retry.progress(log.replay.clientAck(), 0);
                     return;
                 }
                 log.replay.recordResultReceived(seq);
@@ -632,8 +649,10 @@ public final class OpenWatchStream implements AutoCloseable {
                     var frame = vp9.frame();
                     payload = Vp9.packFrame(frame.seq(), frame.vp9(), frame.tMs());
                 } else {
-                    imageBase++;
                     payload = ((SendImage) sf).bytes();
+                    synchronized (stateLock) {
+                        log.images.recordSent(payload);
+                    }
                 }
                 if (!writer.binary(current.socket(), payload)) {
                     imageWriteFailed = sf instanceof SendImage;
@@ -652,7 +671,7 @@ public final class OpenWatchStream implements AutoCloseable {
 
         private void requireDelivered() {
             synchronized (stateLock) {
-                if (imageWriteFailed || log.hasPending(imageBase)) {
+                if (imageWriteFailed || log.hasPending(log.images.sent())) {
                     throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
                             "closed with undelivered frames");
                 }
@@ -704,7 +723,7 @@ public final class OpenWatchStream implements AutoCloseable {
                 while (true) {
                     if (retryCause != null && !resume()) {
                         synchronized (stateLock) {
-                            if (closeInitiated && (imageWriteFailed || log.hasPending(imageBase))) {
+                            if (closeInitiated && (imageWriteFailed || log.hasPending(log.images.sent()))) {
                                 throw new OpenWatchException(OpenWatchException.ErrorCode.TRANSPORT,
                                         "closed with undelivered frames");
                             }

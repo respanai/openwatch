@@ -27,6 +27,29 @@ import {
 import { Vp9ReplayBuffer, encodeFrame, parseVp9Header } from "../../src/vp9.js";
 import { decodeFrame, syntheticVp9Delta, syntheticVp9Keyframe } from "../fakes/vp9.js";
 import { validateQuestion } from "../../src/questions.js";
+import {
+  ImageResend,
+  MAX_RESEND_BYTES,
+  MAX_RESEND_IMAGES,
+} from "../../src/internal/image-resend.js";
+
+interface ImageResendStep {
+  op: "send" | "result" | "reattach";
+  size?: number;
+  client_seq?: number;
+  expect_delivered?: boolean;
+  expect_image_base?: number | null;
+  expect_resend?: number[];
+}
+interface ImageResendSpec {
+  limits: { max_images: number; max_bytes: number };
+  cases: {
+    description: string;
+    max_images?: number;
+    max_bytes?: number;
+    steps: ImageResendStep[];
+  }[];
+}
 
 const SPEC_DIR = join(import.meta.dirname, "../../../spec/protocol");
 
@@ -276,6 +299,36 @@ for (const file of discoveredFiles) {
         expect(buf.framesFrom(0).map((f) => f.seq)).toEqual([4, 5]);
         expect(buf.framesFrom(0)[0]!.isKeyframe).toBe(true);
       });
+    });
+  } else if (file === "image_resend.json") {
+    HANDLED_FILES.add(file);
+    const spec = loadSpec<ImageResendSpec>(file);
+    describe(`spec/protocol/${file}`, () => {
+      it("limits match", () => {
+        expect([MAX_RESEND_IMAGES, MAX_RESEND_BYTES]).toEqual([
+          spec.limits.max_images,
+          spec.limits.max_bytes,
+        ]);
+      });
+      for (const c of spec.cases) {
+        it(c.description, () => {
+          const images = new ImageResend(
+            c.max_images ?? spec.limits.max_images,
+            c.max_bytes ?? spec.limits.max_bytes,
+          );
+          for (const step of c.steps) {
+            if (step.op === "send") {
+              // Each image's first byte is its index, so a resend names what it carries.
+              images.recordSent(new Uint8Array(step.size!).fill(images.sent));
+            } else if (step.op === "result") {
+              expect(images.answered(step.client_seq!)).toBe(step.expect_delivered);
+            } else {
+              expect(images.imageBase() ?? null).toBe(step.expect_image_base);
+              expect(images.unanswered().map((image) => image[0])).toEqual(step.expect_resend);
+            }
+          }
+        });
+      }
     });
   } else if (file === "close_codes.json") {
     HANDLED_FILES.add(file);

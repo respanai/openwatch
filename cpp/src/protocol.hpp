@@ -2,6 +2,7 @@
 
 #include "openwatch/client.hpp"
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <set>
 #include <string>
 
@@ -50,7 +51,7 @@ std::set<std::string> validate_questions(const nlohmann::json& questions);
 bool valid_location(const nlohmann::json& item, bool points);
 std::string url_encode_param(const std::string& value);
 std::string build_ws_attach_url(const std::string& ws_url, const std::string& token, uint64_t ack,
-                                uint64_t image_base = 0, uint64_t elapsed_ms = 0);
+                                std::optional<uint64_t> image_base = std::nullopt, uint64_t elapsed_ms = 0);
 std::vector<uint8_t> pack_frame(uint64_t seq, const uint8_t* data, size_t len, uint64_t t_ms);
 
 struct ServerMessage {

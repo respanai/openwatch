@@ -1,6 +1,7 @@
 #pragma once
 
 #include "openwatch/client.hpp"
+#include "image_resend.hpp"
 #include "replay_buffer.hpp"
 
 #include <algorithm>
@@ -31,6 +32,7 @@ class SendLog {
 
 public:
     ReplayBuffer replay;
+    ImageResend images;
 
     uint64_t elapsed_ms() const {
         return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -49,8 +51,8 @@ public:
         return frame;
     }
 
-    bool has_pending(uint64_t attempted_images, bool image_write_failed) const {
-        return image_write_failed || next_image_ > attempted_images || replay.has_pending();
+    bool has_pending(bool image_write_failed) const {
+        return image_write_failed || next_image_ > images.sent() || replay.has_pending();
     }
 
     uint64_t image() {

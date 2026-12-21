@@ -168,8 +168,12 @@ export class Stream {
       );
     }
     return this.log.image(() => {
-      if (live) this.#ws.send(imageBytes);
-      else this.pendingImages.push(new Uint8Array(imageBytes));
+      if (live) {
+        // A copy: the caller may reuse its buffer before a resend needs it.
+        const image = new Uint8Array(imageBytes);
+        this.log.images.recordSent(image);
+        this.#ws.send(image);
+      } else this.pendingImages.push(new Uint8Array(imageBytes));
     });
   }
 
@@ -336,6 +340,12 @@ export class Stream {
       } else if (msg.type === "result") {
         const { seq, client_seq: input } = msg;
         if (seq < this.log.replay.clientAck) return;
+        if (input !== undefined && !this.log.images.answered(input)) {
+          // An image resent after a reconnect, answered twice by an older gateway.
+          this.log.replay.recordResultReceived(seq);
+          this.retry.progress(this.log.replay.clientAck, this.log.replay.serverAck);
+          return;
+        }
         const result: FrameResult = {
           ...msg,
           t: this.log.resultTime(input ?? seq),
@@ -494,7 +504,7 @@ export class Stream {
             this.#meta.wsUrl,
             this.#meta.token,
             this.log.replay.clientAck,
-            this.log.attemptedImages(this.pendingImages.length),
+            this.log.images.imageBase(),
             this.log.elapsedMs(),
           ),
         (ws, ack) => this.replayOn(ws, ack),
@@ -523,9 +533,13 @@ export class Stream {
       for (const frame of frames) {
         ws.send(packFrame(frame.seq, frame.vp9, frame.tMs));
       }
+      // From the image_base the attach named: the gateway skips those it received.
+      for (const image of this.log.images.unanswered()) ws.send(image);
       while (this.pendingImages.length) {
-        ws.send(this.pendingImages[0]!);
-        this.pendingImages.shift();
+        // Kept before the write: one lost with this socket is resent on the next.
+        const image = this.pendingImages.shift()!;
+        this.log.images.recordSent(image);
+        ws.send(image);
       }
     } catch (err) {
       // Keep the listener attached briefly for any result or fatal close racing this write.

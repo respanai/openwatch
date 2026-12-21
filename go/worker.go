@@ -18,7 +18,6 @@ type streamWorker struct {
 	readerCancel     chan struct{}
 	readCh           <-chan wsReadEvent
 	readerDone       <-chan struct{}
-	imageBase        uint64
 	imageWriteFailed bool
 	reconnecting     bool
 	retryWindow      reconnectWindow
@@ -100,12 +99,13 @@ func (w *streamWorker) reconnect(closeCtx context.Context) bool {
 	w.reconnecting = false
 	s.mu.Lock()
 	frames, err := s.log.replay.Resume(seq)
+	images := s.log.images.unanswered()
 	s.mu.Unlock()
 	if err != nil {
 		s.transition(StreamStateFailed, err)
 		return false
 	}
-	err = replayFrames(closeCtx, next, frames, deadline)
+	err = replayFrames(closeCtx, next, frames, images, deadline)
 	if err != nil {
 		return w.writeFailed(err, time.Time{})
 	}
@@ -123,7 +123,9 @@ func (w *streamWorker) write(cmd outboundCmd, deadline time.Time) error {
 		w.mu.Unlock()
 		payload = packFrame(f.Seq, f.VP9, f.TMS)
 	} else {
-		w.imageBase++
+		w.mu.Lock()
+		w.log.images.recordSent(cmd.image)
+		w.mu.Unlock()
 	}
 	if deadline.IsZero() {
 		deadline = time.Now().Add(defaultWSWriteTimeout)
@@ -312,7 +314,7 @@ func (s *Stream) runLoop(initialConn *websocket.Conn) {
 func (w *streamWorker) finish(checkDelivery bool) bool {
 	if checkDelivery {
 		w.mu.Lock()
-		pending := w.imageWriteFailed || w.log.hasPending(w.imageBase)
+		pending := w.imageWriteFailed || w.log.hasPending(w.log.images.sent)
 		w.mu.Unlock()
 		if pending {
 			w.transition(StreamStateFailed, fmt.Errorf("%w: closed with undelivered frames", ErrTransport))
@@ -415,6 +417,14 @@ func (w *streamWorker) deliver(msg *serverMsg) error {
 	input := msg.Seq
 	if msg.ClientSeq != nil {
 		input = *msg.ClientSeq
+		if !s.log.images.answer(input) {
+			// An image resent after a reconnect, answered twice by an older gateway.
+			s.log.replay.RecordResultReceived(msg.Seq)
+			newClientAck := s.log.replay.ClientAck()
+			s.mu.Unlock()
+			w.retryWindow.progress(newClientAck, 0)
+			return nil
+		}
 	}
 	t := s.log.resultTime(input)
 	s.log.replay.RecordResultReceived(msg.Seq)

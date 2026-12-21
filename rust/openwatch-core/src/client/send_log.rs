@@ -1,7 +1,9 @@
 use super::{BTreeMap, BufferedFrame, Instant, OpenWatchError, ReplayBuffer, Result};
+use crate::image_resend::ImageResend;
 
 pub(super) struct SendLog {
     pub(super) replay: ReplayBuffer,
+    pub(super) images: ImageResend,
     next_image: u64,
     started: Instant,
     times: BTreeMap<u64, u64>,
@@ -11,6 +13,7 @@ impl SendLog {
     pub(super) fn new(replay: ReplayBuffer) -> Self {
         Self {
             replay,
+            images: ImageResend::default(),
             next_image: 0,
             started: Instant::now(),
             times: BTreeMap::new(),
@@ -47,8 +50,9 @@ impl SendLog {
         Ok(frame)
     }
 
-    pub(super) fn has_pending(&self, attempted_images: u64, image_write_failed: bool) -> bool {
-        image_write_failed || self.next_image > attempted_images || self.replay.has_pending()
+    /// Frames or images accepted and not yet written, or an image whose write failed.
+    pub(super) fn has_pending(&self, image_write_failed: bool) -> bool {
+        image_write_failed || self.next_image > self.images.sent() || self.replay.has_pending()
     }
 
     pub(super) fn image(&mut self) -> Result<u64> {
@@ -87,8 +91,9 @@ mod tests {
     fn attempted_image_is_pending_when_the_write_failed() {
         let mut log = SendLog::new(ReplayBuffer::with_defaults());
         assert_eq!(log.image().unwrap(), 0);
-        assert!(log.has_pending(0, false));
-        assert!(log.has_pending(1, true));
-        assert!(!log.has_pending(1, false));
+        assert!(log.has_pending(false));
+        log.images.record_sent(vec![0]);
+        assert!(log.has_pending(true));
+        assert!(!log.has_pending(false));
     }
 }

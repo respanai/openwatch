@@ -8,6 +8,7 @@ import (
 // The stream lock protects sequence assignment and replay state.
 type sendLog struct {
 	replay       *replayBuffer
+	images       imageResend
 	nextImageSeq uint64
 	started      time.Time
 	lastMS       uint64
@@ -15,7 +16,12 @@ type sendLog struct {
 }
 
 func newSendLog(replay *replayBuffer) sendLog {
-	return sendLog{replay: replay, started: time.Now(), timestamps: make(map[uint64]uint64)}
+	return sendLog{
+		replay:     replay,
+		images:     newImageResend(maxResendImages, maxResendBytes),
+		started:    time.Now(),
+		timestamps: make(map[uint64]uint64),
+	}
 }
 
 func (s *sendLog) recordTime(seq, tMS uint64) {

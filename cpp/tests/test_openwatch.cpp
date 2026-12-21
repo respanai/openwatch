@@ -6,6 +6,7 @@
 #include "../src/replay_buffer.hpp"
 #include "../src/send_log.hpp"
 #include "../src/input_window.hpp"
+#include "../src/image_resend.hpp"
 #include "../src/reconnect_window.hpp"
 #include "../src/close_codes.hpp"
 #include <nlohmann/json.hpp>
@@ -344,9 +345,10 @@ void run_protocol_replay_buffer_spec(const fs::path& path) {
     {
         openwatch::SendLog log;
         OW_CHECK(log.image() == 0);
-        OW_CHECK(log.has_pending(0, false));
-        OW_CHECK(log.has_pending(1, true));
-        OW_CHECK(!log.has_pending(1, false));
+        OW_CHECK(log.has_pending(false));
+        log.images.record_sent({0xff});
+        OW_CHECK(log.has_pending(true));
+        OW_CHECK(!log.has_pending(false));
     }
 
     // ReplayBuffer invariants across caught-up acks and oversized GOPs.
@@ -536,6 +538,39 @@ void run_protocol_questions_spec(const fs::path& path) {
               << invalid_count << " invalid)\n";
 }
 
+void run_protocol_image_resend_spec(const fs::path& path) {
+    const json spec = read_json_file(path.string());
+    const auto& limits = spec.at("limits");
+    OW_CHECK(limits.at("max_images").get<size_t>() == openwatch::MAX_RESEND_IMAGES);
+    OW_CHECK(limits.at("max_bytes").get<size_t>() == openwatch::MAX_RESEND_BYTES);
+    size_t case_count = 0;
+    for (const auto& c : spec.at("cases")) {
+        const auto description = c.at("description").get<std::string>();
+        openwatch::ImageResend images(c.value("max_images", limits.at("max_images").get<size_t>()),
+                                      c.value("max_bytes", limits.at("max_bytes").get<size_t>()));
+        for (const auto& step : c.at("steps")) {
+            const auto op = step.at("op").get<std::string>();
+            if (op == "send") {
+                // Each image's bytes are its index, so a resend names what it carries.
+                images.record_sent(std::vector<uint8_t>(step.at("size").get<size_t>(),
+                                                        static_cast<uint8_t>(images.sent())));
+            } else if (op == "result") {
+                OW_CHECK_MSG(images.answered(step.at("client_seq").get<uint64_t>())
+                                 == step.at("expect_delivered").get<bool>(), description);
+            } else {
+                const auto& base = step.at("expect_image_base");
+                const auto got = images.image_base();
+                OW_CHECK_MSG(base.is_null() ? !got : got == base.get<uint64_t>(), description);
+                std::vector<uint64_t> resent;
+                for (const auto& image : images.unanswered()) resent.push_back(image.at(0));
+                OW_CHECK_MSG(resent == step.at("expect_resend").get<std::vector<uint64_t>>(), description);
+            }
+        }
+        ++case_count;
+    }
+    std::cout << "[PASS] spec/protocol/image_resend.json (" << case_count << " cases)\n";
+}
+
 void run_protocol_state_machine_spec(const fs::path& path) {
     json spec = read_json_file(path.string());
 
@@ -680,6 +715,8 @@ void test_all_protocol_specs_autodiscovered() {
             run_protocol_close_codes_spec(p);
         } else if (name == "http_errors.json") {
             run_protocol_http_errors_spec(p);
+        } else if (name == "image_resend.json") {
+            run_protocol_image_resend_spec(p);
         } else if (name == "questions.json") {
             run_protocol_questions_spec(p);
         } else if (name == "state_machine.json") {
@@ -689,7 +726,7 @@ void test_all_protocol_specs_autodiscovered() {
         }
         ++handled;
     }
-    OW_CHECK(handled >= 6);
+    OW_CHECK(handled >= 7);
     std::cout << "[PASS] Auto-discovered and verified all " << handled << " spec/protocol/*.json files\n";
 }
 
@@ -1596,6 +1633,26 @@ void test_shared_mock_server_scenarios() {
         OW_CHECK(info.at("deleted") == true);
         OW_CHECK(info.at("attach_count") == 2);
         OW_CHECK(info.at("received_seqs") == json::array({0, 1}));
+    }
+
+    {
+        // Images written after the gateway's last one are resent from the oldest unanswered.
+        auto stream = client.connect(make_scenario_config("image_lost_in_transit").dump());
+        OW_CHECK(stream.send_image({0xff, 0xd8, 0, 0xff, 0xd9}) == 0);
+        auto first = stream.receive_result(3000);
+        OW_CHECK(first && first->client_seq == 0u);
+        for (uint8_t index : {1, 2, 3}) {
+            OW_CHECK(stream.send_image({0xff, 0xd8, index, 0xff, 0xd9}) == index);
+        }
+        for (uint64_t index : {1, 2, 3}) {
+            auto result = stream.receive_result(3000);
+            OW_CHECK(result && result->client_seq == index);
+        }
+        stream.close();
+        const auto info = mock.inspect(stream.stream_id());
+        OW_CHECK(info.at("attach_count") == 2);
+        OW_CHECK(info.at("received_seqs") == json::array({0, 1, 2, 3}));
+        std::cout << "[PASS] mock-server scenario: image_lost_in_transit\n";
     }
 
     {
@@ -2553,6 +2610,11 @@ void test_image_reattach_url() {
         "wss://example.invalid/ws?tag=%2f&ack&to%6Ben=old&tag=x+y&image_base=7&image_elapsed%5fms=50",
         "a+b &", 4, 5, 100);
     OW_CHECK(url == "wss://example.invalid/ws?tag=%2f&tag=x+y&token=a%2Bb%20%26&ack=4&image_base=5&image_elapsed_ms=100");
+    // An image stream names its base even when it is 0; a stream with no image omits it.
+    OW_CHECK(openwatch::detail::build_ws_attach_url("wss://example.invalid/ws", "t", 2, 0u, 9)
+             == "wss://example.invalid/ws?token=t&ack=2&image_base=0&image_elapsed_ms=9");
+    OW_CHECK(openwatch::detail::build_ws_attach_url("wss://example.invalid/ws", "t", 2)
+             == "wss://example.invalid/ws?token=t&ack=2");
 }
 
 int main() {

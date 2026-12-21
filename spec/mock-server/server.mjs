@@ -13,6 +13,10 @@
  *   - "normal" (default): Validates VP9 keyframe-first & monotonic seqs, answers every frame, advances server ack, handles end cleanly.
  *   - "send_image": Accepts raw JPEG/PNG binary payloads (simulating span-ingress) and answers every frame.
  *   - "image_drop_once": Drops after the first raw image, deferring its result until reattach.
+ *   - "image_lost_in_transit": Answers image 0, then drops on receiving image 1 and discards what follows it.
+ *     The reattach must name image_base=1 and resend images 1.. in order.
+ *   Image scenarios number each input image_base + its index on the socket, skip the ones already
+ *   received (as span-ingress does), and put client_seq on every image result.
  *   - "drop_1011_once": Drops the first WebSocket with close code 1011 after 2 frames, honours ?ack= on reattach, then answers all remaining frames.
  *   - "replay_duplicate_result": Drops first WS with 1011 after 2 frames, then intentionally re-sends result seq=0 on reattach to test client deduplication.
  *   - "ack_then_drop_loop": Sends initial ack on every attach, then closes 1011 immediately to test hold-deadline termination.
@@ -437,7 +441,7 @@ const server = http.createServer(async (req, res) => {
     const blankUrl = scenario === "malformed_create" && body.metadata.blank_url === true;
     const invalidScheme = scenario === "invalid_ws_scheme";
     // Reattach must replace stale session parameters without losing routing hints.
-    const query = scenario === "drop_1011_once" || scenario === "image_drop_once"
+    const query = ["drop_1011_once", "image_drop_once", "image_lost_in_transit"].includes(scenario)
       ? "?route=a%2Bb&opaque=%ff%2f+%20;v=2&flag&token=obsolete&to%6ben=duplicate&%61ck=999&ack=888&route=&image%5Fbase=10&image_elapsed_ms=obsolete"
       : "";
     const token = `wst_mock_${id}`;
@@ -599,13 +603,17 @@ server.on("upgrade", (req, socket) => {
     return;
   }
 
-  const resumeImages = rec.scenario === "image_drop_once" && rec.attachCount > 0;
-  if (rec.scenario === "drop_1011_once" || rec.scenario === "image_drop_once") {
+  // A function: "normal" turns into "send_image" at its first image.
+  const isImageScenario = () => ["send_image", "image_drop_once", "image_lost_in_transit"].includes(rec.scenario);
+  const resumeImages = ["image_drop_once", "image_lost_in_transit"].includes(rec.scenario) && rec.attachCount > 0;
+  // The oldest image with no result: image_drop_once got none, image_lost_in_transit answered 0.
+  const expectedBase = rec.scenario === "image_lost_in_transit" ? "1" : "0";
+  if (["drop_1011_once", "image_drop_once", "image_lost_in_transit"].includes(rec.scenario)) {
     const params = url.searchParams;
     const bases = params.getAll("image_base");
     const elapsed = params.getAll("image_elapsed_ms");
     const validImageParams = resumeImages
-      ? bases.length === 1 && bases[0] === "1" && elapsed.length === 1 && /^[1-9][0-9]*$/.test(elapsed[0])
+      ? bases.length === 1 && bases[0] === expectedBase && elapsed.length === 1 && /^[1-9][0-9]*$/.test(elapsed[0])
       : bases.length === 0 && elapsed.length === 0;
     const routes = params.getAll("route");
     const raw = url.search.slice(1).split("&");
@@ -673,9 +681,13 @@ server.on("upgrade", (req, socket) => {
   });
 
   if (resumeImages && rec.attachCount === 2) {
-    // Only the second connection can deliver result 0. No timing sleeps in the clients.
-    sendWsText(socket, conn, { type: "result", seq: 0, answers: buildAnswers(rec.questions, 0, rec.scenario) });
+    // Only the second connection can deliver the result the drop withheld. No timing sleeps in the clients.
+    const seq = rec.scenario === "image_lost_in_transit" ? 1 : 0;
+    sendWsText(socket, conn, { type: "result", seq, client_seq: seq, answers: buildAnswers(rec.questions, seq, rec.scenario) });
   }
+  // This socket's images are numbered from the client's image_base (else where the last left off).
+  const imageBaseParam = url.searchParams.get("image_base");
+  let nextClientSeq = imageBaseParam === null ? rec.imageCount : Number(imageBaseParam);
 
   if (["close_with_pending", "stall_reattach", "ack_then_drop_loop"].includes(rec.scenario)) {
     setTimeout(() => {
@@ -740,16 +752,29 @@ server.on("upgrade", (req, socket) => {
             msg => sendWsText(socket,conn,msg), () => sendWsClose(socket,conn,4400,"bad compressed packet"));
           let seq;
           if (rec.scenario === "normal" && imageBytes(payload)) rec.scenario = "send_image";
-          if (rec.scenario === "send_image" || rec.scenario === "image_drop_once") {
+          if (isImageScenario()) {
+            const clientSeq = nextClientSeq;
+            nextClientSeq += 1;
+            // A resend of an image already received: its result comes from the first copy.
+            if (clientSeq < rec.imageCount) return;
+            if (clientSeq !== rec.imageCount || (rec.scenario !== "send_image" && payload[2] !== clientSeq)) {
+              sendWsClose(socket, conn, 4400, "unexpected image order");
+              return;
+            }
             seq = rec.imageCount;
             rec.imageCount += 1;
             rec.receivedSeqs.push(seq);
-            if (rec.scenario === "image_drop_once" && (payload[2] !== seq || seq > 1)) {
-              sendWsClose(socket, conn, 4400, "unexpected image replay or order");
+            if (rec.scenario === "image_drop_once" && seq > 1) {
+              sendWsClose(socket, conn, 4400, "unexpected image");
               return;
             }
             if (rec.scenario === "image_drop_once" && seq === 0) {
               sendWsClose(socket, conn, 1011, "drop before first image result");
+              return;
+            }
+            if (rec.scenario === "image_lost_in_transit" && seq === 1 && rec.attachCount === 1) {
+              // Whatever the client wrote after image 1 is lost with this socket.
+              sendWsClose(socket, conn, 1011, "drop before image 1's result");
               return;
             }
           } else {
@@ -873,6 +898,7 @@ server.on("upgrade", (req, socket) => {
           if (shouldAnswer) {
             const answers = buildAnswers(rec.questions, seq, rec.scenario);
             const result = { type: "result", seq, answers, latency_ms: 3.5 };
+            if (isImageScenario()) result.client_seq = seq;
             if (rec.scenario === "ack_burst" || rec.scenario === "ack_split") {
               // Coalesce 100 replies into one write, or stop after 33 to leave a partial batch.
               if (seq === 0) sendWsText(socket, conn, { type: "warning", reason: "ack_window_full" });

@@ -516,6 +516,30 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     });
   });
 
+  it("image_lost_in_transit resends from the oldest unanswered image", async () => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl });
+    const stream = await client.connect({
+      questions: [{ id: "door", text: "Open?", type: "yes_no" }],
+      metadata: { scenario: "image_lost_in_transit" },
+    });
+    try {
+      expect(stream.sendImage(new Uint8Array([255, 216, 0, 255, 217]))).toBe(0);
+      expect((await stream.receive(3000))?.client_seq).toBe(0);
+      for (const index of [1, 2, 3]) {
+        expect(stream.sendImage(new Uint8Array([255, 216, index, 255, 217]))).toBe(index);
+      }
+      const got: (number | undefined)[] = [];
+      for (let i = 0; i < 3; i += 1) got.push((await stream.receive(3000))?.client_seq);
+      expect(got).toEqual([1, 2, 3]);
+    } finally {
+      await stream.close();
+    }
+    expect(await inspectStream(stream.streamId)).toMatchObject({
+      attach_count: 2,
+      received_seqs: [0, 1, 2, 3],
+    });
+  });
+
   it("scenario: drop_1011_once — reconnects transparently and replays from keyframe", async () => {
     const client = new OpenWatch({ apiKey: "test-key", baseUrl });
     const stream = await client.connect({
@@ -1071,10 +1095,11 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
       stream.sendImage(new Uint8Array([2, 0xd8]));
       stream.sendImage(new Uint8Array([3, 0xd8]));
 
-      const rA = await stream.receive(5000);
-      const rB = await stream.receive(5000);
-      expect([rA?.seq, rB?.seq]).toEqual([1, 2]);
-      expect(receivedImages).toEqual([1, 2, 3]);
+      const got: (number | undefined)[] = [];
+      for (let i = 0; i < 3; i += 1) got.push((await stream.receive(5000))?.seq);
+      // Image 1 had no result: the reattach resends it before the queued 2 and 3.
+      expect(got).toEqual([0, 1, 2]);
+      expect(receivedImages).toEqual([1, 1, 2, 3]);
       expect(LIMITS.max_outbound_queue).toBe(1024);
 
       await stream.close();

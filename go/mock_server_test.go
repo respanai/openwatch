@@ -674,6 +674,45 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		}
 	})
 
+	t.Run("image_lost_in_transit", func(t *testing.T) {
+		ms.reset(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		stream, err := newClient(t).Connect(ctx, scenarioCfg("image_lost_in_transit", nil), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if t.Failed() {
+				_ = stream.Close(context.Background())
+			}
+		}()
+		if n, err := stream.SendImage([]byte{0xff, 0xd8, 0, 0xff, 0xd9}); err != nil || n != 0 {
+			t.Fatalf("send 0: %d %v", n, err)
+		}
+		if r, err := stream.ReceiveResult(ctx); err != nil || r.ClientSeq == nil || *r.ClientSeq != 0 {
+			t.Fatalf("receive 0: %v %v", r, err)
+		}
+		// Images written after the mock's last one are lost with the socket and resent.
+		for index := uint64(1); index < 4; index++ {
+			if n, err := stream.SendImage([]byte{0xff, 0xd8, byte(index), 0xff, 0xd9}); err != nil || n != index {
+				t.Fatalf("send %d: %d %v", index, n, err)
+			}
+		}
+		for index := uint64(1); index < 4; index++ {
+			if r, err := stream.ReceiveResult(ctx); err != nil || r.ClientSeq == nil || *r.ClientSeq != index {
+				t.Fatalf("receive %d: %v %v", index, r, err)
+			}
+		}
+		if err := stream.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		info := ms.inspect(t, stream.ID())
+		if info.AttachCount != 2 || !slices.Equal(info.ReceivedSeqs, []uint64{0, 1, 2, 3}) {
+			t.Errorf("unexpected image delivery: %+v", info)
+		}
+	})
+
 	t.Run("ack_burst", func(t *testing.T) {
 		ms.reset(t)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

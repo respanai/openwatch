@@ -25,8 +25,9 @@ func (w *streamWorker) resume(ctx context.Context) (*websocket.Conn, uint64, err
 		}
 		s.mu.Lock()
 		clientAck := s.log.replay.ClientAck()
+		imageBase := s.log.images.imageBase()
 		s.mu.Unlock()
-		url, err := buildWSAttachURL(s.created.WSURL, s.created.Token, clientAck, w.imageBase, s.log.elapsedMS())
+		url, err := buildWSAttachURL(s.created.WSURL, s.created.Token, clientAck, imageBase, s.log.elapsedMS())
 		if err != nil {
 			return nil, 0, err
 		}
@@ -51,12 +52,18 @@ func (w *streamWorker) resume(ctx context.Context) (*websocket.Conn, uint64, err
 	return nil, 0, ctx.Err()
 }
 
-func replayFrames(ctx context.Context, conn *websocket.Conn, frames []bufferedFrame, deadline time.Time) error {
+// replayFrames writes the VP9 frames to replay, then the images with no result yet, from
+// the image_base the attach named: the gateway skips those it already received.
+func replayFrames(ctx context.Context, conn *websocket.Conn, frames []bufferedFrame, images [][]byte, deadline time.Time) error {
+	payloads := make([][]byte, 0, len(frames)+len(images))
 	for _, frame := range frames {
+		payloads = append(payloads, packFrame(frame.Seq, frame.VP9, frame.TMS))
+	}
+	payloads = append(payloads, images...)
+	for _, encoded := range payloads {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		encoded := packFrame(frame.Seq, frame.VP9, frame.TMS)
 		var err error
 		writeDeadline := time.Now().Add(defaultWSWriteTimeout)
 		if deadline.Before(writeDeadline) {

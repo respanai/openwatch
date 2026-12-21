@@ -6,7 +6,7 @@ export function attachWsUrl(
   wsUrl: string,
   token: string,
   ack: number,
-  imageBase = 0,
+  imageBase?: number,
   imageElapsedMs = 0,
 ): string {
   const url = new URL(wsUrl);
@@ -26,7 +26,9 @@ export function attachWsUrl(
       }
     });
   const session = new URLSearchParams({ token, ack: String(ack) });
-  if (imageBase > 0) {
+  // An image stream always names its base, 0 included: the gateway then knows the images
+  // that follow may be ones it already received.
+  if (imageBase !== undefined) {
     session.set("image_base", String(imageBase));
     session.set("image_elapsed_ms", String(imageElapsedMs));
   }

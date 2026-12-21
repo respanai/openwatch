@@ -21,6 +21,7 @@ from openwatch._websocket import handshake_error
 from openwatch.api import OpenWatch
 from openwatch.errors import OpenWatchError
 from openwatch.filters import FilterEngine
+from openwatch.image_resend import MAX_RESEND_BYTES, MAX_RESEND_IMAGES, ImageResend
 from openwatch.protocol import (
     StreamState,
     build_stream_config,
@@ -55,6 +56,7 @@ HANDLED_SPEC_FILES = frozenset(
     {
         "close_codes.json",
         "http_errors.json",
+        "image_resend.json",
         "questions.json",
         "replay_buffer.json",
         "state_machine.json",
@@ -73,6 +75,7 @@ def _discover_protocol_specs() -> dict[str, dict[str, Any]]:
 _ALL_SPECS = _discover_protocol_specs()
 _VP9_SPEC = _ALL_SPECS["vp9.json"]
 _REPLAY_SPEC = _ALL_SPECS["replay_buffer.json"]
+_IMAGE_RESEND_SPEC = _ALL_SPECS["image_resend.json"]
 _CLOSE_SPEC = _ALL_SPECS["close_codes.json"]
 _HTTP_SPEC = _ALL_SPECS["http_errors.json"]
 _QUESTIONS_SPEC = _ALL_SPECS["questions.json"]
@@ -699,3 +702,26 @@ async def test_inbox_keeps_last_read_on_write_failure() -> None:
     assert await inbox.get() == ("result", {"seq": 0})
     assert await inbox.get() == ("result", {"seq": 1})
     assert await inbox.get() is error
+
+
+def test_image_resend_limits_match_spec() -> None:
+    limits = _IMAGE_RESEND_SPEC["limits"]
+    assert (limits["max_images"], limits["max_bytes"]) == (MAX_RESEND_IMAGES, MAX_RESEND_BYTES)
+
+
+@pytest.mark.parametrize("case", _IMAGE_RESEND_SPEC["cases"], ids=lambda c: str(c["description"]))
+def test_image_resend_spec(case: dict[str, Any]) -> None:
+    limits = _IMAGE_RESEND_SPEC["limits"]
+    images = ImageResend(
+        max_images=case.get("max_images", limits["max_images"]),
+        max_bytes=case.get("max_bytes", limits["max_bytes"]),
+    )
+    for step in case["steps"]:
+        if step["op"] == "send":
+            # Each image's first byte is its index, so a resend names what it carries.
+            images.record_sent(bytes([images.sent]) * step["size"])
+        elif step["op"] == "result":
+            assert images.answered(step["client_seq"]) is step["expect_delivered"]
+        else:
+            assert images.image_base() == step["expect_image_base"]
+            assert [image[0] for image in images.unanswered()] == step["expect_resend"]

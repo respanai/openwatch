@@ -3,12 +3,14 @@
 import time
 
 from .errors import OpenWatchError
+from .image_resend import ImageResend
 from .vp9 import DEFAULT_MAX_BUFFER_FRAMES, BufferedFrame, ReplayBuffer
 
 
 class SendLog:
     def __init__(self, replay: ReplayBuffer) -> None:
         self.replay = replay
+        self.images = ImageResend()
         self._next_image_seq = 0
         self._started_ns = time.monotonic_ns()
         self._last_ms = -1

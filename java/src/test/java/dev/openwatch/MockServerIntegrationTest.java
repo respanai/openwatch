@@ -1021,6 +1021,28 @@ class MockServerIntegrationTest {
     }
 
     @Test
+    void imageLostInTransit() throws Exception {
+        // Images written after the gateway's last one are resent from the oldest unanswered.
+        String id;
+        try (var client = new OpenWatchClient("test-key", baseUrl);
+             var stream = client.connect(configFor("image_lost_in_transit", Map.of()))) {
+            id = stream.streamId();
+            assertEquals(OptionalLong.of(0), stream.sendImage(new byte[]{(byte) 0xff, (byte) 0xd8, 0, (byte) 0xff, (byte) 0xd9}));
+            assertEquals(0L, stream.receiveResult(3_000).orElseThrow().clientSeq());
+            for (int index = 1; index < 4; index++) {
+                byte[] image = {(byte) 0xff, (byte) 0xd8, (byte) index, (byte) 0xff, (byte) 0xd9};
+                assertEquals(OptionalLong.of(index), stream.sendImage(image));
+            }
+            List<Long> clientSeqs = new java.util.ArrayList<>();
+            for (int i = 0; i < 3; i++) clientSeqs.add(stream.receiveResult(3_000).orElseThrow().clientSeq());
+            assertEquals(List.of(1L, 2L, 3L), clientSeqs);
+        }
+        var info = inspectStream(id);
+        assertEquals(2L, Json.asLong(info.get("attach_count")));
+        assertEquals(List.of(0L, 1L, 2L, 3L), info.get("received_seqs"));
+    }
+
+    @Test
     void scenarioSendImageRawJpegPayload() throws Exception {
         Protocol.StreamConfig config = Protocol.StreamConfig.of(
                 Protocol.Question.yesNo("door", "is the door open?")

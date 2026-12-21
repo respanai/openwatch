@@ -102,9 +102,14 @@ impl Session {
                     if seq < st.log.replay.client_ack() {
                         return Ok(Action::Continue);
                     }
+                    // An image resent after a reconnect, answered twice by an older gateway.
+                    let is_duplicate = client_seq.is_some_and(|c| !st.log.images.answered(c));
                     let t = st.log.result_time(client_seq.unwrap_or(seq));
                     st.log.replay.record_result_received(seq);
                     reconnect.client_progress(st.log.replay.client_ack());
+                    if is_duplicate {
+                        return Ok(Action::Continue);
+                    }
                     t
                 };
                 let frame = FrameResult {
