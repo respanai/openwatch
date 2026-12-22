@@ -1,15 +1,13 @@
 # OpenWatch docs
 
-OpenWatch turns a stream of video frames into typed answers, debounced events and a timeline you can query. You keep
-your own capture loop and push frames. An SDK streams them to Span-03, Respan's real-time video understanding model,
-and filters the answers on the client.
+OpenWatch alpha.9 lets you ask Span-03 questions about live or recorded video. Pass a file, image or supported live source to `watch()` and read the answers for each processed frame. Use `connect()` to send frames yourself or enable filters for stable values, events and timelines.
 
 Read these docs at [openwatch.dev/docs](https://openwatch.dev/docs/) or here on GitHub. This folder is their only
 source: a change to an SDK updates its pages in the same pull request.
 
 ## Start here
 
-- [Quickstart](quickstart.md): set an API key, open a stream, push frames and read answers.
+- [Quickstart](quickstart.md): install an SDK and ask questions about a video.
 - [Questions](concepts/watches.md): the plain-English questions a stream answers, and their six types.
 - [Events and values](concepts/events.md) and [Filters](concepts/filters.md): turn flickering per-frame answers into
   stable state.
@@ -25,7 +23,7 @@ source: a change to an SDK updates its pages in the same pull request.
 | SDK | Built on | Guide |
 |---|---|---|
 | Python | Python 3.11+ with `asyncio`, `httpx` and `websockets` | [Python](sdks/python.md) |
-| TypeScript | Zero-dependency ESM for Node 22.4+, browsers and edge runtimes | [TypeScript](sdks/typescript.md) |
+| TypeScript | ESM for Node 22.4+, browsers and edge runtimes | [TypeScript](sdks/typescript.md) |
 | Go | Go 1.22+, `CGO_ENABLED=0` | [Go](sdks/go.md) |
 | Java | JDK 17+ `HttpClient` and `WebSocket`, no dependencies | [Java](sdks/java.md) |
 | C++ | C++17 with CMake, IXWebSocket, nlohmann/json and OpenSSL | [C++](sdks/cpp.md) |

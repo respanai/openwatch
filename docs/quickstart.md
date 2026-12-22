@@ -2,16 +2,16 @@
 
 Ask Span-03 to count animals and flag arrivals in the same video. You can also ask [yes/no, choice, point and box questions](concepts/watches.md). Each result includes the frame time in seconds and the model's answers. Filters are opt-in.
 
-> **Source preview** · Build this checkout to use `watch()`. For the published alpha.8 SDKs see [sending VP9 on an existing stream](guides/vp9-source.md#send-frames-to-an-existing-stream).
+[OpenWatch alpha.9](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.9) includes `watch()` and sets up OpenWatch Media automatically. The default gateway is `https://gateway.respan.ai`.
 
 Set `RESPAN_API_KEY` on your server. Save a clip as `wildlife.mp4`. The SDK sends the original file to the video upload endpoint. Use [local VP9](guides/vp9-source.md) to reduce upload bandwidth or to send a camera stream to a gateway that only accepts images and VP9.
 
 ## Python
 
-From the repository root, install the checkout with its platform runtime on Python 3.11 or newer.
+Use Python 3.11 or newer.
 
 ```sh
-python -m pip install -e ./python
+python -m pip install "openwatch==0.1.0a9"
 ```
 
 ```python
@@ -35,13 +35,14 @@ If you stop early, leave the client context to close the stream. For a long-live
 
 ## TypeScript
 
-From the repository root, build the local package with Node.js 22.4 or newer.
+Use Node.js 22.4 or newer with ES modules. Keep npm optional dependencies enabled for camera support.
 
 ```sh
-(cd js && npm ci && npm run build)
+npm install openwatch@0.1.0-alpha.9
+npm install -D tsx
 ```
 
-Run the example inside `js/` using a TypeScript runner. The package resolves its own name there.
+Save as `wildlife.mts` and run `npx tsx wildlife.mts`.
 
 ```ts
 import { OpenWatch, type Question } from "openwatch";
@@ -61,9 +62,13 @@ In the browser, pass a playing video element, a canvas or a `MediaStream` to `cl
 
 ## Go, Java, Rust and C++
 
-Build the SDK from this checkout. See [media setup](guides/vp9-source.md#install-openwatch-media) for offline and development builds. These examples use an initialized client. Return `false` to stop early in Java, Rust and C++. In Go, cancel the context or return an error.
+Install the package for your language. See [media setup](guides/vp9-source.md#install-openwatch-media) for offline and development builds. These examples use an initialized client. Return `false` to stop early in Java, Rust and C++. In Go, cancel the context or return an error.
 
 ### Go
+
+```sh
+go get github.com/respanai/openwatch/go@v0.1.0-alpha.9
+```
 
 ```go
 cfg := openwatch.NewStreamConfig(openwatch.Question{
@@ -77,6 +82,8 @@ return client.Watch(ctx, "wildlife.mp4", cfg, func(r *openwatch.FrameResult) err
 
 ### Java
 
+Add [`dev.openwatch:openwatch:0.1.0-alpha.9`](sdks/java.md#installation-maven) to your Maven project.
+
 ```java
 var config = Protocol.StreamConfig.of(
     Protocol.Question.count("animals", "How many animals are visible?"));
@@ -87,6 +94,11 @@ client.watch("wildlife.mp4", config, result -> {
 ```
 
 ### Rust
+
+```sh
+cargo add openwatch@=0.1.0-alpha.9
+cargo add tokio --features macros,rt-multi-thread
+```
 
 ```rust
 use openwatch::{Kind, Question, StreamConfig};
@@ -106,6 +118,8 @@ client.watch("wildlife.mp4", config, |result| {
 ```
 
 ### C++
+
+Use [CMake FetchContent](sdks/cpp.md#install-with-cmake) to link `openwatch::openwatch` from `v0.1.0-alpha.9`.
 
 ```cpp
 const auto config = R"({
@@ -132,7 +146,7 @@ client.watch("wildlife.mp4", config, [](const openwatch::FrameResult& result) {
 | Unencrypted HLS or continuous HTTP TS | Read TS packets or fragmented MP4 segments locally and forward them. |
 | Browser capture | Sample JPEG images. A browser cannot open an RTSP socket. |
 
-**Gateway availability.** H.264, H.265, MPEG-TS and fragmented MP4 live forwarding require the [compressed input handshake](../spec/ingress-forwarding.md). This is a source preview. An older gateway will fail negotiation before any compressed data is sent. Use a current worker built from this checkout to test RTSP forwarding. Alpha.8 workers support local VP9 only. Encrypted playlists, partial-only low latency HLS and byte-range HLS are outside the shared SDK contract.
+**Gateway availability.** H.264, H.265, MPEG-TS and fragmented MP4 live forwarding require the [compressed input handshake](../spec/ingress-forwarding.md). If negotiation fails, the SDK stops before sending compressed data. For RTSP, explicitly enable local VP9 below. Encrypted playlists, partial-only low latency HLS and byte-range HLS are outside the shared SDK contract.
 
 ### Encode a local file or RTSP camera as VP9
 
@@ -148,6 +162,12 @@ client.watch("wildlife.mp4", config, [](const openwatch::FrameResult& result) {
 Video sampling defaults to 5 fps. Forwarded files use the video endpoint's sampling clock. For local encoding, the SDK samples and scales before VP9 encoding. File timestamps follow the sampled video timeline. Live streams use elapsed time. Python and TypeScript accept `fps` on `watch()`. Use [Vp9Source](guides/vp9-source.md) for custom capture settings in other languages. The existing image endpoint processes individual submissions without resampling them. Pace image submissions at the source if needed.
 
 Use `connect()` for direct packets, [filters](concepts/filters.md) and [image input](guides/sources-and-formats.md).
+
+## Upgrading to alpha.9
+
+- Replace a manual capture, send and receive loop with `watch()` for standard sources. Keep `connect()` if you supply frames, timestamps or filters yourself.
+- Install the SDK alone. Python and Node.js include the media dependency. Other runtimes handle it at build time or first use. Update any [manually installed worker](guides/vp9-source.md#install-openwatch-media) to alpha.9 for RTSP forwarding.
+- After a disconnect, the SDK resends buffered images that still need results. Match images by [`client_seq`](reference/spec.md#matching-results-to-input-images) and check drop counts.
 
 ## Migrating from alpha.7 to alpha.8
 

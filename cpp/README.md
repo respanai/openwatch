@@ -2,9 +2,22 @@
 
 C++17 SDK for Span-03, Respan's real-time video understanding model. Build with CMake, a C++17 compiler, OpenSSL and libcurl 7.62 or newer.
 
-> **Status:** alpha pre-release (`0.1.0-alpha.8`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0-alpha.9`). The API is stabilizing.
 
-## Build
+## Install with CMake
+
+Use CMake 3.18 or newer for `SOURCE_SUBDIR`. Add the following to your project and replace `my_app` with your executable target.
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(openwatch
+  URL https://github.com/respanai/openwatch/releases/download/v0.1.0-alpha.9/openwatch-cpp-0.1.0-alpha.9.tar.gz
+  SOURCE_SUBDIR cpp)
+FetchContent_MakeAvailable(openwatch)
+target_link_libraries(my_app PRIVATE openwatch::openwatch)
+```
+
+## Build from source
 
 ```bash
 cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release
@@ -14,9 +27,7 @@ ctest --test-dir cpp/build --output-on-failure
 
 The default build installs the media worker under `bin/openwatch-media`. Use `-DOPENWATCH_MEDIA_DIR=/path/to/unpacked/bin` for a local runtime or `-DOPENWATCH_INSTALL_MEDIA=OFF` to omit it. At runtime, set `OPENWATCH_MEDIA_BIN` to override discovery. The SDK also checks the executable directory, its `openwatch-media` subdirectory, the configured install path and PATH.
 
-## Watch a video (development checkout)
-
-The published alpha.8 package uses the lower-level stream API below.
+## Watch a video
 
 ```cpp
 #include "openwatch.hpp"

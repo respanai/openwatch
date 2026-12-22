@@ -1,7 +1,8 @@
 # Encode VP9 locally
 
-Use this path to send video directly to `https://gateway.respan.ai` with the v2 streaming API.
-Your capture layer chooses which images to encode. The SDK accepts one raw VP9 frame per call
+To sample a file or RTSP camera before upload, enable [local VP9 in `watch()`](../quickstart.md#encode-a-local-file-or-rtsp-camera-as-vp9). OpenWatch handles sampling, encoding and timestamps.
+
+With `connect()`, your capture layer chooses which images to encode. The SDK accepts one raw VP9 frame per call
 and handles sequence numbers, WebSocket framing and reconnect replay.
 
 | Input | Where to start |
@@ -21,7 +22,7 @@ The Python in-memory encoder requires FFmpeg with `libvpx-vp9`. Install FFmpeg s
 From the repository root, use a Python 3.11+ virtual environment to stream camera 0.
 
 ```bash
-python -m pip install -e ./python opencv-python-headless
+python -m pip install "openwatch==0.1.0a9" opencv-python-headless
 python python/examples/vp9_camera.py
 ```
 

@@ -1,6 +1,6 @@
 # OpenWatch Java SDK (`dev.openwatch:openwatch`)
 
-For files and RTSP cameras, try [`client.watch()` with OpenWatch Media](../quickstart.md#java) in the development checkout. The published alpha.8 package uses the lower-level stream API.
+For files and RTSP cameras, use [`client.watch()` with OpenWatch Media](../quickstart.md#java). Use the lower-level API below for custom frame handling.
 
 A **100% pure Java 17+ SDK** for the OpenWatch Span-03 protocol v2 streaming perception API.
 
@@ -9,9 +9,9 @@ A **100% pure Java 17+ SDK** for the OpenWatch Span-03 protocol v2 streaming per
 - **Full Span-03 protocol v2**: `POST /v1/streams`, `GET /v1/streams/{id}`, `DELETE /v1/streams/{id}`, WebSocket binary `seq:u64 | t_ms:u64 | vp9`, raw image ingress (`sendImage`) with unanswered images resent after a reconnect, bidirectional acks, keyframe-aligned VP9 replay buffer, zero-duplicate reconnect replay, and fail-fast close-code handling.
 - **Complete 8-Filter perception engine**: `debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`, `integer` (round-half-to-even), `min_conf`, typed semantic events, `valuesJson()`, `eventsJson()`, and `timelineText()`.
 
-For RTSP cameras or files, use [`Vp9Source`](../guides/vp9-source.md#java-17). It tries the native GStreamer worker first and falls back to FFmpeg if needed before the first frame.
+For local VP9 on an existing stream, use [`Vp9Source`](../guides/vp9-source.md#java-17). It tries the native GStreamer worker first and falls back to FFmpeg if needed before the first frame.
 
-See [runtime setup](../guides/vp9-source.md#install-openwatch-media) for automatic installation, supported platforms and offline builds. The development SDK forwards original video files by default. Compressed live forwarding requires gateway support.
+See [runtime setup](../guides/vp9-source.md#install-openwatch-media) for automatic installation, supported platforms and offline builds. The SDK forwards original video files by default. Compressed live forwarding requires gateway support.
 
 ## Installation (Maven)
 
@@ -19,7 +19,7 @@ See [runtime setup](../guides/vp9-source.md#install-openwatch-media) for automat
 <dependency>
     <groupId>dev.openwatch</groupId>
     <artifactId>openwatch</artifactId>
-    <version>0.1.0-alpha.8</version>
+    <version>0.1.0-alpha.9</version>
 </dependency>
 ```
 

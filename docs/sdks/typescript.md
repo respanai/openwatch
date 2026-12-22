@@ -1,6 +1,15 @@
 # OpenWatch for TypeScript
 
-For files and RTSP cameras, start with [the source preview setup](../quickstart.md) for this checkout. Set `RESPAN_API_KEY` on the server. The SDK forwards original video files by default. Use `encodeLocally: true` for local VP9 from a file or RTSP camera. Compressed live forwarding requires a gateway that confirms the input encoding.
+Use Node.js 22.4 or newer with ES modules. Keep npm optional dependencies enabled for RTSP and local VP9. Set `RESPAN_API_KEY` on the server.
+
+```sh
+npm install openwatch@0.1.0-alpha.9
+npm install -D tsx
+```
+
+## Watch a video
+
+Place `wildlife.mp4` in your working directory. `watch()` uploads the original file and returns answers for each processed frame. The time `t` is in seconds. Save the example as `wildlife.mts` and run `npx tsx wildlife.mts`.
 
 ```ts
 import { OpenWatch, type Question } from "openwatch";
@@ -16,13 +25,11 @@ for await (const result of client.watch("wildlife.mp4", { questions })) {
 }
 ```
 
-## Sending a snapshot with alpha.8
+For a local file or RTSP camera, pass `encodeLocally: true` to `watch()` to sample and encode VP9 locally. Compressed live forwarding requires a gateway that confirms the input encoding.
 
-The published alpha.8 package supports `connect()`. The `watch()` example above requires the development checkout. To send a JPEG without a local encoder, use a gateway with image transcoding enabled and put `door.jpg` in your working directory.
+## Sending a snapshot
 
-```sh
-npm install openwatch@0.1.0-alpha.8
-```
+Pass `"door.jpg"` to `watch()` to ask the same questions about a photo. If you already have a capture loop, use `connect()` and send each image yourself. This example reads `door.jpg` from the working directory.
 
 ```ts
 import { readFile } from "node:fs/promises";
@@ -40,11 +47,11 @@ try {
 }
 ```
 
-Use Node.js 22.4 or newer. `stream.sendVp9(packet, 731)` sends one raw VP9 frame. On the development branch, the default stream returns raw results only. To read changes with `stream.events()`, include the question ID in `filters` when connecting. Set `new OpenWatch({ baseUrl })` to override the environment. In a browser, create streams through your authenticated application server and keep the API key there.
+Use Node.js 22.4 or newer. `stream.sendVp9(packet, 731)` sends one raw VP9 frame. The default stream returns raw results only. To read changes with `stream.events()`, include the question ID in `filters` when connecting. Set `new OpenWatch({ baseUrl })` to override the environment. In a browser, create streams through your authenticated application server and keep the API key there.
 
 The API root defaults to `https://gateway.respan.ai`. Set `OPENWATCH_BASE_URL` to use another gateway. Omit `/v1` from the base URL.
 
-See [local VP9 capture](../guides/vp9-source.md), [filters](../concepts/filters.md) and the [migration guide](../quickstart.md#upgrading-from-alpha6).
+See [local VP9 capture](../guides/vp9-source.md), [filters](../concepts/filters.md) and the [migration guide](../quickstart.md#upgrading-to-alpha9).
 
 ### Reading events on long streams
 

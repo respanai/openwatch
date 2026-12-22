@@ -1,19 +1,26 @@
 # OpenWatch Rust SDK (`openwatch`)
 
-For files and RTSP cameras, try [`client.watch()` with OpenWatch Media](../quickstart.md#rust) in the development checkout. The published alpha.8 package uses the lower-level stream API.
+For files and RTSP cameras, use [`client.watch()` with OpenWatch Media](../quickstart.md#rust). Use the lower-level API below for custom frame handling.
 
 Pure Rust async SDK for the **Span-03 protocol v2** real-time video intelligence API (`/v1/streams`).
 
-For RTSP cameras or files, use [`Vp9Source`](../guides/vp9-source.md#rust). It tries the native GStreamer worker first and falls back to FFmpeg if needed before the first frame.
+For local VP9 on an existing stream, use [`Vp9Source`](../guides/vp9-source.md#rust). It tries the native GStreamer worker first and falls back to FFmpeg if needed before the first frame.
 
-See [runtime setup](../guides/vp9-source.md#install-openwatch-media) for automatic installation, supported platforms and offline builds. The development SDK forwards original video files by default. Compressed live forwarding requires gateway support.
+See [runtime setup](../guides/vp9-source.md#install-openwatch-media) for automatic installation, supported platforms and offline builds. The SDK forwards original video files by default. Compressed live forwarding requires gateway support.
 
 ## Features
 
 - **Span-03 protocol v2 HTTP & WebSocket transport**: creates streams via `POST /v1/streams`, streams 16-byte big-endian `seq:u64 | t_ms:u64 | vp9` binary frames, and exchanges bidirectional acks.
 - **VP9 bitstream validation & keyframe-aligned replay buffer**: parses raw VP9 uncompressed headers (`parse_vp9_header`), enforces keyframe-first framing, and automatically reconnects and replays from the preceding keyframe on retryable disconnects (`1001`, `1006`, `1011`).
-- **Ingress image mode (`send_image`)**: sends raw JPEG/PNG/WebP frames directly to a `span-ingress` edge transcoder without local VP9 encoding.
+- **Ingress image mode (`send_image`)**: sends raw JPEG/PNG/WebP frames directly to the gateway without local VP9 encoding.
 - **Client-side filter & event engine**: full conformance with all 50 shared `spec/signals/*.json` cases (`debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`, `integer`, `min_conf`), live `stream.values()`, and `stream.timeline_text()`.
+
+## Installation
+
+```bash
+cargo add openwatch@=0.1.0-alpha.9
+cargo add tokio --features macros,rt-multi-thread
+```
 
 ## Quick Start
 
@@ -80,9 +87,9 @@ async fn main() -> openwatch::Result<()> {
 }
 ```
 
-### 2. Streaming JPEG/PNG/WebP images via `span-ingress` (`send_image`)
+### 2. Streaming JPEG/PNG/WebP images via gateway (`send_image`)
 
-When connecting to an edge ingress transcoder (`span-ingress`), push raw image bytes directly and let the edge handle VP9 transcoding and upstream buffering:
+When connecting to an edge ingress transcoder (gateway), push raw image bytes directly and let the edge handle VP9 transcoding and upstream buffering:
 
 ```rust
 use std::collections::BTreeMap;
@@ -129,7 +136,7 @@ cargo test --workspace
 
 This runs:
 - `spec_conformance`: all 50 shared signal filter vectors (`spec/signals/*.json`) through `FilterEngine`
-- `protocol_conformance`: auto-discovers and verifies all 6 `spec/protocol/*.json` files (`vp9`, `replay_buffer`, `close_codes`, `http_errors`, `questions`, `state_machine`)
+- `protocol_conformance`: auto-discovers and verifies the shared `spec/protocol/*.json` fixtures, including image resend cases
 - `integration_v2`: end-to-end tests including real `libvpx-vp9` parsing, reconnect/replay, concurrent sender ordering, and shared `spec/mock-server/server.mjs` scenario tests
 
 ### Migrating image result handlers
