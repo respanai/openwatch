@@ -18,9 +18,9 @@ from pydantic import (
 
 from .errors import OpenWatchError
 from .observations import Where
-from .questions import snapshot_question
+from .questions import Questions, expand_questions, snapshot_question
 
-__all__ = ["StreamState"]
+__all__ = ["FrameResult", "StreamState"]
 
 HTTP_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 DEFAULT_MODEL = "span-03"
@@ -190,7 +190,7 @@ def parse_retry_after(headers: Mapping[str, str] | None) -> float | None:
 def build_stream_config(
     config: Mapping[str, Any] | None,
     *,
-    questions: Sequence[Mapping[str, Any]] | None,
+    questions: Questions | None,
     model: str,
     res: int,
     answers_per_s: Mapping[str, int] | None,
@@ -202,7 +202,7 @@ def build_stream_config(
     payload.setdefault("res", res)
     payload.setdefault("answers_per_s", answers_per_s)
     if questions is not None:
-        payload["questions"] = questions
+        payload["questions"] = expand_questions(questions)
     if metadata is not None:
         payload["metadata"] = metadata
     if "metadata" in payload:
@@ -421,15 +421,44 @@ def validate_server_message(
     return "result", payload
 
 
-def frame_result(message: Mapping[str, Any], t: float) -> dict[str, Any]:
+class FrameResult(dict[str, Any]):
+    """One frame's answers. Attribute and mapping access share the same data."""
+
+    @property
+    def t(self) -> float:
+        """Elapsed seconds on the video timeline."""
+        return self["t"]
+
+    @property
+    def answers(self) -> list[dict[str, Any]]:
+        return self["answers"]
+
+    @property
+    def seq(self) -> int:
+        return self["seq"]
+
+    @property
+    def client_seq(self) -> int | None:
+        return self.get("client_seq")
+
+    @property
+    def latency_ms(self) -> float:
+        return self["latency_ms"]
+
+    @property
+    def error(self) -> str | None:
+        return self["error"]
+
+
+def frame_result(message: Mapping[str, Any], t: float) -> FrameResult:
     error = message.get("error")
-    result: dict[str, Any] = {
-        "seq": message["seq"],
-        "t": t,
-        "answers": message["answers"],
-        "error": error if error is None or isinstance(error, str) else json.dumps(error),
-        "latency_ms": float(message.get("latency_ms") or 0.0),
-    }
+    result = FrameResult(
+        seq=message["seq"],
+        t=t,
+        answers=message["answers"],
+        error=error if error is None or isinstance(error, str) else json.dumps(error),
+        latency_ms=float(message.get("latency_ms") or 0.0),
+    )
     if "client_seq" in message:
         result["client_seq"] = message["client_seq"]
     return result

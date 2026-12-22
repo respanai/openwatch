@@ -6,10 +6,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace openwatch {
@@ -69,6 +71,39 @@ struct StreamStatus {
     std::optional<double> elapsed_s;
 
     std::string to_json() const;
+};
+
+/// A watch question. Omit the ID to let watch assign q1, q2, ... in request order.
+struct Question {
+    enum class Kind { YesNo, Count, Choice, Points, Boxes, Moment };
+    Kind kind;
+    std::string text;
+    std::optional<std::string> id;
+    std::vector<std::string> options;
+    bool heatmap = false;
+
+    static Question yes_no(std::string text) { return {Kind::YesNo, std::move(text)}; }
+    static Question count(std::string text) { return {Kind::Count, std::move(text)}; }
+    static Question moment(std::string text) { return {Kind::Moment, std::move(text)}; }
+    static Question choice(std::string text, std::vector<std::string> options) {
+        return {Kind::Choice, std::move(text), std::move(options)};
+    }
+    static Question points(std::string text, bool heatmap = false) {
+        return {Kind::Points, std::move(text), {}, heatmap};
+    }
+    static Question boxes(std::string text, bool heatmap = false) {
+        return {Kind::Boxes, std::move(text), {}, heatmap};
+    }
+
+    Question with_id(std::string name) const {
+        auto copy = *this;
+        copy.id = std::move(name);
+        return copy;
+    }
+
+private:
+    Question(Kind kind, std::string text, std::vector<std::string> options = {}, bool heatmap = false)
+        : kind(kind), text(std::move(text)), options(std::move(options)), heatmap(heatmap) {}
 };
 
 struct Answer {
@@ -192,15 +227,33 @@ public:
     /// `DELETE /v1/streams/{id}` — terminate and clean up a stream.
     void delete_stream(const std::string& stream_id) const;
 
-    /// Forward a file, HTTP(S) source or RTSP camera. Return false from
-    /// on_result to stop early. Compressed streams serialize callbacks on a receiver thread.
-    void watch(const std::string& input, const std::string& config_json,
-               const std::function<bool(const FrameResult&)>& on_result, bool encode_locally = false) const;
+    using ResultHandler = std::function<bool(const FrameResult&)>;
+    using ImageSource = std::function<std::optional<std::vector<uint8_t>>()>;
+
+    /// Forward a file, HTTP(S) source or RTSP camera. Plain text asks a yes/no
+    /// question. JSON config strings retain full stream configuration support.
+    /// Return false to stop early. Compressed streams serialize callbacks on a receiver thread.
+    void watch(const std::string& input, const std::string& question_or_config,
+               const ResultHandler& on_result, bool encode_locally = false) const;
+    void watch(const std::string& input, const Question& question,
+               const ResultHandler& on_result, bool encode_locally = false) const;
+    void watch(const std::string& input, const std::vector<Question>& questions,
+               const ResultHandler& on_result, bool encode_locally = false) const;
+    void watch(const std::string& input, std::initializer_list<Question> questions,
+               const ResultHandler& on_result, bool encode_locally = false) const {
+        watch(input, std::vector<Question>(questions), on_result, encode_locally);
+    }
 
     /// Pull one encoded image at a time until next returns an empty optional.
-    void watch_images(const std::function<std::optional<std::vector<uint8_t>>()>& next,
-                      const std::string& config_json,
-                      const std::function<bool(const FrameResult&)>& on_result) const;
+    void watch_images(const ImageSource& next, const std::string& question_or_config,
+                      const ResultHandler& on_result) const;
+    void watch_images(const ImageSource& next, const Question& question, const ResultHandler& on_result) const;
+    void watch_images(const ImageSource& next, const std::vector<Question>& questions,
+                      const ResultHandler& on_result) const;
+    void watch_images(const ImageSource& next, std::initializer_list<Question> questions,
+                      const ResultHandler& on_result) const {
+        watch_images(next, std::vector<Question>(questions), on_result);
+    }
 
     /// Create a stream via `POST /v1/streams` and attach to its v2 WebSocket.
     LiveStream connect(

@@ -1244,9 +1244,84 @@ json make_scenario_config(
     };
 }
 
+void test_watch_questions() {
+    using openwatch::Question;
+    const auto points = Question::points("Where?");
+    const auto cfg = openwatch::detail::parse_config(openwatch::detail::watch_config({
+        points, Question::boxes("Cars").with_id("q1"), Question::points("Hands", true),
+        Question::boxes("People", true), Question::moment("Arrival").with_id("q3"), points
+    }));
+    const auto& qs = cfg.at("questions");
+    OW_CHECK(!points.id && qs[0]["id"] == "q2" && qs[1]["id"] == "q1" && qs[2]["id"] == "q4");
+    OW_CHECK(qs[3]["id"] == "q5" && qs[4]["id"] == "q3" && qs[5]["id"] == "q6");
+    OW_CHECK(qs[0]["type"]["points"]["heatmap"] == false && qs[1]["type"]["boxes"]["heatmap"] == false);
+    OW_CHECK(qs[2]["type"]["points"]["heatmap"] == true && qs[3]["type"]["boxes"]["heatmap"] == true);
+
+    openwatch::OpenWatchClient client("test-key", "http://localhost");
+    const auto invalid = [&](const auto& arg) {
+        try {
+            client.watch("absent.mp4", arg, [](const auto&) { return true; });
+            OW_CHECK(false);
+        } catch (const openwatch::OpenWatchError& e) {
+            OW_CHECK(e.code() == openwatch::ErrorCode::InvalidConfig);
+        }
+    };
+    for (auto value : {"", " \t", "  {bad", "[", "null", "123", "\"question\"",
+                       R"({"questions":[{"text":"Here?","type":"yes_no"}]})"}) invalid(value);
+    try {
+        client.watch_images([] { return std::nullopt; }, {}, [](const auto&) { return true; });
+        OW_CHECK(false);
+    } catch (const openwatch::OpenWatchError& e) {
+        OW_CHECK(e.code() == openwatch::ErrorCode::InvalidConfig);
+    }
+    invalid(std::vector<Question>{});
+    invalid(std::vector<Question>{points.with_id("a"), points.with_id("a")});
+    invalid(points.with_id(" "));
+    invalid(Question::count(" "));
+    invalid(Question::choice("Which?", {"one"}));
+    invalid(Question::choice("Which?", {"one", "one"}));
+    invalid(Question::choice("Which?", {"one", " "}));
+}
+
 void test_shared_mock_server_scenarios() {
     NodeMockServer mock;
     openwatch::OpenWatchClient client("test-key", mock.url());
+    {
+        using openwatch::Question;
+        const auto clip = mock.url() + "/source/clip.mp4";
+        std::vector<openwatch::FrameResult> frames;
+        const auto first = [&](const auto& frame) { frames.push_back(frame); return false; };
+        client.watch(clip, "Is anyone here?", first);
+        OW_CHECK(frames.size() == 1 && frames[0].seq == 0 && frames[0].t == 0 && frames[0].latency_ms == 3.5);
+        OW_CHECK(frames[0].answers.size() == 1 && frames[0].answers[0].question == "q1");
+        OW_CHECK(frames[0].answers[0].kind == "yes_no" && !std::get<bool>(frames[0].answers[0].value));
+
+        client.watch(clip, Question::count("How many?"), first, false);
+        OW_CHECK(frames.size() == 2 && std::get<double>(frames[1].answers[0].value) == 1);
+        client.watch(clip, {Question::choice("Door?", {"open", "closed"}),
+                            Question::moment("Arrival").with_id("q1")}, first);
+        OW_CHECK(frames.size() == 3 && frames[2].answers.size() == 2);
+        OW_CHECK(frames[2].answers[0].question == "q2" && std::get<std::string>(frames[2].answers[0].value) == "open");
+        OW_CHECK(frames[2].answers[1].question == "q1" && frames[2].answers[1].kind == "moment");
+
+        bool sent = false;
+        client.watch_images([&]() -> std::optional<std::vector<uint8_t>> {
+            OW_CHECK(!sent);
+            sent = true;
+            return std::vector<uint8_t>{0xff, 0xd8, 0xff};
+        }, Question::yes_no("Here?"), first);
+        OW_CHECK(frames.size() == 4 && frames[3].answers[0].question == "q1");
+
+        // A questions-only config uses the same upload defaults as shorthand.
+        client.watch(clip, R"({"questions":[
+            {"id":"people","text":"How many people?","type":"count"},
+            {"id":"cars","text":"How many cars?","type":"count"}
+        ]})", first);
+        OW_CHECK(frames.size() == 5 && frames.back().answers.size() == 2);
+        const auto& counts = frames.back().answers;
+        OW_CHECK(counts[0].question == "people" && counts[0].kind == "count");
+        OW_CHECK(counts[1].question == "cars" && counts[1].kind == "count");
+    }
     if (const auto* video = std::getenv("OPENWATCH_WATCH_VIDEO")) {
         for (bool stop_early : {false, true}) {
             uint64_t count = 0;
@@ -2641,6 +2716,7 @@ int main() {
     test_outbound_slot_held_during_write();
     test_delivery_preserves_endings();
     test_delivery_drains_before_failure();
+    test_watch_questions();
     test_shared_mock_server_scenarios();
     test_p2_malformed_raw_server_json_never_terminates();
     test_outbound_capacity_during_reattach(false);

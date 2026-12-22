@@ -2,19 +2,33 @@
 
 OpenWatch streams video to Span-03 and returns answers to your questions. The Go SDK runs without cgo. Use `Watch` and `WatchImages` for standard sources, or supply your own frames with the lower-level stream API.
 
-> **Status:** alpha pre-release (`v0.1.0-alpha.9`). The API is stabilizing.
+> **Status:** alpha pre-release (`v0.1.0-alpha.10`). The API is stabilizing.
 
 ## Install
 
 ```bash
-go get github.com/respanai/openwatch/go@v0.1.0-alpha.9
+go get github.com/respanai/openwatch/go@v0.1.0-alpha.10
 ```
 
+## Ask a question
+
+```go
+err := client.Watch(ctx, "entrance.mp4", "Is anyone here?", func(r *openwatch.FrameResult) error {
+    fmt.Println(r.T, r.Answers)
+    return nil
+})
+```
+
+A string asks a yes/no question with ID `q1`. For a count, replace it with `openwatch.Count("How many people?").WithID("people")`. Pass `[]openwatch.Question` to ask several questions together.
+
 ## Watch a file or camera
+
+Both questions return counts. Match each answer to its ID using `answer.Question`.
 
 ```go
 cfg := openwatch.NewStreamConfig(
     openwatch.Question{ID: "people", Text: "How many people are visible?", Kind: openwatch.KindCount()},
+    openwatch.Question{ID: "cars", Text: "How many cars are visible?", Kind: openwatch.KindCount()},
 )
 show := func(r *openwatch.FrameResult) error {
     fmt.Println(r.T, r.Answers)

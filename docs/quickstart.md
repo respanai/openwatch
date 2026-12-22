@@ -1,59 +1,73 @@
 # Quickstart
 
-Ask Span-03 to count animals and flag arrivals in the same video. You can also ask [yes/no, choice, point and box questions](concepts/watches.md). Each result includes the frame time in seconds and the model's answers. Filters are opt-in.
+Ask Span-03 a yes/no question about a video, count objects or [choose another question type](concepts/watches.md). Each result includes the frame time in seconds and the answers for that frame. Filters are opt-in.
 
-[OpenWatch alpha.9](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.9) includes `watch()` and sets up OpenWatch Media automatically. The default gateway is `https://gateway.respan.ai`.
+[OpenWatch alpha.10](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.10) includes `watch()` and sets up OpenWatch Media automatically. The default gateway is `https://gateway.respan.ai`.
 
 Set `RESPAN_API_KEY` on your server. Save a clip as `wildlife.mp4`. The SDK sends the original file to the video upload endpoint. Use [local VP9](guides/vp9-source.md) to reduce upload bandwidth or to send a camera stream to a gateway that only accepts images and VP9.
+
+## Ask one question
+
+Pass a question string to ask for a yes/no answer. Each SDK delivers the frame time in seconds and the answers for that frame. The linked guides show how to supply a callback or iterate over results.
+
+| SDK | Ask one question | Read the result |
+|---|---|---|
+| [Python](sdks/python.md) | `client.watch(source, "Is an animal visible?")` | `result.t`, `result.answers` |
+| [TypeScript](sdks/typescript.md) | `client.watch(source, "Is an animal visible?")` | `result.t`, `result.answers` |
+| [Go](sdks/go.md) | `client.Watch(ctx, source, "Is an animal visible?", onResult)` | `result.T`, `result.Answers` |
+| [Java](sdks/java.md) | `client.watch(source, "Is an animal visible?", onResult)` | `result.t()`, `result.answers()` |
+| [Rust](sdks/rust.md) | `client.watch(source, "Is an animal visible?", on_result).await?` | `result.t`, `result.answers` |
+| [C++](sdks/cpp.md) | `client.watch(source, "Is an animal visible?", on_result)` | `result.t`, `result.answers` |
+
+### Ask several questions at once
+
+Give each question a unique `id`. For example, these two questions both use `count`.
+
+```json
+[
+    {"id": "people", "text": "How many people are visible?", "type": "count"},
+    {"id": "cars", "text": "How many cars are visible?", "type": "count"}
+]
+```
+
+Each answer's `question` field carries the ID (`people` or `cars`). Use it to match answers even if you reorder the questions. Python and TypeScript accept the list directly. C++ accepts a JSON configuration containing this list under `questions`. Go, Java and Rust use their native question types.
+
+The optional [question helpers](concepts/watches.md) assign `q1`, `q2` and so on in input order, skipping every ID you specify anywhere in the list. Points and boxes default to heatmaps off.
 
 ## Python
 
 Use Python 3.11 or newer.
 
 ```sh
-python -m pip install "openwatch==0.1.0a9"
+python -m pip install "openwatch==0.1.0a10"
 ```
 
 ```python
-import asyncio
 from openwatch import OpenWatch
 
-questions = [
-    {"id": "animals", "text": "How many animals are visible?", "type": "count"},
-    {"id": "arrival", "text": "An animal enters the scene", "type": "moment"},
-]
-
-async def main():
-    async with OpenWatch() as client:
-        async for result in client.watch("wildlife.mp4", questions=questions):
-            print(result["t"], result["answers"])
-
-asyncio.run(main())
+with OpenWatch() as client:
+    for result in client.watch("wildlife.mp4", "Is an animal visible?"):
+        print(result.t, result.answers)
 ```
 
-If you stop early, leave the client context to close the stream. For a long-lived shared client, wrap the watch iterator in `contextlib.aclosing` when breaking early.
+Use [`AsyncOpenWatch`](sdks/python.md#async-applications) for asynchronous applications. Leaving the client context closes the watch if you stop early.
 
 ## TypeScript
 
 Use Node.js 22.4 or newer with ES modules. Keep npm optional dependencies enabled for camera support.
 
 ```sh
-npm install openwatch@0.1.0-alpha.9
+npm install openwatch@0.1.0-alpha.10
 npm install -D tsx
 ```
 
 Save as `wildlife.mts` and run `npx tsx wildlife.mts`.
 
 ```ts
-import { OpenWatch, type Question } from "openwatch";
+import { OpenWatch } from "openwatch";
 
 const client = new OpenWatch();
-const questions: Question[] = [
-  { id: "animals", text: "How many animals are visible?", type: "count" },
-  { id: "arrival", text: "An animal enters the scene", type: "moment" },
-];
-
-for await (const result of client.watch("wildlife.mp4", { questions })) {
+for await (const result of client.watch("wildlife.mp4", "Is an animal visible?")) {
   console.log(result.t, result.answers);
 }
 ```
@@ -67,14 +81,11 @@ Install the package for your language. See [media setup](guides/vp9-source.md#in
 ### Go
 
 ```sh
-go get github.com/respanai/openwatch/go@v0.1.0-alpha.9
+go get github.com/respanai/openwatch/go@v0.1.0-alpha.10
 ```
 
 ```go
-cfg := openwatch.NewStreamConfig(openwatch.Question{
-    ID: "animals", Text: "How many animals are visible?", Kind: openwatch.KindCount(),
-})
-return client.Watch(ctx, "wildlife.mp4", cfg, func(r *openwatch.FrameResult) error {
+return client.Watch(ctx, "wildlife.mp4", "Is an animal visible?", func(r *openwatch.FrameResult) error {
     fmt.Println(r.T, r.Answers)
     return nil
 })
@@ -82,13 +93,11 @@ return client.Watch(ctx, "wildlife.mp4", cfg, func(r *openwatch.FrameResult) err
 
 ### Java
 
-Add [`dev.openwatch:openwatch:0.1.0-alpha.9`](sdks/java.md#installation-maven) to your Maven project.
+Add [`dev.openwatch:openwatch:0.1.0-alpha.10`](sdks/java.md#installation-maven) to your Maven project.
 
 ```java
-var config = Protocol.StreamConfig.of(
-    Protocol.Question.count("animals", "How many animals are visible?"));
-client.watch("wildlife.mp4", config, result -> {
-    System.out.println(result.answers());
+client.watch("wildlife.mp4", "Is an animal visible?", result -> {
+    System.out.println(result.t() + "s " + result.answers());
     return true;
 });
 ```
@@ -96,39 +105,26 @@ client.watch("wildlife.mp4", config, result -> {
 ### Rust
 
 ```sh
-cargo add openwatch@=0.1.0-alpha.9
+cargo add openwatch@=0.1.0-alpha.10
 cargo add tokio --features macros,rt-multi-thread
 ```
 
 ```rust
-use openwatch::{Kind, Question, StreamConfig};
-
-let config = StreamConfig {
-    questions: vec![Question {
-        id: "animals".into(),
-        text: "How many animals are visible?".into(),
-        kind: Kind::Count,
-    }],
-    ..Default::default()
-};
-client.watch("wildlife.mp4", config, |result| {
-    println!("{:?}", result.answers);
+client.watch("wildlife.mp4", "Is an animal visible?", |result| {
+    println!("{} {:?}", result.t, result.answers);
     true
 }).await?;
 ```
 
 ### C++
 
-Use [CMake FetchContent](sdks/cpp.md#install-with-cmake) to link `openwatch::openwatch` from `v0.1.0-alpha.9`.
+Use [CMake FetchContent](sdks/cpp.md#install-with-cmake) to link `openwatch::openwatch` from `v0.1.0-alpha.10`.
 
 ```cpp
-const auto config = R"({
-    "questions": [{"id":"animals","text":"How many animals are visible?","type":"count"}]
-})";
-client.watch("wildlife.mp4", config, [](const openwatch::FrameResult& result) {
+client.watch("wildlife.mp4", "Is an animal visible?", [](const openwatch::FrameResult& result) {
     for (const auto& answer : result.answers) {
-        if (const auto* count = std::get_if<double>(&answer.value))
-            std::cout << result.t << "s, " << *count << " animals\n";
+        if (const auto* visible = std::get_if<bool>(&answer.value))
+            std::cout << result.t << "s " << std::boolalpha << *visible << "\n";
     }
     return true;
 });
@@ -163,6 +159,13 @@ Video sampling defaults to 5 fps. Forwarded files use the video endpoint's sampl
 
 Use `connect()` for direct packets, [filters](concepts/filters.md) and [image input](guides/sources-and-formats.md).
 
+## Upgrading to alpha.10
+
+- Existing question lists and full stream configurations still work. A plain string asks one yes/no question. Use an explicit ID when matching answers across changes to a list.
+- Python supports `for` with `OpenWatch` and `async for` with `AsyncOpenWatch`. Existing `async with OpenWatch()` and dictionary access still work. The low-level `connect()` API remains asynchronous.
+- In Go, update custom interfaces for `Watch`, `WatchImages` and `WatchWithOptions` to accept `any` in the question slot. Calls passing `StreamConfig` still work.
+- In C++, use `Question::yes_no(text)` when a prompt looks like JSON.
+
 ## Upgrading to alpha.9
 
 - Replace a manual capture, send and receive loop with `watch()` for standard sources. Keep `connect()` if you supply frames, timestamps or filters yourself.
@@ -192,11 +195,11 @@ Upgrade the gateway before upgrading your SDK. Keep alpha.6 installed while usin
 
 | Previous usage | Protocol v2 |
 |---|---|
-| `V3Client`, `Span03` or `SyncOpenWatch` | Use the asynchronous `OpenWatch` client. |
+| `V3Client`, `Span03` or `SyncOpenWatch` | Use `OpenWatch` for Python loops or `AsyncOpenWatch` for async applications. |
 | `client.live.connect(watches=...)` | Await `client.connect` with a list of [questions](concepts/watches.md). |
 | `send(frame)` | Encode the frame and use `send_image` or `send_vp9`. TypeScript uses `sendImage` or `sendVp9`. |
 | Session handlers | Read each result with `receive()`. Configure filters before using `stream.events()`. |
-| Video uploads | Decode the file locally with [Vp9Source](guides/vp9-source.md). |
+| Video uploads | Pass a file directly to `watch()` or [encode VP9 locally](guides/vp9-source.md). |
 | Server-side `ask` | Use an application verifier or include the extra question when creating the stream. |
 | `createSpan03Proxy` | Use `createOpenWatchProxy` from `openwatch/next`. |
 

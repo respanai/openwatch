@@ -20,7 +20,7 @@ namespace openwatch {
 namespace {
 using namespace std::chrono_literals;
 using Json = nlohmann::json;
-using Handler = std::function<bool(const FrameResult&)>;
+using Handler = OpenWatchClient::ResultHandler;
 using File = std::unique_ptr<FILE, decltype(&std::fclose)>;
 constexpr size_t limit = 16 << 20;
 constexpr uint64_t max_file = 10000ull * limit;
@@ -217,8 +217,9 @@ public:
 };
 
 std::string query(const Json& config) {
-    std::string result = "?fps=5";
-    for (auto key : {"model","res","questions","answers_per_s"}) {
+    std::string result = "?fps=5&model=" + detail::url_encode_param(config.value("model", DEFAULT_MODEL))
+                       + "&res=" + std::to_string(config.value("res", 640));
+    for (auto key : {"questions","answers_per_s"}) {
         if (!config.contains(key)) continue;
         auto value = config[key].is_string() ? config[key].get<std::string>() : config[key].dump();
         result += "&" + std::string(key) + "=" + detail::url_encode_param(value);
@@ -568,11 +569,29 @@ void hls(const OpenWatchClient& owner, const Json& cfg, const Handler& handler,
     }
 }
 
+std::string question_or_config(const std::string& value) {
+    // Keep JSON (including malformed objects/arrays) on the strict config path.
+    const auto first = value.find_first_not_of(" \t\n\r");
+    if (first == value.npos || value[first] == '{' || value[first] == '[' ||
+        value[first] == '"' || Json::accept(value)) return value;
+    return detail::watch_config({Question::yes_no(value)});
+}
+
 } // namespace
 
-void OpenWatchClient::watch_images(const std::function<std::optional<std::vector<uint8_t>>()>& next,
-                                   const std::string& cfg, const Handler& handler) const {
+void OpenWatchClient::watch_images(const ImageSource& next, const Question& question, const Handler& handler) const {
+    watch_images(next, std::vector<Question>{question}, handler);
+}
+
+void OpenWatchClient::watch_images(const ImageSource& next, const std::vector<Question>& questions,
+                                   const Handler& handler) const {
+    watch_images(next, detail::watch_config(questions), handler);
+}
+
+void OpenWatchClient::watch_images(const ImageSource& next, const std::string& value, const Handler& handler) const {
     require(next && handler, "missing image supplier or handler");
+    auto cfg = question_or_config(value);
+    validate_config(cfg);
     auto image = next();
     if (!image) return;
     auto stream = connect(cfg);
@@ -582,11 +601,22 @@ void OpenWatchClient::watch_images(const std::function<std::optional<std::vector
     } while (image);
 }
 
-void OpenWatchClient::watch(const std::string& input, const std::string& config_json,
-                             const Handler& handler, bool encode_locally) const {
+void OpenWatchClient::watch(const std::string& input, const Question& question,
+                            const Handler& handler, bool encode_locally) const {
+    watch(input, std::vector<Question>{question}, handler, encode_locally);
+}
+
+void OpenWatchClient::watch(const std::string& input, const std::vector<Question>& questions,
+                            const Handler& handler, bool encode_locally) const {
+    watch(input, detail::watch_config(questions), handler, encode_locally);
+}
+
+void OpenWatchClient::watch(const std::string& input, const std::string& value,
+                            const Handler& handler, bool encode_locally) const {
     if (!handler) throw OpenWatchError(ErrorCode::InvalidConfig, "missing result handler");
     if (input.empty() || input.find('\0') != std::string::npos)
         throw OpenWatchError(ErrorCode::InvalidInput, "invalid watch source");
+    auto config_json = question_or_config(value);
     auto cfg = detail::parse_config(config_json);
     bool live = input.rfind("rtsp://", 0) == 0 || input.rfind("rtsps://", 0) == 0;
     if (encode_locally) {

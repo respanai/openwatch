@@ -2,6 +2,7 @@ import type { OpenWatch } from "./api.js";
 import { DEFAULT_MODEL, type StreamConfig, type FrameResult } from "./protocol.js";
 import type { Stream } from "./stream.js";
 import { OpenWatchError } from "./error.js";
+import { resolveQuestions, type Questions } from "./questions.js";
 
 import { prepareFilters } from "./filters.js";
 import { imageBytes, sniffImageType, type FrameData } from "./image.js";
@@ -28,7 +29,8 @@ export type WatchSource =
   | BrowserSource<"HTMLVideoElement">
   | BrowserSource<"HTMLCanvasElement">
   | BrowserSource<"MediaStream">;
-export type WatchOptions = Pick<StreamConfig, "questions" | "model" | "res"> & {
+export type WatchOptions = Pick<StreamConfig, "model" | "res"> & {
+  questions: Questions;
   /** Use local VP9 instead of forwarding the source. Requires a file path or RTSP
    * URL in Node, or a playing video, canvas or MediaStream in a browser. */
   encodeLocally?: boolean;
@@ -158,7 +160,11 @@ export async function* watchVideo(
     res > 8192
   )
     throw new OpenWatchError("Invalid video capture settings", "invalid_config");
-  const { questions } = prepareFilters({ questions: options.questions, res, model });
+  const { questions } = prepareFilters({
+    questions: resolveQuestions(options.questions),
+    res,
+    model,
+  });
   const controller = new AbortController();
   const signal = options.signal
     ? AbortSignal.any([controller.signal, options.signal])

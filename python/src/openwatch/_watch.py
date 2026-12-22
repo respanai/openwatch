@@ -19,21 +19,22 @@ from ._uploads import Results, VideoUpload, invalid
 from ._websocket import WebSocketClosed, WebSocketConnector
 from .errors import OpenWatchError
 from .media import Vp9Source
+from .protocol import FrameResult
 from .transport import StreamCredentials
 
 if TYPE_CHECKING:
-    from .api import OpenWatch
+    from .api import AsyncOpenWatch
 
 
 class WatchSession:
     """Let client shutdown interrupt a blocked read without cancelling the caller's task."""
 
-    def __init__(self, results: AsyncGenerator[dict[str, Any]]) -> None:
+    def __init__(self, results: AsyncGenerator[FrameResult, None]) -> None:
         self._results = results
-        self._pending: asyncio.Future[dict[str, Any] | None] | None = None
+        self._pending: asyncio.Future[FrameResult | None] | None = None
         self._closing: asyncio.Task[None] | None = None
 
-    async def read(self) -> dict[str, Any] | None:
+    async def read(self) -> FrameResult | None:
         if self._closing is not None:
             return None
         self._pending = asyncio.ensure_future(anext(self._results, None))
@@ -113,13 +114,13 @@ class _InputWindow:
 
 
 async def _relay(
-    client: OpenWatch,
+    client: AsyncOpenWatch,
     first: Unit,
     source: AsyncIterator[Unit | bytes | Path],
     config: dict[str, Any],
     results: Results,
     gateway: WatchGateway,
-) -> AsyncGenerator[dict[str, Any]]:
+) -> AsyncGenerator[FrameResult, None]:
     """Forward compressed units within the negotiated frame and payload limits."""
     creds = StreamCredentials(await client.create_stream(config))
     ws = None
@@ -177,7 +178,7 @@ async def _relay(
                         return
                     if msg.get("type") == "input_ack":
                         window.acknowledge(msg.get("next"))
-                    elif kind == "result":
+                    elif isinstance(msg, FrameResult):
                         async with asyncio.timeout(30):
                             await ws.send_text(json.dumps({"type": "ack", "seq": results.next}))
                         yield msg
@@ -208,14 +209,14 @@ async def _relay(
 
 
 async def _send(
-    client: OpenWatch,
+    client: AsyncOpenWatch,
     config: dict[str, Any],
     frames: AsyncIterator[bytes | Unit | Path],
     first: bytes,
     *,
     video_fps: int | None = None,
     live: bool = False,
-) -> AsyncGenerator[dict[str, Any]]:
+) -> AsyncGenerator[FrameResult, None]:
     async with await client.connect(config) as stream:
         frame: bytes | Unit | Path | None = first
         index = 0
@@ -244,13 +245,13 @@ async def _send(
 
 
 async def watch_video(
-    client: OpenWatch,
+    client: AsyncOpenWatch,
     source: Any,
     config: dict[str, Any],
     fps: int,
     local: bool,
     gateway: WatchGateway,
-) -> AsyncGenerator[dict[str, Any]]:
+) -> AsyncGenerator[FrameResult, None]:
     if type(fps) is not int or not 1 <= fps <= 240 or type(local) is not bool:
         raise bad("fps must be 1..240 and encode_locally must be a boolean")
     results = Results(config, fps)

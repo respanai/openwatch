@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.0-alpha.10]
+
+- Ask a yes/no question by passing a string to `Watch`. Helpers for all six question types assign IDs in order and skip any explicit IDs.
+- Existing `StreamConfig` calls still work. If your own interface declares `Watch`, `WatchImages` or `WatchWithOptions`, change its question parameter from `StreamConfig` to `any`.
+
 ## [0.1.0-alpha.9]
 
 - Add `watch()` for files, images and live sources (HTTP(S), RTSP) with the OpenWatch Media runtime, and pipeline compressed live input under a negotiated count and size window.

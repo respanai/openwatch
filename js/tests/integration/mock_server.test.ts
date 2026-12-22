@@ -16,10 +16,10 @@ import {
   StateStarted,
   LocationSignal,
   FilterEngine,
-  type Question,
+  OpenWatch,
+  Question,
 } from "../../src/index.js";
 import { JPEG, PNG } from "../fakes/images.js";
-import { OpenWatch } from "../../src/api.js";
 import { OpenWatchError } from "../../src/error.js";
 import { LIMITS } from "../../src/protocol.js";
 import { syntheticVp9Delta, syntheticVp9Keyframe } from "../fakes/vp9.js";
@@ -133,6 +133,44 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
   });
 
   const questions = [{ id: "door", text: "Open?", type: "yes_no" as const }];
+  it("watches a video with just a string and an image with one typed question", async () => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl });
+    const rows = [];
+    for await (const result of client.watch(baseUrl + "/source/clip.mp4", "Is anyone here?")) {
+      rows.push(result);
+    }
+    expect(rows).toHaveLength(5);
+    expect(rows[1]).toMatchObject({
+      seq: 1,
+      t: 0.2,
+      answers: [{ question: "q1", value: { yes_no: true }, confidence: 0.95 }],
+    });
+    const images = [];
+    for await (const result of client.watch(JPEG, Question.count("How many?"))) {
+      images.push(result);
+    }
+    expect(images).toMatchObject([{ answers: [{ question: "q1", value: { count: 1 } }] }]);
+  });
+
+  it("uses the same IDs for stream creation, filter lookup and answers", async () => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl });
+    const stream = await client.connect({
+      questions: ["Anyone?", Question.count("How many?", { id: "q1" })],
+      filters: { q2: { signal: "state" } },
+    });
+    try {
+      stream.sendImage(JPEG);
+      expect(await stream.receive(5000)).toMatchObject({
+        answers: [
+          { question: "q2", value: { yes_no: false } },
+          { question: "q1", value: { count: 1 } },
+        ],
+      });
+    } finally {
+      await stream.close();
+    }
+  });
+
   it
     .skipIf(!process.env.OPENWATCH_WATCH_VIDEO)
     .each([false, ...(process.env.OPENWATCH_RTSP_TEST ? [true] : [])])(

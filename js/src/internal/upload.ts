@@ -9,7 +9,7 @@ import {
   type AnswerValueKey,
   type FrameResult,
 } from "../protocol.js";
-import { questionKind } from "../questions.js";
+import { questionKind, type Question } from "../questions.js";
 import { backoffMs } from "../transport.js";
 import { MiB, chunks, pause, bounded } from "./input.js";
 
@@ -21,7 +21,7 @@ export interface Gateway {
   handshake: number;
   remove(id: string): Promise<void>;
 }
-export type Settings = Required<WatchOptions>;
+export type Settings = Required<Omit<WatchOptions, "questions">> & { questions: Question[] };
 export function invalid(message: string): never {
   throw new OpenWatchError(message, "fatal_protocol");
 }

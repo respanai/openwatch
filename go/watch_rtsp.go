@@ -17,14 +17,15 @@ type WatchOptions struct {
 }
 
 // WatchWithOptions is Watch with optional local VP9 encoding.
-func (c *Client) WatchWithOptions(ctx context.Context, input string, cfg StreamConfig, opts WatchOptions, cb func(*FrameResult) error) (err error) {
+func (c *Client) WatchWithOptions(ctx context.Context, input string, questions any, opts WatchOptions, cb func(*FrameResult) error) (err error) {
 	if !opts.EncodeLocally {
-		return c.Watch(ctx, input, cfg, cb)
+		return c.Watch(ctx, input, questions, cb)
 	}
 	if cb == nil {
 		return fmt.Errorf("%w: missing callback", ErrInvalidConfig)
 	}
-	if err = cfg.Validate(); err != nil {
+	cfg, err := watchConfig(questions)
+	if err != nil {
 		return err
 	}
 	live := strings.HasPrefix(input, "rtsp://") || strings.HasPrefix(input, "rtsps://")

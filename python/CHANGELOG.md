@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0a10]
+
+- Ask a yes/no question by passing a string to `watch`. Helpers for all six question types assign IDs in order and skip any explicit IDs.
+- Use `OpenWatch.watch()` in a regular loop or `AsyncOpenWatch.watch()` in an async loop. Existing async calls on `OpenWatch` still work. Read `FrameResult.t` and `FrameResult.answers` or keep using dictionary keys.
+
 ## [0.1.0a9]
 
 - Add `watch()` for files, images and live sources (HTTP(S), RTSP) with the OpenWatch Media runtime, and pipeline compressed live input under a negotiated count and size window.

@@ -17,6 +17,7 @@ mod protocol;
 mod replay_buffer;
 mod vp9;
 mod vp9_source;
+mod watch_questions;
 
 pub use client::{LiveStream, OpenWatchClient, WatchOptions};
 pub use engine::{DebounceSpec, FilterEngine, FilterOptions, StreamEvent, WhereLoc};

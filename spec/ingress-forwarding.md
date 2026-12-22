@@ -1,6 +1,6 @@
 # Ingress changes for original media forwarding
 
-All six alpha.9 SDKs implement this contract. The [loopback gateway](mock-server/watch.mjs) supports local testing. Compressed forwarding requires a compatible gateway deployment. If negotiation fails, choose local VP9 for RTSP or use an image source.
+All six alpha.10 SDKs implement this contract. The [loopback gateway](mock-server/watch.mjs) supports local testing. Compressed forwarding requires a compatible gateway deployment. If negotiation fails, choose local VP9 for RTSP or use an image source.
 
 ## What crosses the network
 

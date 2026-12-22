@@ -1545,3 +1545,54 @@ async fn watch_input_window() {
         }
     }
 }
+
+#[tokio::test]
+async fn watch_shorthand() {
+    let srv = SharedMockServer::start();
+    let client = OpenWatchClient::new("test-key", Some(srv.url())).unwrap();
+    let source = format!("{}/source/clip.mp4", srv.url());
+    let mut count = 0;
+    client
+        .watch(&source, "Is anyone here?", |r| {
+            assert_eq!(r.seq, count);
+            assert_eq!(r.t, count as f64 / 5.0);
+            assert_eq!(r.latency_ms, 3.5);
+            assert_eq!(r.answers.len(), 1);
+            assert_eq!(r.answers[0].question, "q1");
+            assert_eq!(r.answers[0].value, openwatch::Value::YesNo(count > 0));
+            count += 1;
+            true
+        })
+        .await
+        .unwrap();
+    assert_eq!(count, 5);
+
+    let mut first = None;
+    client
+        .watch_with_options(
+            &source,
+            Question::count("People?"),
+            Default::default(),
+            |r| {
+                first = Some(r.answers[0].value.clone());
+                false
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(first, Some(openwatch::Value::Count(1.0)));
+
+    let qs = vec![
+        Question::count("People?"),
+        Question::yes_no("Open?").with_id("q1"),
+    ];
+    let mut ids = Vec::new();
+    client
+        .watch_images([b"BMFixture".to_vec()], qs, |r| {
+            ids.extend(r.answers.into_iter().map(|a| a.question));
+            true
+        })
+        .await
+        .unwrap();
+    assert_eq!(ids, ["q2", "q1"]);
+}

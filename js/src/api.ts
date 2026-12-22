@@ -10,6 +10,7 @@ import {
   raiseForHttpStatus,
 } from "./protocol.js";
 import { prepareFilters } from "./filters.js";
+import { resolveQuestions, type Questions } from "./questions.js";
 import { attachWsUrl, backoffMs, openWebSocketAndAwaitAck } from "./transport.js";
 import { Stream } from "./stream.js";
 import { watchVideo, type WatchOptions, type WatchSource } from "./watch.js";
@@ -67,6 +68,8 @@ export interface OpenWatchOptions {
   endDrainTimeoutMs?: number;
   maxHttpRetries?: number;
 }
+
+export type ConnectOptions = Omit<StreamConfig, "questions"> & { questions: Questions };
 
 export class OpenWatch {
   readonly #apiKey: string;
@@ -262,16 +265,27 @@ export class OpenWatch {
     );
   }
 
-  /** Yield raw results from a file, URL, image sequence or browser capture. Break to close. */
-  watch(source: WatchSource, options: WatchOptions) {
-    return watchVideo(this, source, options, {
-      base: this.#baseUrl,
-      headers: this.headers(),
-      retries: this.maxHttpRetries,
-      timeout: this.httpTimeoutMs,
-      handshake: this.wsConnectTimeoutMs,
-      remove: (id) => this.deleteStreamBestEffort(id),
-    });
+  /** Ask one or more questions. A plain string asks a yes/no question. Break to close. */
+  watch(
+    source: WatchSource,
+    input: Questions | WatchOptions,
+    settings?: Omit<WatchOptions, "questions">,
+  ) {
+    const options =
+      input && typeof input === "object" && "questions" in input ? input : { questions: input };
+    return watchVideo(
+      this,
+      source,
+      { ...options, ...settings },
+      {
+        base: this.#baseUrl,
+        headers: this.headers(),
+        retries: this.maxHttpRetries,
+        timeout: this.httpTimeoutMs,
+        handshake: this.wsConnectTimeoutMs,
+        remove: (id) => this.deleteStreamBestEffort(id),
+      },
+    );
   }
 
   /** single best-effort DELETE with short timeout (<= 5s) and no retry loop. */
@@ -280,11 +294,14 @@ export class OpenWatch {
     await this.deleteStream(streamId, { allowRetry: false, timeoutMs: shortTimeoutMs });
   }
 
-  async connect(config: StreamConfig): Promise<Stream> {
+  async connect(config: ConnectOptions): Promise<Stream> {
     // validate config & questions eagerly BEFORE POST /v1/streams.
-    const { engine, questions } = prepareFilters(config);
+    const { engine, questions } = prepareFilters({
+      ...config,
+      questions: resolveQuestions(config?.questions),
+    });
     const { model, verifierContext } = config;
-    const created = await this.postStream(config);
+    const created = await this.postStream({ ...config, questions });
     try {
       const url = attachWsUrl(created.ws_url, created.token, 0);
       return await openWebSocketAndAwaitAck(

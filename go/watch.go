@@ -25,11 +25,14 @@ const (
 
 // Watch reads a local file, HTTP(S) source or RTSP(S) camera without a local
 // encoder. Return an error from onResult or cancel ctx to stop.
-func (c *Client) Watch(ctx context.Context, input string, cfg StreamConfig, onResult func(*FrameResult) error) error {
+// Pass a string for yes/no, a Question, []string, []Question or a complete
+// StreamConfig. Shorthand questions get q1, q2, ... skipping explicit IDs.
+func (c *Client) Watch(ctx context.Context, input string, questions any, onResult func(*FrameResult) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := cfg.Validate(); err != nil {
+	cfg, err := watchConfig(questions)
+	if err != nil {
 		return err
 	}
 	if onResult == nil || input == "" {
@@ -258,11 +261,13 @@ func isImage(data []byte) bool {
 
 // WatchImages reads one encoded image at a time until next returns io.EOF.
 // It requests the next image only after delivery of the current result.
-func (c *Client) WatchImages(ctx context.Context, next func() ([]byte, error), cfg StreamConfig, onResult func(*FrameResult) error) (err error) {
+// Questions accept the same forms as Watch.
+func (c *Client) WatchImages(ctx context.Context, next func() ([]byte, error), questions any, onResult func(*FrameResult) error) (err error) {
 	if next == nil || onResult == nil {
 		return fmt.Errorf("%w: missing callback", ErrInvalidConfig)
 	}
-	if err := cfg.Validate(); err != nil {
+	cfg, err := watchConfig(questions)
+	if err != nil {
 		return err
 	}
 	var stream *Stream

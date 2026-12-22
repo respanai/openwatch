@@ -3,33 +3,60 @@
 Use Python 3.11 or newer. Set `RESPAN_API_KEY` on the server.
 
 ```sh
-python -m pip install "openwatch==0.1.0a9"
+python -m pip install "openwatch==0.1.0a10"
 ```
 
 ## Watch a video
 
-Place `wildlife.mp4` in your working directory. `watch()` uploads the original file and returns answers for each processed frame. The time `t` is in seconds.
+Save a clip as `wildlife.mp4`. The SDK uploads the original file and yields the elapsed time in seconds and answers for each processed frame.
 
 ```python
-import asyncio
+from openwatch import OpenWatch
+
+with OpenWatch() as client:
+    for result in client.watch("wildlife.mp4", "Is an animal visible?"):
+        print(result.t, result.answers)
+```
+
+A string asks a yes/no question. For several questions, pass a list of dictionaries with distinct IDs. Here the two counts come from the same frame of `traffic.mp4`. The `question` field tells you which count is which.
+
+```python
 from openwatch import OpenWatch
 
 questions = [
-    {"id": "animals", "text": "How many animals are visible?", "type": "count"},
-    {"id": "arrival", "text": "An animal enters the scene", "type": "moment"},
+    {"id": "people", "text": "How many people are visible?", "type": "count"},
+    {"id": "cars", "text": "How many cars are visible?", "type": "count"},
 ]
+
+with OpenWatch() as client:
+    for result in client.watch("traffic.mp4", questions):
+        for answer in result.answers:
+            print(result.t, answer["question"], answer["value"]["count"])
+```
+
+For type hints, you can also import `Question` from `openwatch` and use `Question.count("How many people are visible?", id="people")`. The six helpers are `yes_no`, `count`, `moment`, `choice`, `points` and `boxes`.
+
+Unnamed questions get `q1`, `q2` and so on, skipping IDs you supply. Use `heatmap=True` to request heatmaps for points or boxes. Each `FrameResult` still supports `result["t"]`, `result["answers"]` and JSON serialization. If you stop early, the `with` block closes the watch. Use `contextlib.closing` on an individual watch if the client stays open.
+
+## Async applications
+
+```python
+import asyncio
+from openwatch import AsyncOpenWatch
 
 
 async def main():
-    async with OpenWatch() as client:
-        async for result in client.watch("wildlife.mp4", questions=questions):
-            print(result["t"], result["answers"])
+    async with AsyncOpenWatch() as client:
+        async for result in client.watch("wildlife.mp4", "Is an animal visible?"):
+            print(result.t, result.answers)
 
 
 asyncio.run(main())
 ```
 
-For a local file or RTSP camera, pass `encode_locally=True` to `watch()` to sample and encode VP9 locally. Compressed live forwarding requires a gateway that confirms the input encoding.
+Existing `async with OpenWatch()` code still works. Choose either `for` or `async for` for each watch. Use the async API for `connect()` and manual frame delivery.
+
+For a local file or RTSP camera, pass `encode_locally=True` to sample and encode VP9 locally. Compressed live forwarding requires a gateway that confirms the input encoding.
 
 ## Sending a snapshot
 
@@ -38,12 +65,12 @@ Pass `"door.jpg"` to `watch()` to ask the same questions about a photo. If you a
 ```python
 import asyncio
 from pathlib import Path
-from openwatch import OpenWatch
+from openwatch import AsyncOpenWatch
 
 
 async def main():
     questions = [{"id": "door", "text": "Is the door open?", "type": "yes_no"}]
-    async with OpenWatch() as client, await client.connect(questions=questions) as stream:
+    async with AsyncOpenWatch() as client, await client.connect(questions=questions) as stream:
         await stream.send_image(Path("door.jpg").read_bytes())
         print(await stream.receive(wait_s=15))
 

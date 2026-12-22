@@ -1,5 +1,6 @@
 package dev.openwatch;
 
+import dev.openwatch.Protocol.Question;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -191,6 +192,39 @@ class MockServerIntegrationTest {
             var error = assertThrows(OpenWatchException.class, () ->
                     client.watch(url, cfg.withModel("mock:bad-window"), result -> true));
             assertEquals(OpenWatchException.ErrorCode.PROTOCOL, error.code());
+        }
+    }
+
+    @Test
+    void watchShorthand() throws Exception {
+        try (var client = new OpenWatchClient("test-key", baseUrl)) {
+            var clip = baseUrl + "/source/clip.mp4";
+            var frames = new ArrayList<Protocol.FrameResult>();
+            client.watch(clip, "Is anyone here?", frame -> {
+                frames.add(frame);
+                return false;
+            });
+            assertEquals(1, frames.size());
+            var first = frames.get(0);
+            assertEquals(0, first.seq());
+            assertEquals(0.0, first.t());
+            assertEquals(3.5, first.latencyMs());
+            assertEquals(List.of(new Protocol.Answer.YesNo("q1", false, 0.95, null)), first.answers());
+
+            frames.clear();
+            client.watch(clip, Question.count("How many?"), false, frames::add);
+            assertEquals(0.2, frames.get(1).t());
+            assertEquals(2.0, frames.get(1).answers().get(0).value());
+
+            frames.clear();
+            client.watch(clip, List.of(Question.choice("Door?", List.of("open", "closed")),
+                    Question.moment("q1", "Arrival")), frames::add);
+            assertEquals(List.of(new Protocol.Answer.Choice("q2", "open", 0.9, null),
+                    new Protocol.Answer.Moment("q1", false, 0.92, null)), frames.get(0).answers());
+
+            frames.clear();
+            client.watch(List.of(new byte[]{-1, -40, -1}), Question.yesNo("Here?"), frames::add);
+            assertEquals("q1", frames.get(0).answers().get(0).question());
         }
     }
 

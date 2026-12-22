@@ -21,6 +21,7 @@ from .events import SignalEvent, StateEnded
 from .filters import FilterEngine
 from .protocol import (
     DEFAULT_MODEL,
+    FrameResult,
     StreamState,
     classify_close_code,
     frame_result,
@@ -136,7 +137,7 @@ class Stream:
         self._close_event = asyncio.Event()
         self._send_ready = asyncio.Event()
         self._cmd_queue: asyncio.Queue[_OutboundCmd] = asyncio.Queue(maxsize=MAX_OUTBOUND_QUEUE)
-        self._result_queue = DeliveryQueue[dict[str, Any]](MAX_RESULT_QUEUE)
+        self._result_queue = DeliveryQueue[FrameResult](MAX_RESULT_QUEUE)
         self._event_queue = DeliveryQueue[SignalEvent](
             MAX_EVENT_QUEUE, preserve=lambda event: isinstance(event, StateEnded)
         )
@@ -277,7 +278,7 @@ class Stream:
         self._cmd_queue.put_nowait(_OutboundImage(bytes(image_bytes)))
         return seq
 
-    async def receive(self, *, wait_s: float | None = None) -> dict[str, Any] | None:
+    async def receive(self, *, wait_s: float | None = None) -> FrameResult | None:
         """Return the next result or None at clean end. A deadline raises TimeoutError.
 
         After result_overflow, read again to drain retained results.
@@ -285,7 +286,7 @@ class Stream:
         """
         return await self._result_queue.receive(wait_s)
 
-    def results(self) -> DeliveryIterator[dict[str, Any]]:
+    def results(self) -> DeliveryIterator[FrameResult]:
         """Iterate raw results. After result_overflow, call anext again to resume."""
         return DeliveryIterator(self._result_queue)
 

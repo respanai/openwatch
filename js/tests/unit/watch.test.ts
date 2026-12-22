@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { OpenWatch } from "../../src/index.js";
+import { OpenWatch, Question } from "../../src/index.js";
 import { mjpeg } from "../../src/internal/input.js";
 import { JPEG } from "../fakes/images.js";
 
@@ -11,6 +11,63 @@ const client = new OpenWatch({
 const questions = [{ id: "count", text: "How many?", type: "count" as const }];
 const file = new Blob(["video"]);
 afterEach(() => vi.unstubAllGlobals());
+
+it("assigns the lowest unused IDs and sends only wire questions without mutating inputs", async () => {
+  const input = [
+    "Anyone?",
+    Question.count("How many?"),
+    Question.points("Where?"),
+    Question.boxes("Which area?", { id: "q1", heatmap: true }),
+    Question.choice("Color?", ["blue", "green"]),
+    Question.moment("The door opens", { id: "arrival" }),
+    Question.yesNo("Open?", { id: "q3" }),
+    ...questions,
+  ] as const;
+  const original = structuredClone(input);
+  const request = vi.fn((_url: string) => new Response('{"type":"ended"}\n'));
+  vi.stubGlobal("fetch", request);
+  await client.watch(file, input, { fps: 4, res: 320 }).next();
+  await client.watch(file, { questions: input, fps: 4, res: 320 }).next();
+  expect(input).toEqual(original);
+  expect(request).toHaveBeenCalledTimes(2);
+  for (const [url] of request.mock.calls) {
+    const params = new URL(url).searchParams;
+    expect(params.get("fps")).toBe("4");
+    expect(params.get("res")).toBe("320");
+    expect(JSON.parse(params.get("questions")!)).toEqual([
+      { id: "q2", text: "Anyone?", type: "yes_no" },
+      { id: "q4", text: "How many?", type: "count" },
+      { id: "q5", text: "Where?", type: { points: { heatmap: false } } },
+      { id: "q1", text: "Which area?", type: { boxes: { heatmap: true } } },
+      { id: "q6", text: "Color?", type: { choice: ["blue", "green"] } },
+      { id: "arrival", text: "The door opens", type: "moment" },
+      { id: "q3", text: "Open?", type: "yes_no" },
+      ...questions,
+    ]);
+  }
+});
+
+it("rejects invalid shorthand before I/O and keeps raw stream creation strict", async () => {
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  for (const input of [
+    "  ",
+    Question.count(""),
+    Question.count("How many?", { id: " " }),
+    [Question.yesNo("Open?", { id: "count" }), ...questions],
+    Question.choice("Color?", ["blue", "blue"]),
+    Question.choice("Color?", ["blue"]),
+    Question.choice("Color?", ["blue", " "]),
+  ]) {
+    await expect(client.watch(file, input).next()).rejects.toMatchObject({
+      code: "invalid_config",
+    });
+  }
+  await expect(
+    client.createStream({ questions: [{ text: "Open?", type: "yes_no" } as Question] }),
+  ).rejects.toMatchObject({ code: "invalid_config" });
+  expect(request).not.toHaveBeenCalled();
+});
 
 it("validates questions before opening a source", async () => {
   const request = vi.fn();

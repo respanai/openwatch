@@ -3,27 +3,47 @@
 Use Node.js 22.4 or newer with ES modules. Keep npm optional dependencies enabled for RTSP and local VP9. Set `RESPAN_API_KEY` on the server.
 
 ```sh
-npm install openwatch@0.1.0-alpha.9
-npm install -D tsx
+npm install openwatch@0.1.0-alpha.10
 ```
 
 ## Watch a video
 
-Place `wildlife.mp4` in your working directory. `watch()` uploads the original file and returns answers for each processed frame. The time `t` is in seconds. Save the example as `wildlife.mts` and run `npx tsx wildlife.mts`.
+Save this example as `watch.mjs` alongside `doorway.mp4` and run `node watch.mjs`.
+
+A string asks a yes/no question. Each result includes the time `t` in seconds and the answers for that frame.
 
 ```ts
-import { OpenWatch, type Question } from "openwatch";
+import { OpenWatch } from "openwatch";
 
 const client = new OpenWatch();
-const questions: Question[] = [
-  { id: "animals", text: "How many animals are visible?", type: "count" },
-  { id: "arrival", text: "An animal enters the scene", type: "moment" },
-];
-
-for await (const result of client.watch("wildlife.mp4", { questions })) {
+const source = "doorway.mp4";
+for await (const result of client.watch(source, "Is anyone here?")) {
   console.log(result.t, result.answers);
 }
 ```
+
+For several questions, pass an array of objects with distinct IDs. Here both questions ask for a count. Use `answer.question` to identify the count. Options such as `fps` go in the third argument.
+
+```ts
+const results = client.watch(
+  "traffic.mp4",
+  [
+    { id: "people", text: "How many people are visible?", type: "count" },
+    { id: "cars", text: "How many cars are visible?", type: "count" },
+  ],
+  { fps: 4 },
+);
+
+for await (const result of results) {
+  for (const answer of result.answers ?? []) {
+    console.log(result.t, answer.question, answer.value.count);
+  }
+}
+```
+
+For type hints, you can also import `Question` from `openwatch` and use `Question.count("How many people are visible?", { id: "people" })`. The six helpers are `yesNo`, `count`, `moment`, `choice`, `points` and `boxes`. Each helper accepts an optional `id`. The SDK assigns `q1`, `q2`, … in order, skipping all explicit IDs in the list. Points and boxes omit heatmaps by default. The same inputs work in `client.watch(source, { questions, fps: 4 })` and `client.connect({ questions })`.
+
+For local VP9 on a file or RTSP camera, pass `{ encodeLocally: true }` as the third argument to `watch()`. Compressed live forwarding requires gateway support.
 
 ### Choosing an input
 

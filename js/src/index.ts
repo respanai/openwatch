@@ -15,7 +15,7 @@ export {
   type Verification,
 } from "./events.js";
 export { OpenWatchError } from "./error.js";
-export { type Question, type QuestionKind } from "./questions.js";
+export { Question, type QuestionKind, type QuestionInput, type Questions } from "./questions.js";
 export {
   type Answer,
   type AnswerValue,
@@ -25,7 +25,7 @@ export {
   type FilterOptions,
   type StreamState,
 } from "./protocol.js";
-export { OpenWatch, type OpenWatchOptions } from "./api.js";
+export { OpenWatch, type OpenWatchOptions, type ConnectOptions } from "./api.js";
 export { FilterEngine } from "./filters.js";
 export { Stream } from "./stream.js";
 export { WebCodecsVp9Encoder } from "./webcodecs.js";

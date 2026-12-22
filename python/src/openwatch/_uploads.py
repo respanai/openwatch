@@ -14,7 +14,13 @@ from urllib.parse import urlencode
 import httpx
 
 from .errors import OpenWatchError
-from .protocol import classify_http_error, frame_result, is_finite_number, validate_server_message
+from .protocol import (
+    FrameResult,
+    classify_http_error,
+    frame_result,
+    is_finite_number,
+    validate_server_message,
+)
 from .questions import question_kind
 
 SINGLE_LIMIT = 500_000_000
@@ -66,7 +72,7 @@ class VideoUpload:
 
     async def run(
         self, path: Path, config: dict[str, Any], results: Results
-    ) -> AsyncGenerator[dict[str, Any]]:
+    ) -> AsyncGenerator[FrameResult, None]:
         size = (await asyncio.to_thread(path.stat)).st_size
         if not size:
             raise OpenWatchError("empty video", code="invalid_config")
@@ -103,7 +109,7 @@ class VideoUpload:
                         kind, msg = results.accept(line)
                         if kind == "ended":
                             return
-                        if kind == "result":
+                        if isinstance(msg, FrameResult):
                             yield msg
                     raise invalid("video upload ended without an ended message")
                 if response.status_code != 413:
@@ -125,7 +131,7 @@ class VideoUpload:
 
     async def multipart(
         self, path: Path, size: int, query: str, results: Results
-    ) -> AsyncGenerator[dict[str, Any]]:
+    ) -> AsyncGenerator[FrameResult, None]:
         job = await self._json("POST", self.base + "/uploads" + query)
         uid = job.get("id")
         minimum, limit = job.get("min_part_bytes"), job.get("max_parts")
@@ -168,8 +174,8 @@ class VideoUpload:
                 if not isinstance(data, list) or (not data and page.get("has_more")):
                     raise invalid("invalid video page")
                 for item in cast(list[Any], data):
-                    kind, msg = results.accept(json.dumps(item))
-                    if kind != "result":
+                    _, msg = results.accept(json.dumps(item))
+                    if not isinstance(msg, FrameResult):
                         raise invalid("unexpected video job record")
                     yield msg
                 if page.get("next_after") != results.next:

@@ -30,7 +30,7 @@ Use CMake 3.18 or newer for `SOURCE_SUBDIR`. Add the following to your project a
 ```cmake
 include(FetchContent)
 FetchContent_Declare(openwatch
-  URL https://github.com/respanai/openwatch/releases/download/v0.1.0-alpha.9/openwatch-cpp-0.1.0-alpha.9.tar.gz
+  URL https://github.com/respanai/openwatch/releases/download/v0.1.0-alpha.10/openwatch-cpp-0.1.0-alpha.10.tar.gz
   SOURCE_SUBDIR cpp)
 FetchContent_MakeAvailable(openwatch)
 target_link_libraries(my_app PRIVATE openwatch::openwatch)
@@ -45,6 +45,43 @@ ctest --test-dir cpp/build --output-on-failure
 ```
 
 If `gstreamer-1.0` and `gstreamer-app-1.0` are available via `pkg-config`, `examples/gstreamer_stream.cpp` is built automatically.
+
+## Ask a question with watch
+
+```cpp
+#include "openwatch.hpp"
+#include <iostream>
+
+void watch_lobby(const std::string& api_key) {
+    openwatch::OpenWatchClient client(api_key);
+    auto on_result = [](const openwatch::FrameResult& frame) {
+        for (const auto& answer : frame.answers) {
+            std::cout << frame.t << "s " << answer.question << " " << answer.kind;
+            if (auto value = std::get_if<bool>(&answer.value)) std::cout << " " << std::boolalpha << *value;
+            if (auto count = std::get_if<double>(&answer.value)) std::cout << " " << *count;
+            std::cout << "\n";
+        }
+        return true;
+    };
+    client.watch("lobby.mp4", "Is anyone here?", on_result);
+}
+```
+
+Plain text asks a yes/no question with ID `q1`. Return `false` to stop. For several questions, give each one an ID in the JSON config. Here `answer.question` distinguishes the two counts.
+
+```cpp
+const auto config = R"({
+  "questions": [
+    {"id": "people", "text": "How many people are visible?", "type": "count"},
+    {"id": "cars", "text": "How many cars are visible?", "type": "count"}
+  ]
+})";
+client.watch(source, config, on_result);
+```
+
+If you prefer typed questions, pass `openwatch::Question::count("How many people are visible?").with_id("people")` or a list of questions. The six helpers are `yes_no`, `count`, `moment`, `choice`, `points` and `boxes`.
+
+IDs start at `q1` and skip all explicit IDs, including later ones. Points and boxes request heatmaps only when you pass `true`. Use `Question::yes_no(text)` for text that looks like JSON. The same question forms work with `watch_images` and with local encoding via `client.watch(source, question, on_result, true)`.
 
 ## Quickstart (C++17)
 

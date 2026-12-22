@@ -9,6 +9,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
@@ -132,16 +133,62 @@ public final class OpenWatchClient implements AutoCloseable {
         }
     }
 
+    /** Ask one yes/no question with ID q1. Return false to stop early. */
+    public void watch(String input, String text,
+                      Predicate<Protocol.FrameResult> onResult) throws IOException {
+        watch(input, Protocol.Question.yesNo(text), onResult);
+    }
+
+    public void watch(String input, Protocol.Question question,
+                      Predicate<Protocol.FrameResult> onResult) throws IOException {
+        watch(input, Protocol.StreamConfig.of(question), onResult);
+    }
+
+    public void watch(String input, List<Protocol.Question> questions,
+                      Predicate<Protocol.FrameResult> onResult) throws IOException {
+        watch(input, Protocol.StreamConfig.of(questions), onResult);
+    }
+
     /** Forward a file, HTTP(S) source or camera. Return false to stop early. */
     public void watch(String input, Protocol.StreamConfig config,
                       Predicate<Protocol.FrameResult> onResult) throws IOException {
         watch(input, config, false, onResult);
     }
 
+    public void watch(String input, String text, boolean encodeLocally,
+                      Predicate<Protocol.FrameResult> onResult) throws IOException {
+        watch(input, Protocol.Question.yesNo(text), encodeLocally, onResult);
+    }
+
+    public void watch(String input, Protocol.Question question, boolean encodeLocally,
+                      Predicate<Protocol.FrameResult> onResult) throws IOException {
+        watch(input, Protocol.StreamConfig.of(question), encodeLocally, onResult);
+    }
+
+    public void watch(String input, List<Protocol.Question> questions, boolean encodeLocally,
+                      Predicate<Protocol.FrameResult> onResult) throws IOException {
+        watch(input, Protocol.StreamConfig.of(questions), encodeLocally, onResult);
+    }
+
     /** Set encodeLocally to encode a video file or RTSP camera as VP9 on this machine. */
     public void watch(String input, Protocol.StreamConfig config, boolean encodeLocally,
                       Predicate<Protocol.FrameResult> onResult) throws IOException {
         new Watch(this, http, config, onResult).run(input, encodeLocally);
+    }
+
+    public void watch(Iterable<byte[]> images, String text,
+                      Predicate<Protocol.FrameResult> onResult) throws IOException {
+        watch(images, Protocol.Question.yesNo(text), onResult);
+    }
+
+    public void watch(Iterable<byte[]> images, Protocol.Question question,
+                      Predicate<Protocol.FrameResult> onResult) throws IOException {
+        watch(images, Protocol.StreamConfig.of(question), onResult);
+    }
+
+    public void watch(Iterable<byte[]> images, List<Protocol.Question> questions,
+                      Predicate<Protocol.FrameResult> onResult) throws IOException {
+        watch(images, Protocol.StreamConfig.of(questions), onResult);
     }
 
     /** Send one image at a time, stopping when the handler returns false. */
