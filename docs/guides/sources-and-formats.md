@@ -1,6 +1,6 @@
 # Sources and formats
 
-In the [source preview](../quickstart.md), pass a file or camera URL to `watch()`. The SDK opens the source on your machine. The gateway receives media bytes. Camera credentials and playlist URLs stay local.
+Pass a file or camera URL to [`watch()`](../quickstart.md) in OpenWatch alpha.9. The SDK opens the source on your machine. The gateway receives media bytes. Camera credentials and playlist URLs stay local.
 
 | Source | Default upload | When to encode locally |
 |---|---|---|

@@ -1,6 +1,14 @@
 # OpenWatch for Python
 
-For files and RTSP cameras, start with [the source preview setup](../docs/quickstart.md) for this checkout. Set `RESPAN_API_KEY` on the server. The SDK forwards original video files by default. Use `encode_locally=True` for local VP9 from a file or RTSP camera. Compressed live forwarding requires a gateway that confirms the input encoding.
+Use Python 3.11 or newer. Set `RESPAN_API_KEY` on the server.
+
+```sh
+python -m pip install "openwatch==0.1.0a9"
+```
+
+## Watch a video
+
+Place `wildlife.mp4` in your working directory. `watch()` uploads the original file and returns answers for each processed frame. The time `t` is in seconds.
 
 ```python
 import asyncio
@@ -21,13 +29,11 @@ async def main():
 asyncio.run(main())
 ```
 
-## Sending a snapshot with alpha.8
+For a local file or RTSP camera, pass `encode_locally=True` to `watch()` to sample and encode VP9 locally. Compressed live forwarding requires a gateway that confirms the input encoding.
 
-The published alpha.8 package supports `connect()`. The `watch()` example above requires the development checkout. To send a JPEG without a local encoder, use a gateway with image transcoding enabled and put `door.jpg` in your working directory.
+## Sending a snapshot
 
-```sh
-python -m pip install openwatch==0.1.0a8
-```
+Pass `"door.jpg"` to `watch()` to ask the same questions about a photo. If you already have a capture loop, use `connect()` and send each image yourself. This example reads `door.jpg` from the working directory.
 
 ```python
 import asyncio
@@ -45,7 +51,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Use Python 3.11 or newer. `await stream.send_vp9(packet, t_ms=731)` sends one raw VP9 frame. `async for result in stream.results()` consumes responses continuously. On the development branch, the default stream returns raw results only. To read changes with `stream.events()`, include the question ID in `filters` when connecting. Set `OpenWatch(base_url=...)` to override the environment.
+Use Python 3.11 or newer. `await stream.send_vp9(packet, t_ms=731)` sends one raw VP9 frame. `async for result in stream.results()` consumes responses continuously. The default stream returns raw results only. To read changes with `stream.events()`, include the question ID in `filters` when connecting. Set `OpenWatch(base_url=...)` to override the environment.
 
 The API root defaults to `https://gateway.respan.ai`. Set `OPENWATCH_BASE_URL` to use another gateway. Omit `/v1` from the base URL.
 

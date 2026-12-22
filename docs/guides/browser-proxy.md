@@ -1,6 +1,6 @@
 # Connect from a browser
 
-Keep `RESPAN_API_KEY` on your server. The proxy forwards authenticated stream creation, status and deletion requests. The browser uses the WebSocket URL and short-lived token returned by the gateway.
+Keep `RESPAN_API_KEY` on your server. The proxy forwards authenticated stream creation, status, deletion and video upload requests. The browser uses the WebSocket URL and short-lived token returned by the gateway.
 
 ## Next.js route
 
@@ -10,7 +10,7 @@ Put this route in `app/api/span03/[...path]/route.ts`. Replace `auth` with your 
 import { createOpenWatchProxy } from "openwatch/next";
 import { auth } from "@/auth";
 
-export const { GET, POST, DELETE } = createOpenWatchProxy({
+export const { GET, POST, PUT, DELETE } = createOpenWatchProxy({
   authorize: async () => Boolean(await auth()),
 });
 ```
@@ -34,4 +34,4 @@ async function inspect(jpeg: Uint8Array) {
 }
 ```
 
-Use a [local VP9 encoder](local-vp9.md) when the gateway accepts only VP9. The proxy forwards JSON requests and never receives the video frames.
+Use a [local VP9 encoder](local-vp9.md) when the gateway accepts only VP9. Live frames go directly to the WebSocket. For `watch(file, { questions })`, video uploads go through the proxy. Allow at least 8 MiB per upload part and enforce access to each upload.

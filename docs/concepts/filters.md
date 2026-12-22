@@ -3,7 +3,7 @@
 **Filters** are client-side parameters that control when `stream.events()` emits an event and how
 `stream.values` is smoothed. The SDK measures durations in **seconds of video time** and keeps filter settings local.
 
-On the development branch, live streams return raw results by default. Omitting `filters` or passing an empty map leaves every question unfiltered. To enable the settings below for just one question, pass `{"door": {}}`. Other questions still appear in each applicable result and produce no derived values or events.
+Live streams return raw results by default. Omitting `filters` or passing an empty map leaves every question unfiltered. To enable the settings below for just one question, pass `{"door": {}}`. Other questions still appear in each applicable result and produce no derived values or events.
 
 A standalone `FilterEngine` processes every question you give it, including questions with no custom settings.
 

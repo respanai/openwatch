@@ -1,9 +1,6 @@
 # Ingress changes for original media forwarding
 
-This contract is implemented in the six development SDKs, the
-[loopback gateway](mock-server/watch.mjs) and the development Ingress Worker
-and container. Public gateway support has not been verified. Deploy and verify the receiver before advertising
-that path. The published alpha.8 SDKs do not negotiate it.
+All six alpha.9 SDKs implement this contract. The [loopback gateway](mock-server/watch.mjs) supports local testing. Compressed forwarding requires a compatible gateway deployment. If negotiation fails, choose local VP9 for RTSP or use an image source.
 
 ## What crosses the network
 

@@ -2,11 +2,15 @@
 
 All six SDKs use [protocol v2](spec.md). The HTTP API path remains `/v1/streams`. In Python and TypeScript, `OpenWatch.connect` creates the stream and waits for the initial WebSocket acknowledgement before returning a `Stream`.
 
+## Source selection
+
+In alpha.9, `watch()` opens the source locally. Files use `/v1/videos` with multipart upload for large inputs. Images and local VP9 use the stream API. [Compressed live sources](../../spec/ingress-forwarding.md) require the gateway to confirm the encoding and advertise the packet and byte limits. The SDK pipelines data within those limits and advances the window on cumulative acknowledgements.
+
 ## Sending
 
 Each stream has one send log. The first accepted frame selects raw VP9 or encoded images. Keep using that input type until close. Create another stream to switch inputs. This keeps a single sequence space for timestamp lookup across reconnects.
 
-The application owns capture. A [local source](../guides/vp9-source.md) can encode video to VP9, or an image-capable gateway can transcode individual images. The SDK assigns sequence numbers and timestamps to VP9 packets and buffers keyframes and their dependent packets for replay.
+With `connect()`, the application owns capture. A [local source](../guides/vp9-source.md) can encode video to VP9, or an image-capable gateway can transcode individual images. The SDK assigns sequence numbers and timestamps to VP9 packets and buffers keyframes and their dependent packets for replay.
 
 ## Receiving
 
@@ -27,7 +31,7 @@ Result and event readers follow the same rules. A zero deadline polls the queue.
 
 ## Reconnecting and closing
 
-After a retryable failure, the SDK reattaches within the server hold window. VP9 replay uses the original sequence and timestamp. Encoding failures stop replay to prevent a sequence gap. Image sends have no local VP9 replay buffer. Use `client_seq` for matching.
+After a retryable failure, the SDK reattaches within the server hold window. VP9 replay uses the original sequence and timestamp. Encoding failures stop replay to prevent a sequence gap. Image streams resend [buffered, unanswered images](spec.md#matching-results-to-input-images) in order. Use `client_seq` for matching.
 
 Closing drains the stream, finishes active states and requests deletion. Check the reported error if draining fails. The [shared scenarios](../../spec/mock-server/) exercise state transitions without model inference.
 

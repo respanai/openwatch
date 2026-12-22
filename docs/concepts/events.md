@@ -1,6 +1,6 @@
 # Events and current values
 
-Use `receive()` to read each result, including repeated answers on different frames. On the development branch, `stream.values` and the timeline start empty and stay empty unless you enable filters. An event reader waits until the stream ends, fails or the read times out.
+Use `receive()` to read each result, including repeated answers on different frames. By default, `stream.values` and the timeline start empty and stay empty unless you enable filters. An event reader waits until the stream ends, fails or the read times out.
 
 To receive changes, [configure filters](filters.md) for the relevant question IDs when connecting. For example, `{"door": {"debounce": 0}}` enables immediate door changes. Consecutive frames showing an open door each have a raw answer, but only the transition into the open state starts an event. Run the consumer concurrently with the sender for a continuous stream.
 

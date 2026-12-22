@@ -1,16 +1,16 @@
 # OpenWatch Go SDK
 
-OpenWatch streams video to Span-03 and returns answers to your questions. The Go SDK runs without cgo. The development checkout adds `Watch` and `WatchImages`. The published alpha.8 package provides the lower-level stream API.
+OpenWatch streams video to Span-03 and returns answers to your questions. The Go SDK runs without cgo. Use `Watch` and `WatchImages` for standard sources, or supply your own frames with the lower-level stream API.
 
-> **Status:** alpha pre-release (`v0.1.0-alpha.8`). The API is stabilizing.
+> **Status:** alpha pre-release (`v0.1.0-alpha.9`). The API is stabilizing.
 
 ## Install
 
 ```bash
-go get github.com/respanai/openwatch/go@v0.1.0-alpha.8
+go get github.com/respanai/openwatch/go@v0.1.0-alpha.9
 ```
 
-## Watch a file or camera (development checkout)
+## Watch a file or camera
 
 ```go
 cfg := openwatch.NewStreamConfig(
@@ -30,7 +30,7 @@ Replace the path with a local image, HTTP(S) URL, or RTSP(S) camera URL. Cancel 
 - For RTSP(S), a local worker extracts H.264, H.265 or MJPEG without re-encoding. The gateway must acknowledge compressed stream support before the SDK sends H.264, H.265 or HLS segments.
 - To encode a file or camera locally at 5 fps, use `client.WatchWithOptions(ctx, input, cfg, openwatch.WatchOptions{EncodeLocally: true}, show)`.
 
-Only RTSP(S) and local encoding need a worker. The SDK looks for `OPENWATCH_MEDIA_BIN`, then `openwatch-gst-vp9` on PATH, then its user cache. On a cache miss it downloads the matching macOS, Linux, or Windows release for x64 or arm64 and checks its SHA-256 against the release manifest. Set `OPENWATCH_MEDIA_OFFLINE=1` to prevent downloads. For unreleased camera support, set `OPENWATCH_MEDIA_BIN` to the executable built from this checkout.
+Only RTSP(S) and local encoding need a worker. The SDK looks for `OPENWATCH_MEDIA_BIN`, then `openwatch-gst-vp9` on PATH, then its user cache. On a cache miss it downloads the matching macOS, Linux, or Windows release for x64 or arm64 and checks its SHA-256 against the release manifest. Set `OPENWATCH_MEDIA_OFFLINE=1` to prevent downloads.
 
 ## Lower-level stream API
 

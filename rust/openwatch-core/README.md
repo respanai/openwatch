@@ -1,17 +1,17 @@
 # OpenWatch Rust SDK
 
-OpenWatch streams video to Span-03 and returns answers to your questions. The development checkout adds `watch` and `watch_images`. The published alpha.8 package provides the lower-level stream API.
+OpenWatch streams video to Span-03 and returns answers to your questions. Use `watch` and `watch_images` for standard sources, or supply your own frames with the lower-level stream API.
 
-> **Status:** alpha pre-release (`0.1.0-alpha.8`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0-alpha.9`). The API is stabilizing.
 
 ## Install
 
 ```bash
-cargo add openwatch@0.1.0-alpha.8
+cargo add openwatch@=0.1.0-alpha.9
 cargo add tokio --features full
 ```
 
-## Watch a file or camera (development checkout)
+## Watch a file or camera
 
 ```rust
 let config = StreamConfig {
@@ -35,7 +35,7 @@ Replace the path with a local image, HTTP(S) URL, or RTSP(S) camera URL. Return 
 - For RTSP(S), a local worker extracts H.264, H.265 or MJPEG without re-encoding. The gateway must acknowledge compressed stream support before the SDK sends H.264, H.265 or HLS segments.
 - To encode a file or camera locally at 5 fps, use `client.watch_with_options(input, config, openwatch::WatchOptions { encode_locally: true }, callback).await`.
 
-Only RTSP(S) and local encoding need a worker. The SDK looks for `OPENWATCH_MEDIA_BIN`, then `openwatch-gst-vp9` on PATH, then its user cache. On a cache miss it downloads the matching macOS, Linux, or Windows release for x64 or arm64 and checks its SHA-256 against the release manifest. Set `OPENWATCH_MEDIA_OFFLINE=1` to prevent downloads. For unreleased camera support, set `OPENWATCH_MEDIA_BIN` to the executable built from this checkout.
+Only RTSP(S) and local encoding need a worker. The SDK looks for `OPENWATCH_MEDIA_BIN`, then `openwatch-gst-vp9` on PATH, then its user cache. On a cache miss it downloads the matching macOS, Linux, or Windows release for x64 or arm64 and checks its SHA-256 against the release manifest. Set `OPENWATCH_MEDIA_OFFLINE=1` to prevent downloads.
 
 ## Lower-level stream API
 

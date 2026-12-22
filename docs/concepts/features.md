@@ -27,7 +27,7 @@ With required verification, a rejection suppresses the onset and its matching st
 
 For question-based checks, supply an application context with `ask` through `verifier_context` or `verifierContext` when connecting. Protocol v2 has no built-in follow-up endpoint.
 
-On the development branch, pass a [question](watches.md) to `verify`. The provider receives that question and returns a single v2 answer such as `{"question":"door","value":{"yes_no":true},"confidence":0.92}`. The question ID and value kind must match. A required verification that rejects a moment leaves the throttle available for the next occurrence.
+Pass a [question](watches.md) to `verify`. The provider receives that question and returns a single v2 answer such as `{"question":"door","value":{"yes_no":true},"confidence":0.92}`. The question ID and value kind must match. A required verification that rejects a moment leaves the throttle available for the next occurrence.
 
 ## Inspect the timeline
 

@@ -2,34 +2,48 @@
 
 OpenWatch lets you ask Span-03 questions about a video and read answers as they arrive. `watch()` uploads a file in its original format by default. To sample a video or RTSP camera locally and send VP9, set `encode_locally=True`. The SDK manages capture, timestamps and stream cleanup.
 
-```python
-async with OpenWatch() as client:
-    async for result in client.watch("wildlife.mp4", questions=questions):
-        print(result["t"], result["answers"])
+[Alpha.9](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.9) includes `watch()` in all six SDKs. Set `RESPAN_API_KEY` on your server and save a clip as `wildlife.mp4`. The default gateway is `https://gateway.respan.ai`.
+
+```sh
+python -m pip install "openwatch==0.1.0a9"
 ```
 
-Start with the [quickstart](docs/quickstart.md) for setup and examples in all six SDKs. Use `connect()` for your own frame loop, JPEG input or filtered events.
+```python
+import asyncio
+from openwatch import OpenWatch
 
-> **Source preview** · `watch()` requires this checkout. [Alpha.8](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.8) uses `connect()` with [Vp9Source](docs/guides/vp9-source.md#send-frames-to-an-existing-stream). Each SDK defaults to `https://gateway.respan.ai`.
+questions = [
+    {"id": "animals", "text": "How many animals are visible?", "type": "count"},
+    {"id": "arrival", "text": "An animal enters the scene", "type": "moment"},
+]
 
-| Runtime | Architecture | Guide |
+async def main():
+    async with OpenWatch() as client:
+        async for result in client.watch("wildlife.mp4", questions=questions):
+            print(result["t"], result["answers"])
+
+asyncio.run(main())
+```
+
+See the [quickstart](docs/quickstart.md) for all six languages. Use `connect()` for your own frame loop, timestamps or filtered events.
+
+| Runtime | Install alpha.9 | Guide |
 |---|---|---|
-| **Python** | Pure Python 3.11+ (`asyncio` + `httpx` + `websockets`, zero FFI/native build) | [Python SDK](docs/sdks/python.md) |
-| **TypeScript** | ESM (Node 22.4+, browsers, edge, WebCodecs VP9) | [TypeScript SDK](docs/sdks/typescript.md) |
-| **Go** | Pure Go 1.22+ (`CGO_ENABLED=0`, goroutines + WebSocket) | [Go SDK](docs/sdks/go.md) |
-| **Java 17+** | Pure JDK 17+ (`java.net.http.HttpClient` + `WebSocket`, zero dependencies, zero JNI) | [Java SDK](docs/sdks/java.md) |
-| **C++17** | Pure native C++17 (CMake + `IXWebSocket` + `nlohmann/json` + OpenSSL + libcurl) | [C++ SDK](docs/sdks/cpp.md) |
-| **Rust** | Pure native Rust (`tokio` + `tokio-tungstenite` + `reqwest`) | [Rust SDK](docs/sdks/rust.md) |
-| **Shared Spec** | 50 signal cases + Span-03 v2 protocol vectors + shared scenario mock server | [Spec](docs/reference/spec.md) |
+| Python 3.11+ | `python -m pip install "openwatch==0.1.0a9"` | [Python SDK](docs/sdks/python.md) |
+| TypeScript (Node.js 22.4+ or browser) | `npm install openwatch@0.1.0-alpha.9` | [TypeScript SDK](docs/sdks/typescript.md) |
+| Go 1.22+ | `go get github.com/respanai/openwatch/go@v0.1.0-alpha.9` | [Go SDK](docs/sdks/go.md) |
+| Java 17+ | Maven Central · `dev.openwatch:openwatch:0.1.0-alpha.9` | [Java SDK](docs/sdks/java.md) |
+| C++17 | [CMake FetchContent](docs/sdks/cpp.md#install-with-cmake) · `v0.1.0-alpha.9` | [C++ SDK](docs/sdks/cpp.md) |
+| Rust | `cargo add openwatch@=0.1.0-alpha.9` | [Rust SDK](docs/sdks/rust.md) |
 
-Media is included in the SDK setup. See [runtime delivery and offline use](docs/guides/vp9-source.md). Default compressed camera and HLS forwarding requires the [new gateway protocol](spec/ingress-forwarding.md). Until the gateway supports it, use local VP9 for RTSP.
+OpenWatch sets up [Media](docs/guides/vp9-source.md#install-openwatch-media) automatically. Forwarding compressed RTSP or HLS requires a gateway that [confirms the input format](spec/ingress-forwarding.md). For RTSP on gateways without this support, enable [local VP9](docs/quickstart.md#encode-a-local-file-or-rtsp-camera-as-vp9).
 
 ## Documentation
 
 Read the docs at **[openwatch.dev/docs](https://openwatch.dev/docs/)**. Their source is [`docs/`](docs/), which
 reads the same here on GitHub.
 
-- [Quickstart](docs/quickstart.md): set an API key, open a stream, push frames and read answers
+- [Quickstart](docs/quickstart.md): install an SDK, watch a video and read answers
 - [Watches](docs/concepts/watches.md): plain-English questions and the six watch types (`yes_no`, `moment`, `choice`, `count`, `boxes`, `points`)
 - [Events and values](docs/concepts/events.md) and [Filters](docs/concepts/filters.md): `stream.events()`, `stream.values` and the eight filter parameters
 - [Sources and formats](docs/guides/sources-and-formats.md), [Encode VP9 locally](docs/guides/local-vp9.md) and [Capture with Vp9Source](docs/guides/vp9-source.md)
@@ -52,7 +66,7 @@ When sending images through ingress, use the optional source index on each resul
 | C++ | JSON field `client_seq` | `stream.dropped_frames()` |
 | Rust | `result.client_seq` | `stream.dropped_frames()` |
 
-On reconnect, the SDK resends the images that have no result yet, from the oldest, and names that image as `image_base`. The gateway skips the ones it already received, so an image lost with the old socket is still answered, once. Older servers and VP9 streams can omit the input index. The counters reflect received notifications only. Reasons include `encoder_busy`, `not_ready`, `decode_failed`, `unsupported_format` and `replay_full`. If the socket closes abnormally while draining, read through the queued results to observe the terminal transport error.
+On reconnect, the SDK resends [buffered images awaiting results](docs/reference/spec.md#matching-results-to-input-images), oldest first. It retains up to 256 images or 32 MiB, whichever limit comes first. Older servers and VP9 streams can omit the input index. The counters reflect received notifications only. Reasons include `encoder_busy`, `not_ready`, `decode_failed`, `unsupported_format` and `replay_full`. If the socket closes abnormally while draining, read through the queued results to observe the terminal transport error.
 
 ## License
 

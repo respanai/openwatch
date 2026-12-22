@@ -1,6 +1,15 @@
 # OpenWatch for TypeScript
 
-Set `RESPAN_API_KEY` on the server. The new `watch()` API is available in this checkout. It returns one result per processed frame. For video uploads, `result.t` is the position in the video in seconds.
+Use Node.js 22.4 or newer with ES modules. Keep npm optional dependencies enabled for RTSP and local VP9. Set `RESPAN_API_KEY` on the server.
+
+```sh
+npm install openwatch@0.1.0-alpha.9
+npm install -D tsx
+```
+
+## Watch a video
+
+Place `wildlife.mp4` in your working directory. `watch()` uploads the original file and returns answers for each processed frame. The time `t` is in seconds. Save the example as `wildlife.mts` and run `npx tsx wildlife.mts`.
 
 ```ts
 import { OpenWatch, type Question } from "openwatch";
@@ -29,17 +38,13 @@ for await (const result of client.watch("wildlife.mp4", { questions })) {
 
 Compressed live forwarding requires a gateway that explicitly acknowledges the encoding. An older gateway will reject this path. For Node file paths or RTSP, pass `{ questions, encodeLocally: true }` to send VP9 instead. The same option uses WebCodecs in a browser for playing video, canvas and MediaStream inputs. Set `fps` (default 5) and `res` (default 640) to tune capture. Pass an `AbortSignal` as `signal` to interrupt a pending read, or break the loop to release resources.
 
-The new npm package installs OpenWatch Media automatically for the current platform. Keep npm optional dependencies enabled for RTSP or local VP9. During development, set `OPENWATCH_MEDIA_BIN` to the worker built from this checkout to use RTSP forwarding.
+The npm package installs OpenWatch Media automatically for the current platform. Keep npm optional dependencies enabled for RTSP or local VP9.
 
 In the browser, use `new OpenWatch({ baseUrl: "/api/span03" })`. On your server, export `GET`, `POST`, `PUT` and `DELETE` from `createOpenWatchProxy({ authorize })` in `openwatch/next`. Authenticate each request and allow at least 8 MiB per upload part. Use trusted media URLs. The SDK follows HLS playlist references, blocks HTTP redirects and keeps the gateway key off source requests. Browser sources need appropriate CORS permissions.
 
-## Sending a snapshot with alpha.8
+## Sending a snapshot
 
-The published alpha.8 package supports `connect()`. The `watch()` example above requires the development checkout. To send a JPEG without a local encoder, use a gateway with image transcoding enabled and put `door.jpg` in your working directory.
-
-```sh
-npm install openwatch@0.1.0-alpha.8
-```
+Pass `"door.jpg"` to `watch()` to ask the same questions about a photo. If you already have a capture loop, use `connect()` and send each image yourself. This example reads `door.jpg` from the working directory.
 
 ```ts
 import { readFile } from "node:fs/promises";
@@ -57,7 +62,7 @@ try {
 }
 ```
 
-Use Node.js 22.4 or newer. `stream.sendVp9(packet, 731)` sends one raw VP9 frame. On the development branch, the default stream returns raw results only. To read changes with `stream.events()`, include the question ID in `filters` when connecting. Set `new OpenWatch({ baseUrl })` to override the environment. In a browser, create streams through your authenticated application server and keep the API key there.
+Use Node.js 22.4 or newer. `stream.sendVp9(packet, 731)` sends one raw VP9 frame. The default stream returns raw results only. To read changes with `stream.events()`, include the question ID in `filters` when connecting. Set `new OpenWatch({ baseUrl })` to override the environment. In a browser, create streams through your authenticated application server and keep the API key there.
 
 The API root defaults to `https://gateway.respan.ai`. Set `OPENWATCH_BASE_URL` to use another gateway. Omit `/v1` from the base URL.
 

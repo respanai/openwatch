@@ -1,6 +1,6 @@
 # Local VP9 capture
 
-For the shortest path from video to answers, use [`client.watch()` in the source preview](../quickstart.md).
+For the shortest path from video to answers, use [`client.watch()`](../quickstart.md).
 
 Use `Vp9Source` to read an RTSP camera or a local video file. It produces raw VP9
 frames for an existing v2 stream. It does not contact OpenWatch, read an API key,
@@ -8,7 +8,7 @@ or upload the video. Browsers use [WebCodecs](local-vp9.md) instead.
 
 ## Install OpenWatch Media
 
-The development SDKs integrate one shared GStreamer runtime. The platform packages remain separate implementation artifacts. The published alpha.8 release still uses the older installation instructions and has no compressed RTSP copy mode.
+OpenWatch alpha.9 sets up the shared GStreamer worker for RTSP and local VP9. Uploading an original file or sending an encoded image does not start the worker.
 
 | Environment | How the worker is obtained |
 |---|---|
@@ -18,7 +18,7 @@ The development SDKs integrate one shared GStreamer runtime. The platform packag
 | Go, Java and Rust | The first capture requiring a worker can download the matching release ZIP and verify it against the release SHA256SUMS file before caching it. Set `OPENWATCH_MEDIA_OFFLINE=1` to disable downloads. |
 | C++ | CMake downloads and verifies the release ZIP at configure time. Supply `-DOPENWATCH_MEDIA_DIR=/absolute/path/to/bin` for a local runtime or `-DOPENWATCH_INSTALL_MEDIA=OFF` to omit it. |
 
-For offline or source builds, set `OPENWATCH_MEDIA_BIN` to the absolute path to a compatible worker. Preserve the libraries and plugins alongside it. See the [release assets](https://github.com/respanai/openwatch/releases). To test the unreleased RTSP path, build the worker from the same source revision as the SDK.
+For offline or source builds, set `OPENWATCH_MEDIA_BIN` to the absolute path to a compatible worker. Preserve the libraries and plugins alongside it. Use the [alpha.9 release assets](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.9) for your platform. Verify the ZIP against `SHA256SUMS` before extracting it. An older worker on `PATH` may lack RTSP forwarding.
 
 | Platform | x64 | ARM64 |
 |---|---|---|
