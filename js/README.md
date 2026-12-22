@@ -25,10 +25,14 @@ for await (const result of client.watch(source, "Is anyone here?")) {
 For several questions, pass an array of objects with distinct IDs. Here both questions ask for a count. Use `answer.question` to identify the count. Options such as `fps` go in the third argument.
 
 ```ts
-const results = client.watch("traffic.mp4", [
-  { id: "people", text: "How many people are visible?", type: "count" },
-  { id: "cars", text: "How many cars are visible?", type: "count" },
-], { fps: 4 });
+const results = client.watch(
+  "traffic.mp4",
+  [
+    { id: "people", text: "How many people are visible?", type: "count" },
+    { id: "cars", text: "How many cars are visible?", type: "count" },
+  ],
+  { fps: 4 },
+);
 
 for await (const result of results) {
   for (const answer of result.answers ?? []) {
