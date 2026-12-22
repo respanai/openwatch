@@ -22,7 +22,7 @@ The Python in-memory encoder requires FFmpeg with `libvpx-vp9`. Install FFmpeg s
 From the repository root, use a Python 3.11+ virtual environment to stream camera 0.
 
 ```bash
-python -m pip install "openwatch==0.1.0a9" opencv-python-headless
+python -m pip install "openwatch==0.1.0a10" opencv-python-headless
 python python/examples/vp9_camera.py
 ```
 

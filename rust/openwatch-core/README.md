@@ -2,24 +2,36 @@
 
 OpenWatch streams video to Span-03 and returns answers to your questions. Use `watch` and `watch_images` for standard sources, or supply your own frames with the lower-level stream API.
 
-> **Status:** alpha pre-release (`0.1.0-alpha.9`). The API is stabilizing.
+> **Status:** alpha pre-release (`0.1.0-alpha.10`). The API is stabilizing.
 
 ## Install
 
 ```bash
-cargo add openwatch@=0.1.0-alpha.9
+cargo add openwatch@=0.1.0-alpha.10
 cargo add tokio --features full
 ```
 
+## Ask a question
+
+```rust
+client.watch("entrance.mp4", "Is anyone here?", |r| {
+    println!("{} {:?}", r.t, r.answers);
+    true
+}).await?;
+```
+
+A string asks a yes/no question with ID `q1`. For a count, replace it with `openwatch::Question::count("How many people?").with_id("people")`. Pass a `Vec<Question>` to ask several questions together.
+
 ## Watch a file or camera
+
+Both questions return counts. Match each answer to its ID using `answer.question`.
 
 ```rust
 let config = StreamConfig {
-    questions: vec![Question {
-        id: "people".into(),
-        text: "How many people are visible?".into(),
-        kind: Kind::Count,
-    }],
+    questions: vec![
+        Question { id: "people".into(), text: "How many people are visible?".into(), kind: Kind::Count },
+        Question { id: "cars".into(), text: "How many cars are visible?".into(), kind: Kind::Count },
+    ],
     ..Default::default()
 };
 client.watch("entrance.mp4", config, |result| {

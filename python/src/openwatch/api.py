@@ -5,12 +5,15 @@ import contextlib
 import json
 import os
 import uuid
-from collections.abc import AsyncGenerator, Mapping, Sequence
-from typing import Any, TypeGuard, cast
+from collections.abc import AsyncGenerator, Mapping
+from functools import partial
+from typing import Any, Self, TypeGuard, cast
 from urllib.parse import quote
+from weakref import WeakSet
 
 import httpx
 
+from ._sync import WatchResults
 from ._uploads import VideoUpload
 from ._watch import WatchGateway, WatchSession, watch_video
 from ._websocket import (
@@ -23,12 +26,13 @@ from .errors import OpenWatchError
 from .filters import stream_filters
 from .protocol import (
     DEFAULT_MODEL,
+    FrameResult,
     build_stream_config,
     classify_close_code,
     classify_http_error,
     parse_retry_after,
 )
-from .questions import question_kind
+from .questions import Questions, question_kind
 from .signals.verify import VerifierContext
 from .stream import Stream, validate_max_fps
 from .transport import (
@@ -43,7 +47,7 @@ from .transport import (
 )
 from .vp9 import DEFAULT_MAX_BUFFER_BYTES, DEFAULT_MAX_BUFFER_FRAMES, ReplayBuffer
 
-__all__ = ["OpenWatch"]
+__all__ = ["AsyncOpenWatch", "OpenWatch"]
 
 DEFAULT_BASE_URL = "https://gateway.respan.ai"
 
@@ -69,7 +73,7 @@ def _response_object(resp: httpx.Response, operation: str) -> dict[str, Any]:
     return cast("dict[str, Any]", data)
 
 
-class OpenWatch:
+class AsyncOpenWatch:
     """Async pure-Python Span-03 protocol v2 HTTP + WebSocket client (``/v1/streams``)."""
 
     def __init__(
@@ -114,12 +118,17 @@ class OpenWatch:
         self._ws_connect_timeout_s = max(0.05, float(ws_connect_timeout_s))
         self._max_http_retries = max(0, int(max_http_retries))
         self._owns_http = http_client is None
-        self._http = (
-            http_client if http_client is not None else httpx.AsyncClient(timeout=self._timeout)
-        )
+        self._http_client = http_client
         self._ws_connect: WebSocketConnector = ws_connect or default_ws_connect
         self._closed = False
         self._watches: set[WatchSession] = set()
+        self._sync_rows: WeakSet[WatchResults] = WeakSet()
+
+    @property
+    def _http(self) -> httpx.AsyncClient:
+        if self._http_client is None:
+            self._http_client = httpx.AsyncClient(timeout=self._timeout)
+        return self._http_client
 
     def _require_open(self) -> None:
         if self._closed:
@@ -202,7 +211,7 @@ class OpenWatch:
         self,
         config: Mapping[str, Any] | None = None,
         *,
-        questions: Sequence[Mapping[str, Any]] | None = None,
+        questions: Questions | None = None,
         model: str = DEFAULT_MODEL,
         res: int = 640,
         answers_per_s: Mapping[str, int] | None = None,
@@ -299,7 +308,7 @@ class OpenWatch:
         self,
         config: Mapping[str, Any] | None = None,
         *,
-        questions: Sequence[Mapping[str, Any]] | None = None,
+        questions: Questions | None = None,
         filters: Mapping[str, Mapping[str, Any]] | None = None,
         model: str = DEFAULT_MODEL,
         res: int = 640,
@@ -390,13 +399,13 @@ class OpenWatch:
     async def watch(
         self,
         source: Any,
+        questions: Questions,
         *,
-        questions: Sequence[Mapping[str, Any]],
         fps: int = 5,
         res: int = 640,
         model: str = DEFAULT_MODEL,
         encode_locally: bool = False,
-    ) -> AsyncGenerator[dict[str, Any]]:
+    ) -> AsyncGenerator[FrameResult]:
         """Watch a video path, camera, HTTP source, encoded image or image sequence.
 
         Forward original inputs by default. Set encode_locally for VP9 capture
@@ -422,17 +431,80 @@ class OpenWatch:
             await session.aclose()
 
     async def aclose(self) -> None:
-        if self._closed:
-            return
         self._closed = True
         async with contextlib.AsyncExitStack() as cleanup:
-            if self._owns_http:
-                cleanup.push_async_callback(self._http.aclose)
+            if (
+                self._owns_http
+                and self._http_client is not None
+                and not self._http_client.is_closed
+            ):
+                cleanup.push_async_callback(self._http_client.aclose)
             while self._watches:
                 cleanup.push_async_callback(self._watches.pop().aclose)
 
-    async def __aenter__(self) -> OpenWatch:
+    async def __aenter__(self) -> AsyncOpenWatch:
         return self
 
     async def __aexit__(self, *_: object) -> None:
         await self.aclose()
+
+
+class OpenWatch(AsyncOpenWatch):
+    """Watch from a normal for loop. Existing async callers can still use async for."""
+
+    def watch(
+        self,
+        source: Any,
+        questions: Questions,
+        *,
+        fps: int = 5,
+        res: int = 640,
+        model: str = DEFAULT_MODEL,
+        encode_locally: bool = False,
+    ) -> WatchResults:
+        """Ask a yes/no question or supply a list of typed questions."""
+        start = partial(
+            AsyncOpenWatch.watch,
+            source=source,
+            questions=questions,
+            fps=fps,
+            res=res,
+            model=model,
+            encode_locally=encode_locally,
+        )
+        return WatchResults(start(self), start, self._sync_client)
+
+    def _sync_client(self, watch: WatchResults) -> AsyncOpenWatch:
+        self._sync_rows.add(watch)
+        self._require_open()
+        # Keep the HTTP pool on the same loop as the watch that owns it.
+        return AsyncOpenWatch(
+            self._api_key,
+            base_url=self.base_url,
+            timeout=self._timeout,
+            ws_connect_timeout_s=self._ws_connect_timeout_s,
+            max_http_retries=self._max_http_retries,
+            http_client=None if self._owns_http else self._http_client,
+            ws_connect=self._ws_connect,
+        )
+
+    def close(self) -> None:
+        """Close outstanding synchronous watches. Use aclose() for asynchronous use."""
+        self._closed = True
+        with contextlib.ExitStack() as cleanup:
+            for rows in list(self._sync_rows):
+                cleanup.callback(rows.close)
+
+    async def aclose(self) -> None:
+        try:
+            if self._sync_rows:
+                await asyncio.to_thread(self.close)
+        finally:
+            await super().aclose()
+
+    def __enter__(self) -> Self:
+        self._require_open()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()

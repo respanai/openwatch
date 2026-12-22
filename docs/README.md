@@ -1,6 +1,6 @@
 # OpenWatch docs
 
-OpenWatch alpha.9 lets you ask Span-03 questions about live or recorded video. Pass a file, image or supported live source to `watch()` and read the answers for each processed frame. Use `connect()` to send frames yourself or enable filters for stable values, events and timelines.
+OpenWatch alpha.10 lets you ask Span-03 questions about live or recorded video. Pass a file, image or supported live source to `watch()` and read the answers for each processed frame. Use a plain string for a yes/no question or give each question an ID to track multiple answers. In Python, choose `OpenWatch` for a regular loop or `AsyncOpenWatch` for async code. Use `connect()` to send frames yourself or enable filters for stable values, events and timelines.
 
 Read these docs at [openwatch.dev/docs](https://openwatch.dev/docs/) or here on GitHub. This folder is their only
 source: a change to an SDK updates its pages in the same pull request.

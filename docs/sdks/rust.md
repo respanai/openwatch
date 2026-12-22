@@ -18,9 +18,46 @@ See [runtime setup](../guides/vp9-source.md#install-openwatch-media) for automat
 ## Installation
 
 ```bash
-cargo add openwatch@=0.1.0-alpha.9
+cargo add openwatch@=0.1.0-alpha.10
 cargo add tokio --features macros,rt-multi-thread
 ```
+
+## Ask questions with watch
+
+```rust
+use openwatch::{FrameResult, OpenWatchClient};
+
+#[tokio::main]
+async fn main() -> openwatch::Result<()> {
+    let key = std::env::var("RESPAN_API_KEY").unwrap_or_default();
+    let client = OpenWatchClient::new(key, None)?;
+    let source = "entrance.mp4";
+    let on_result = |r: FrameResult| {
+        println!("{} {:?}", r.t, r.answers);
+        true
+    };
+    client.watch(source, "Is anyone here?", on_result).await?;
+    Ok(())
+}
+```
+
+The string asks a yes/no question with ID `q1`. Each result carries the time in seconds in `t` and typed answers in `answers`. Match `answer.question` to the question ID. Return `false` from the callback to stop.
+
+For several questions, use a vector with distinct IDs. Here `answer.question` distinguishes the two counts.
+
+```rust
+use openwatch::Question;
+
+let questions = vec![
+    Question::count("How many people are visible?").with_id("people"),
+    Question::count("How many cars are visible?").with_id("cars"),
+];
+client.watch(source, questions, on_result).await?;
+```
+
+You can also pass a single `openwatch::Question::count("How many people?")`. The six helpers are `yes_no`, `count`, `moment`, `choice`, `points` and `boxes`. IDs default to `q1`, `q2`, and so on in question order, skipping all explicit IDs, including those later in the vector. Duplicate IDs and blank questions fail validation. Use 2–32 distinct, nonblank options for `choice`. Heatmaps are off by default for `points` and `boxes`.
+
+`watch_images` and `watch_with_options` accept the same inputs. A full `StreamConfig` still requires explicit question IDs.
 
 ## Quick Start
 

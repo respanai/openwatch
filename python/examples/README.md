@@ -1,6 +1,6 @@
 # Stream webcam frames as VP9
 
-Install OpenCV and the SDK from the Python directory with `python -m pip install "openwatch==0.1.0a9" opencv-python`.
+Install OpenCV and the SDK from the Python directory with `python -m pip install "openwatch==0.1.0a10" opencv-python`.
 Install FFmpeg with `libvpx-vp9` support, set `RESPAN_API_KEY`, then run
 `python examples/vp9_camera.py`.
 

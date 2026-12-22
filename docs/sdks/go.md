@@ -17,8 +17,57 @@ See [runtime setup](../guides/vp9-source.md#install-openwatch-media) for automat
 ## Installation
 
 ```bash
-go get github.com/respanai/openwatch/go@v0.1.0-alpha.9
+go get github.com/respanai/openwatch/go@v0.1.0-alpha.10
 ```
+
+## Ask questions with Watch
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"os"
+
+	openwatch "github.com/respanai/openwatch/go"
+)
+
+func main() {
+	client, err := openwatch.NewClient(os.Getenv("RESPAN_API_KEY"), "")
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx := context.Background()
+	source := "entrance.mp4"
+	onResult := func(r *openwatch.FrameResult) error {
+		fmt.Println(r.T, r.Answers)
+		return nil
+	}
+	if err := client.Watch(ctx, source, "Is anyone here?", onResult); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+The string asks a yes/no question with ID `q1`. Each result carries the time in seconds in `T` and typed answers in `Answers`. Match `answer.Question` to the question ID. Cancel the context or return an error from the callback to stop.
+
+For several questions, use a slice with distinct IDs. Here `answer.Question` distinguishes the two counts.
+
+```go
+questions := []openwatch.Question{
+    openwatch.Count("How many people are visible?").WithID("people"),
+    openwatch.Count("How many cars are visible?").WithID("cars"),
+}
+if err := client.Watch(ctx, source, questions, onResult); err != nil {
+    log.Fatal(err)
+}
+```
+
+You can also pass a single `openwatch.Count("How many people?")`. The six helpers are `YesNo`, `Count`, `Moment`, `Choice`, `Points` and `Boxes`. IDs default to `q1`, `q2`, and so on in question order, skipping all explicit IDs, including those later in the slice. Duplicate IDs and blank questions fail validation. Use 2–32 distinct, nonblank options for `Choice`. Heatmaps are off by default for `Points` and `Boxes`.
+
+`WatchImages` and `WatchWithOptions` accept the same inputs, including `[]string` for several yes/no questions. A full `StreamConfig` still requires explicit question IDs.
 
 ## Quickstart: Direct VP9 Stream (`SendVP9`)
 

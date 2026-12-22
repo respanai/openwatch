@@ -167,6 +167,48 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		return cfg
 	}
 
+	t.Run("watch_shorthand", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		c := newClient(t)
+		source := ms.url + "/source/clip.mp4"
+		var count uint64
+		err := c.Watch(ctx, source, "Is anyone here?", func(r *openwatch.FrameResult) error {
+			if r.Seq != count || r.T != float64(count)/5 || r.LatencyMS != 3.5 || len(r.Answers) != 1 ||
+				r.Answers[0].Question != "q1" || r.Answers[0].Value.Type != openwatch.KindTypeYesNo || r.Answers[0].Value.Bool != (count > 0) {
+				t.Fatalf("unexpected result: %+v", r)
+			}
+			count++
+			return nil
+		})
+		if err != nil || count != 5 {
+			t.Fatalf("Watch returned %d results: %v", count, err)
+		}
+
+		stop := errors.New("stop")
+		err = c.WatchWithOptions(ctx, source, openwatch.Count("People?"), openwatch.WatchOptions{}, func(r *openwatch.FrameResult) error {
+			if len(r.Answers) != 1 || r.Answers[0].Value.Count != 1 {
+				t.Fatalf("unexpected count: %+v", r)
+			}
+			return stop
+		})
+		if !errors.Is(err, stop) {
+			t.Fatalf("WatchWithOptions: %v", err)
+		}
+
+		qs := []openwatch.Question{openwatch.Count("People?"), openwatch.YesNo("Open?").WithID("q1")}
+		next := func() ([]byte, error) { return []byte("BMFixture"), nil }
+		err = c.WatchImages(ctx, next, qs, func(r *openwatch.FrameResult) error {
+			if len(r.Answers) != 2 || r.Answers[0].Question != "q2" || r.Answers[1].Question != "q1" {
+				t.Fatalf("unexpected answers: %+v", r)
+			}
+			return stop
+		})
+		if !errors.Is(err, stop) || qs[0].ID != "" {
+			t.Fatalf("WatchImages: %+v, %v", qs, err)
+		}
+	})
+
 	t.Run("watch_video", func(t *testing.T) {
 		path := os.Getenv("OPENWATCH_WATCH_VIDEO")
 		if path == "" {

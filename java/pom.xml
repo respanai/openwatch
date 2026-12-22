@@ -6,7 +6,7 @@
 
     <groupId>dev.openwatch</groupId>
     <artifactId>openwatch</artifactId>
-    <version>0.1.0-alpha.9</version>
+    <version>0.1.0-alpha.10</version>
     <packaging>jar</packaging>
 
     <name>OpenWatch Java SDK</name>

@@ -63,6 +63,7 @@ std::string stream_path(const std::string& id);
 std::string created_id(const nlohmann::json& fields);
 CreateStreamResponse parse_created(const nlohmann::json& fields);
 StreamStatus parse_status(const nlohmann::json& fields);
+std::string watch_config(const std::vector<Question>& questions);
 nlohmann::json parse_config(const std::string& raw);
 // Preserve extension fields for the raw JSON reader without reparsing typed answers.
 struct ReceivedFrame {

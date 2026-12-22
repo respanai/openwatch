@@ -1,6 +1,7 @@
 package dev.openwatch;
 
 import com.sun.net.httpserver.HttpServer;
+import dev.openwatch.Protocol.Question;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -45,6 +46,42 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
 class OpenWatchTest {
+
+    @Test
+    void watchAssignsIdsWithoutChangingQuestions() {
+        var points = Question.points("Where?");
+        var config = Protocol.StreamConfig.of(points, Question.boxes("q1", "Cars"),
+                Question.points("Hands", true), Question.boxes("People", true),
+                Question.moment("q3", "Arrival"), points);
+        config.validate();
+        assertNull(points.id());
+        assertEquals(List.of("q2", "q1", "q4", "q5", "q3", "q6"),
+                config.questions().stream().map(Question::id).toList());
+        var wire = Protocol.StreamConfig.fromJson(config.toJson());
+        assertEquals(List.of(false, false, true, true, false, false),
+                wire.questions().stream().map(Question::heatmap).toList());
+        assertEquals("q1", Protocol.StreamConfig.of(points).questions().get(0).id());
+    }
+
+    @Test
+    void watchRejectsInvalidShorthandAndMissingWireIds() {
+        try (var client = new OpenWatchClient("test-key", "http://localhost")) {
+            var duplicate = Question.count("people", "How many?");
+            for (var invalid : List.of(List.<Question>of(), List.of(duplicate, duplicate),
+                    List.of(Question.yesNo(" ")), List.of(Question.choice("Which?", List.of("one"))),
+                    List.of(Question.choice("Which?", List.of("one", "one"))),
+                    List.of(Question.choice("Which?", List.of("one", " "))))) {
+                var error = assertThrows(OpenWatchException.class, () ->
+                        client.watch("absent.mp4", invalid, row -> true));
+                assertEquals(OpenWatchException.ErrorCode.INVALID_CONFIG, error.code());
+            }
+            assertThrows(OpenWatchException.class, () -> client.watch("absent.mp4", " ", row -> true));
+            var missingId = Protocol.StreamConfig.fromJson("""
+                    {"questions":[{"text":"Here?","type":"yes_no"}]}
+                    """);
+            assertThrows(OpenWatchException.class, missingId::validate);
+        }
+    }
 
     @Test
     void reconnectKeepsDeadlineAcrossImmediateReattachWithoutProgress() {

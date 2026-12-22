@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.0-alpha.10]
+
+- Ask a yes/no question by passing a string to `watch`. Helpers for all six question types assign IDs in order and skip any explicit IDs.
+- Keep passing JSON configurations or use `Question` factories. File uploads apply the default model and resolution to questions-only configurations. Use `Question::yes_no` for prompts that look like JSON.
+
 ## [0.1.0-alpha.9]
 
 - Add `watch()` for files, images and live sources (HTTP(S), RTSP) with the OpenWatch Media runtime, and pipeline compressed live input under a negotiated count and size window.

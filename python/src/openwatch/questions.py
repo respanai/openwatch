@@ -1,7 +1,83 @@
 """Question validation shared by the v2 client, signals and verifiers."""
 
 from collections.abc import Mapping, Sequence
-from typing import Any, cast
+from dataclasses import dataclass
+from typing import Any, TypeAlias, cast
+
+from .errors import OpenWatchError
+
+
+@dataclass(frozen=True, slots=True)
+class Question:
+    """An optional ID is assigned when the question joins a request."""
+
+    text: str
+    type: str | Mapping[str, Any] = "yes_no"
+    id: str | None = None
+
+    @staticmethod
+    def yes_no(text: str, *, id: str | None = None) -> "Question":
+        return Question(text, "yes_no", id)
+
+    @staticmethod
+    def count(text: str, *, id: str | None = None) -> "Question":
+        return Question(text, "count", id)
+
+    @staticmethod
+    def moment(text: str, *, id: str | None = None) -> "Question":
+        return Question(text, "moment", id)
+
+    @staticmethod
+    def choice(text: str, options: Sequence[str], *, id: str | None = None) -> "Question":
+        if isinstance(options, str | bytes):
+            raise OpenWatchError("choice requires a sequence of labels", code="invalid_config")
+        return Question(text, {"choice": tuple(options)}, id)
+
+    @staticmethod
+    def points(text: str, *, heatmap: bool = False, id: str | None = None) -> "Question":
+        return Question(text, {"points": {"heatmap": heatmap}}, id)
+
+    @staticmethod
+    def boxes(text: str, *, heatmap: bool = False, id: str | None = None) -> "Question":
+        return Question(text, {"boxes": {"heatmap": heatmap}}, id)
+
+
+QuestionInput: TypeAlias = str | Question | Mapping[str, Any]
+Questions: TypeAlias = QuestionInput | Sequence[QuestionInput]
+
+
+def expand_questions(questions: object) -> list[Mapping[str, Any]]:
+    """Reserve explicit IDs before numbering shorthand. Raw wire mappings stay strict."""
+    if isinstance(questions, str | Question | Mapping):
+        questions = [cast(QuestionInput, questions)]
+    if not isinstance(questions, Sequence) or isinstance(questions, bytes):
+        raise OpenWatchError(
+            "expected a question or a sequence of questions", code="invalid_config"
+        )
+
+    items = [Question(q) if isinstance(q, str) else q for q in cast(Sequence[object], questions)]
+    reserved: set[str] = set()
+    for q in items:
+        if not isinstance(q, Question | Mapping):
+            raise OpenWatchError("invalid question", code="invalid_config")
+        qid = q.id if isinstance(q, Question) else cast(Mapping[str, Any], q).get("id")
+        if isinstance(qid, str):
+            reserved.add(qid.strip())
+
+    result: list[Mapping[str, Any]] = []
+    index = 1
+    for q in items:
+        if isinstance(q, Question):
+            qid = q.id
+            if qid is None:
+                while f"q{index}" in reserved:
+                    index += 1
+                qid = f"q{index}"
+                index += 1
+            result.append({"id": qid, "text": q.text, "type": q.type})
+        else:
+            result.append(cast(Mapping[str, Any], q))
+    return result
 
 
 def question_kind(question: Mapping[str, Any]) -> str:

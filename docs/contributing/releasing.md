@@ -4,12 +4,12 @@ OpenWatch publishes six pure-native SDKs under a single coordinated version (`vX
 
 | SDK | Registry | Package / Coordinate | Version Format |
 |---|---|---|---|
-| **Python** | PyPI | `openwatch` | `0.1.0a9` (PEP 440) |
-| **TypeScript** | npm | `openwatch` | `0.1.0-alpha.9` |
-| **Rust** | crates.io | `openwatch` | `0.1.0-alpha.9` |
-| **Java 17+** | Maven Central & GitHub Packages | `dev.openwatch:openwatch` | `0.1.0-alpha.9` |
-| **Go** | Go Module Proxy (`pkg.go.dev`) | `github.com/respanai/openwatch/go` | tag `go/v0.1.0-alpha.9` |
-| **C++17** | GitHub Tag / CMake `FetchContent` | `respanai/openwatch` (`cpp/`) | tag `v0.1.0-alpha.9` |
+| **Python** | PyPI | `openwatch` | `0.1.0a10` (PEP 440) |
+| **TypeScript** | npm | `openwatch` | `0.1.0-alpha.10` |
+| **Rust** | crates.io | `openwatch` | `0.1.0-alpha.10` |
+| **Java 17+** | Maven Central & GitHub Packages | `dev.openwatch:openwatch` | `0.1.0-alpha.10` |
+| **Go** | Go Module Proxy (`pkg.go.dev`) | `github.com/respanai/openwatch/go` | tag `go/v0.1.0-alpha.10` |
+| **C++17** | GitHub Tag / CMake `FetchContent` | `respanai/openwatch` (`cpp/`) | tag `v0.1.0-alpha.10` |
 
 ## One-Time Registry Setup
 
@@ -35,11 +35,11 @@ OpenWatch publishes six pure-native SDKs under a single coordinated version (`vX
 ## Cutting a Release
 
 1. Verify that the SDK versions match:
-   - `python/src/openwatch/_version.py` and the media dependency in `python/pyproject.toml` (`0.1.0a9`)
-   - `js/package.json`, `js/package-lock.json` and `js/src/version.ts` (`0.1.0-alpha.9`)
-   - `rust/Cargo.toml` and `rust/Cargo.lock` (`0.1.0-alpha.9`)
-   - `java/pom.xml` (`0.1.0-alpha.9`)
-   - `cpp/CMakeLists.txt` (numeric `0.1.0`, full SDK version `0.1.0-alpha.9`)
+   - `python/src/openwatch/_version.py` and the media dependency in `python/pyproject.toml` (`0.1.0a10`)
+   - `js/package.json`, `js/package-lock.json` and `js/src/version.ts` (`0.1.0-alpha.10`)
+   - `rust/Cargo.toml` and `rust/Cargo.lock` (`0.1.0-alpha.10`)
+   - `java/pom.xml` (`0.1.0-alpha.10`)
+   - `cpp/CMakeLists.txt` (numeric `0.1.0`, full SDK version `0.1.0-alpha.10`)
 2. Run the six SDK test suites on the intended commit before pushing tags. C++ consumers can use the root tag as soon as it is pushed. The release workflow repeats these tests before building new packages and blocks registry publication if any suite fails.
 3. (Optional) Trigger **Actions → Release SDKs → Run workflow (`dry_run: true`)** to verify all builds without publishing.
 4. Push the root version tag. The workflow creates the matching Go module tag on the same commit.

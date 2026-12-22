@@ -11,9 +11,11 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 import traceback
 from collections.abc import AsyncGenerator, Generator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -22,9 +24,9 @@ import httpx
 import pytest
 
 from fakes.vp9 import synthetic_vp9_delta, synthetic_vp9_keyframe
+from openwatch import AsyncOpenWatch, FrameResult, OpenWatch, Question
 from openwatch._delivery import TerminalFailure
 from openwatch._websocket import WebSocketConnection, default_ws_connect, handshake_error
-from openwatch.api import OpenWatch
 from openwatch.errors import OpenWatchError
 from openwatch.events import SignalEvent, StateEnded, Verification
 from openwatch.signals.verify import AskVerifier, VerifierContext
@@ -1775,3 +1777,100 @@ async def test_unknown_close_code_reattaches_with_the_ack_cursor(mock_server_url
         info = await _inspect(mock_server_url, stream.stream_id)
     assert info["attach_count"] == 2
     assert info["attach_acks"] == [0, 1]
+
+
+def test_sync_watch_public_api(mock_server_url: str) -> None:
+    source = mock_server_url + "/source/clip.mp4"
+    client = OpenWatch(api_key="test", base_url=mock_server_url)
+    rows = list(client.watch(source, "Is an animal visible?"))
+    assert [r.t for r in rows] == [0, 0.2, 0.4, 0.6, 0.8]
+    assert all(isinstance(r, FrameResult) for r in rows)
+    assert rows[0].answers[0]["question"] == "q1"
+    assert "yes_no" in rows[0].answers[0]["value"]
+    for row in rows:
+        assert row.answers is row["answers"]
+        assert row.t == row["t"]
+        assert row.seq == row["seq"]
+        assert row.latency_ms == row["latency_ms"]
+        assert row.client_seq == row.get("client_seq")
+        assert row.error is None
+        assert json.loads(json.dumps(row)) == row
+    with client:
+        assert len(list(client.watch(source, Question.count("How many?")))) == 5
+        with pytest.raises(OpenWatchError, match="text"):
+            list(client.watch(source, " "))
+        more = client.watch(source, questions=["Door?", Question.count("Count", id="q1")])
+        assert [a["question"] for a in next(more).answers] == ["q2", "q1"]
+    assert next(more, None) is None
+    client.close()
+    with pytest.raises(OpenWatchError, match="closed"):
+        next(client.watch(source, "New?"))
+
+
+def test_sync_watch_break_closes_camera(mock_server_url: str) -> None:
+    stopped = False
+
+    def frames() -> Generator[bytes]:
+        nonlocal stopped
+        try:
+            yield b"\xff\xd8\xff\xe0\x00\x04OW\xff\xd9"
+            raise AssertionError("read ahead")
+        finally:
+            stopped = True
+
+    with OpenWatch(api_key="test", base_url=mock_server_url) as client:
+        results = client.watch(frames(), Question.yes_no("Is it visible?"))
+        assert next(results).seq == 0
+    assert stopped
+
+
+@pytest.mark.parametrize("factory", [AsyncOpenWatch, OpenWatch])
+async def test_watch_async_public_api(factory: type[AsyncOpenWatch], mock_server_url: str) -> None:
+    async with factory(api_key="test", base_url=mock_server_url) as client:
+        rows = [r async for r in client.watch(mock_server_url + "/source/clip.mp4", "Open?")]
+        assert rows[-1].t == 0.8
+        assert rows[0].answers[0]["question"] == "q1"
+        async with await client.connect(questions=Question.count("Count?", id="people")) as stream:
+            await stream.send_image(b"\xff\xd8\xff\xe0\x00\x04OW\xff\xd9")
+            result = await stream.receive(wait_s=5)
+            assert result is not None
+            assert result.answers[0]["question"] == "people"
+            assert result.seq == 0
+
+
+def test_sync_watch_shutdown_during_camera_read(mock_server_url: str) -> None:
+    reading = threading.Event()
+    stopped = threading.Event()
+
+    async def camera() -> AsyncGenerator[bytes]:
+        try:
+            reading.set()
+            await asyncio.sleep(5)
+            yield b""
+        finally:
+            stopped.set()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with OpenWatch(api_key="test", base_url=mock_server_url) as client:
+            rows = client.watch(camera(), "Open?")
+            pending = pool.submit(next, rows, None)
+            assert reading.wait(2)
+        assert pending.result(timeout=2) is None
+        assert stopped.is_set()
+        assert next(rows, None) is None
+
+
+async def test_watch_iteration_modes(mock_server_url: str) -> None:
+    source = mock_server_url + "/source/clip.mp4"
+    client = OpenWatch(api_key="test", base_url=mock_server_url)
+    sync_rows = client.watch(source, "Open?")
+    async_rows = client.watch(source, "Visible?")
+    assert next(sync_rows).t == (await anext(async_rows)).t == 0
+    with pytest.raises(RuntimeError, match="cannot mix"):
+        await anext(sync_rows)
+    with pytest.raises(RuntimeError, match="cannot mix"):
+        next(async_rows)
+    await client.aclose()
+    assert next(sync_rows, None) is None
+    assert await anext(async_rows, None) is None
+    await client.aclose()

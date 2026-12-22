@@ -1,6 +1,7 @@
 package dev.openwatch;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashSet;
@@ -127,21 +128,44 @@ public final class Protocol {
         private final Kind kind;
         private final List<String> options;
         private final boolean heatmap;
+        private final boolean anonymous;
 
         private Question(String id, String text, Kind kind, List<String> options, boolean heatmap) {
+            this(id, text, kind, options, heatmap, false);
+        }
+
+        private Question(String id, String text, Kind kind, List<String> options, boolean heatmap, boolean anonymous) {
             this.id = id;
+            this.anonymous = anonymous;
             this.text = text;
             this.kind = kind;
-            this.options = options == null ? List.of() : List.copyOf(options);
+            this.options = options == null ? List.of() : Collections.unmodifiableList(new ArrayList<>(options));
             this.heatmap = heatmap;
+        }
+
+        // Only the shorthand factories opt in to generated IDs. A missing wire ID stays invalid.
+        private static Question anonymous(String text, Kind kind, List<String> options, boolean heatmap) {
+            return new Question(null, text, kind, options, heatmap, true);
+        }
+
+        public static Question yesNo(String text) {
+            return anonymous(text, Kind.YES_NO, null, false);
         }
 
         public static Question yesNo(String id, String text) {
             return new Question(id, text, Kind.YES_NO, null, false);
         }
 
+        public static Question count(String text) {
+            return anonymous(text, Kind.COUNT, null, false);
+        }
+
         public static Question count(String id, String text) {
             return new Question(id, text, Kind.COUNT, null, false);
+        }
+
+        public static Question choice(String text, List<String> options) {
+            return anonymous(text, Kind.CHOICE, options, false);
         }
 
         public static Question choice(String id, String text, List<String> options) {
@@ -149,7 +173,15 @@ public final class Protocol {
         }
 
         public static Question choice(String id, String text, String... options) {
-            return new Question(id, text, Kind.CHOICE, options == null ? List.of() : List.of(options), false);
+            return choice(id, text, options == null ? List.of() : Arrays.asList(options));
+        }
+
+        public static Question points(String text) {
+            return points(text, false);
+        }
+
+        public static Question points(String text, boolean heatmap) {
+            return anonymous(text, Kind.POINTS, null, heatmap);
         }
 
         public static Question points(String id, String text) {
@@ -160,6 +192,14 @@ public final class Protocol {
             return new Question(id, text, Kind.POINTS, null, heatmap);
         }
 
+        public static Question boxes(String text) {
+            return boxes(text, false);
+        }
+
+        public static Question boxes(String text, boolean heatmap) {
+            return anonymous(text, Kind.BOXES, null, heatmap);
+        }
+
         public static Question boxes(String id, String text) {
             return boxes(id, text, false);
         }
@@ -168,10 +208,15 @@ public final class Protocol {
             return new Question(id, text, Kind.BOXES, null, heatmap);
         }
 
+        public static Question moment(String text) {
+            return anonymous(text, Kind.MOMENT, null, false);
+        }
+
         public static Question moment(String id, String text) {
             return new Question(id, text, Kind.MOMENT, null, false);
         }
 
+        /** Null for an anonymous question until a StreamConfig assigns it an ID. */
         public String id() {
             return id;
         }
@@ -197,7 +242,7 @@ public final class Protocol {
                 throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
                         "question id must not be empty");
             }
-            if (text == null || text.trim().isEmpty()) {
+            if (text == null || text.trim().isBlank()) {
                 throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
                         "question '" + id + "' text must not be empty");
             }
@@ -213,7 +258,7 @@ public final class Protocol {
                 }
                 Set<String> seenOpts = new HashSet<>();
                 for (String opt : options) {
-                    if (opt == null || opt.trim().isEmpty()) {
+                    if (opt == null || opt.trim().isBlank()) {
                         throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
                                 "choice question '" + id + "' contains an empty option");
                     }
@@ -342,9 +387,34 @@ public final class Protocol {
         ) {
             this.model = model != null ? model : DEFAULT_MODEL;
             this.res = res;
-            this.questions = questions == null ? List.of() : List.copyOf(questions);
+            this.questions = assignIds(questions);
             this.answersPerS = answersPerS == null ? Map.of() : Map.copyOf(answersPerS);
             this.metadata = metadata == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(metadata));
+        }
+
+        private static List<Question> assignIds(List<Question> questions) {
+            if (questions == null) return List.of();
+            var result = new ArrayList<>(questions);
+            // Reserve later explicit IDs before assigning any anonymous ones.
+            Set<String> reserved = new HashSet<>();
+            for (Question q : result) {
+                if (q == null) {
+                    throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+                            "question must not be null");
+                }
+                if (!q.anonymous) reserved.add(q.id);
+            }
+            int next = 1;
+            for (int i = 0; i < result.size(); i++) {
+                Question q = result.get(i);
+                if (!q.anonymous) continue;
+                String id;
+                do {
+                    id = "q" + next++;
+                } while (reserved.contains(id));
+                result.set(i, new Question(id, q.text, q.kind, q.options, q.heatmap));
+            }
+            return Collections.unmodifiableList(result);
         }
 
         public static StreamConfig of(List<Question> questions) {
@@ -352,7 +422,7 @@ public final class Protocol {
         }
 
         public static StreamConfig of(Question... questions) {
-            return of(questions == null ? List.of() : List.of(questions));
+            return of(questions == null ? List.of() : Arrays.asList(questions));
         }
 
         public StreamConfig withModel(String model) {
@@ -414,10 +484,6 @@ public final class Protocol {
             }
             Set<String> seen = new HashSet<>();
             for (Question q : questions) {
-                if (q == null) {
-                    throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
-                            "question must not be null");
-                }
                 q.validate();
                 if (!seen.add(q.id())) {
                     throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,

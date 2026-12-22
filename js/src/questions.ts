@@ -14,6 +14,53 @@ export interface Question {
   type: QuestionKind;
 }
 
+type QuestionOptions = { id?: string | undefined };
+type LocationOptions = QuestionOptions & { heatmap?: boolean };
+export type QuestionInput = string | (Omit<Question, "id"> & QuestionOptions);
+export type Questions = QuestionInput | readonly QuestionInput[];
+
+/** Build questions for watch() and connect(). Omitted IDs are assigned per request. */
+export const Question = {
+  yesNo(text: string, { id }: QuestionOptions = {}) {
+    return { id, text, type: "yes_no" as const };
+  },
+  count(text: string, { id }: QuestionOptions = {}) {
+    return { id, text, type: "count" as const };
+  },
+  moment(text: string, { id }: QuestionOptions = {}) {
+    return { id, text, type: "moment" as const };
+  },
+  choice(text: string, choices: readonly string[], { id }: QuestionOptions = {}) {
+    if (!Array.isArray(choices))
+      throw new OpenWatchError("choices must be an array", "invalid_config");
+    return { id, text, type: { choice: Array.from<string>(choices) } };
+  },
+  points(text: string, { id, heatmap = false }: LocationOptions = {}) {
+    return { id, text, type: { points: { heatmap } } };
+  },
+  boxes(text: string, { id, heatmap = false }: LocationOptions = {}) {
+    return { id, text, type: { boxes: { heatmap } } };
+  },
+};
+
+/** Reserve explicit IDs first, including IDs later in the list. */
+export function resolveQuestions(input: Questions): Question[] {
+  const items: readonly QuestionInput[] = Array.isArray(input) ? input : [input as QuestionInput];
+  const reserved = new Set<string>();
+  for (const item of items) {
+    if (item && typeof item === "object" && item.id !== undefined) reserved.add(item.id);
+  }
+  let next = 1;
+  return Array.from(items, (item) => {
+    const q = typeof item === "string" ? Question.yesNo(item) : item;
+    if (!q || typeof q !== "object" || Array.isArray(q))
+      throw new OpenWatchError("question must be a string or an object", "invalid_config");
+    if (q.id !== undefined) return { ...q, id: q.id };
+    while (reserved.has(`q${next}`)) next++;
+    return { ...q, id: `q${next++}` };
+  });
+}
+
 /** Validate a single Span-03 v2 question against `spec/protocol/questions.json`. */
 export function validateQuestion(q: unknown): Question {
   if (!q || typeof q !== "object" || Array.isArray(q)) {

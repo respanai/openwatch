@@ -500,6 +500,39 @@ OpenWatchError error_from_http(int status, const std::string& body) {
 }
 
 
+std::string detail::watch_config(const std::vector<Question>& questions) {
+    using Json = nlohmann::json;
+    std::set<std::string> reserved;
+    for (const auto& q : questions) {
+        if (q.id) reserved.insert(*q.id);
+    }
+    Json items = Json::array();
+    size_t next = 1;
+    for (const auto& q : questions) {
+        auto id = q.id;
+        if (!id) {
+            do {
+                id = "q" + std::to_string(next++);
+            } while (reserved.count(*id));
+        }
+        Json type;
+        switch (q.kind) {
+            case Question::Kind::YesNo:  type = "yes_no"; break;
+            case Question::Kind::Count:  type = "count"; break;
+            case Question::Kind::Moment: type = "moment"; break;
+            case Question::Kind::Choice: type = {{"choice", q.options}}; break;
+            case Question::Kind::Points: type = {{"points", {{"heatmap", q.heatmap}}}}; break;
+            case Question::Kind::Boxes:  type = {{"boxes", {{"heatmap", q.heatmap}}}}; break;
+        }
+        items.push_back({{"id", *id}, {"text", q.text}, {"type", std::move(type)}});
+    }
+    try {
+        return Json{{"model", DEFAULT_MODEL}, {"res", 640}, {"questions", std::move(items)}}.dump();
+    } catch (const Json::exception& e) {
+        throw OpenWatchError(ErrorCode::InvalidConfig, e.what());
+    }
+}
+
 nlohmann::json detail::parse_config(const std::string& raw) {
     try {
         auto config = nlohmann::json::parse(raw);

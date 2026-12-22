@@ -13,6 +13,8 @@ Each stream has a fixed set of questions. Use a unique `id` to correlate answers
 ]
 ```
 
+Several questions can share the same type. For example, add a second `count` question with ID `cars` alongside `people`. Each answer carries the corresponding ID in `question`. See the [two-count example](../quickstart.md#ask-several-questions-at-once).
+
 Use `yes_no` and `choice` for ongoing states. Use `moment` for a discrete occurrence. Use `count` for quantities, `points` for positions and `boxes` for regions. The Python and TypeScript signal constructors accept these same question objects.
 
 Configure [filters](filters.md) by question ID. A filter changes how your application interprets the answer. It has no effect on the question sent to the model.

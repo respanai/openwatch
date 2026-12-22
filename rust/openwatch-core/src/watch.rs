@@ -98,13 +98,14 @@ impl OpenWatchClient {
     pub async fn watch_with_options(
         &self,
         input: &str,
-        config: StreamConfig,
+        config: impl Into<StreamConfig>,
         options: WatchOptions,
         mut on_result: impl FnMut(FrameResult) -> bool,
     ) -> Result<()> {
         if !options.encode_locally {
             return self.watch(input, config, on_result).await;
         }
+        let config = config.into();
         config.validate()?;
         let live = input.starts_with("rtsp://") || input.starts_with("rtsps://");
         if input.contains("://") && !live {
@@ -148,12 +149,16 @@ impl OpenWatchClient {
 
     /// Read a local image/video, HTTP(S) source or RTSP camera without a local
     /// encoder. Return false from the callback to stop.
+    /// Pass a string for yes/no, a [`crate::Question`], a vector of questions,
+    /// or a complete [`StreamConfig`]. Shorthand questions get q1, q2, ...
+    /// skipping explicit IDs.
     pub async fn watch(
         &self,
         input: &str,
-        config: StreamConfig,
+        config: impl Into<StreamConfig>,
         mut on_result: impl FnMut(FrameResult) -> bool,
     ) -> Result<()> {
+        let config = config.into();
         config.validate()?;
         let url = if input.contains("://") {
             Some(Url::parse(input).map_err(|_| invalid("invalid source URL"))?)
@@ -314,12 +319,12 @@ impl OpenWatchClient {
     pub async fn watch_images(
         &self,
         images: impl IntoIterator<Item = Vec<u8>>,
-        config: StreamConfig,
+        config: impl Into<StreamConfig>,
         on_result: impl FnMut(FrameResult) -> bool,
     ) -> Result<()> {
         self.images(
             futures_util::stream::iter(images.into_iter().map(Ok)),
-            config,
+            config.into(),
             on_result,
         )
         .await

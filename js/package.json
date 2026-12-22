@@ -1,6 +1,6 @@
 {
   "name": "openwatch",
-  "version": "0.1.0-alpha.9",
+  "version": "0.1.0-alpha.10",
   "description": "The real-time video streaming runtime for AI.",
   "keywords": [
     "video",
@@ -81,6 +81,6 @@
     "vitest": "^4.1.12"
   },
   "dependencies": {
-    "openwatch-media": "0.1.0-alpha.8"
+    "openwatch-media": "0.1.0-alpha.9"
   }
 }

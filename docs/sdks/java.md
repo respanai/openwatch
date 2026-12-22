@@ -19,7 +19,7 @@ See [runtime setup](../guides/vp9-source.md#install-openwatch-media) for automat
 <dependency>
     <groupId>dev.openwatch</groupId>
     <artifactId>openwatch</artifactId>
-    <version>0.1.0-alpha.9</version>
+    <version>0.1.0-alpha.10</version>
 </dependency>
 ```
 
@@ -29,6 +29,37 @@ See [runtime setup](../guides/vp9-source.md#install-openwatch-media) for automat
 cd java
 mvn test
 ```
+
+## Ask a question with watch
+
+```java
+import dev.openwatch.OpenWatchClient;
+import dev.openwatch.Protocol;
+import dev.openwatch.Protocol.Question;
+import java.util.List;
+import java.util.function.Predicate;
+
+Predicate<Protocol.FrameResult> onResult = frame -> {
+    for (var answer : frame.answers()) {
+        System.out.println(frame.t() + "s " + answer.question() + " " + answer.value());
+    }
+    return true;
+};
+try (var client = new OpenWatchClient(System.getenv("RESPAN_API_KEY"))) {
+    client.watch("lobby.mp4", "Is anyone here?", onResult);
+}
+```
+
+Plain text asks a yes/no question with ID `q1`. Return `false` to stop. For several questions, give each one an ID. Here `answer.question()` distinguishes the two counts.
+
+```java
+client.watch(source, List.of(
+    Question.count("people", "How many people are visible?"),
+    Question.count("cars", "How many cars are visible?")
+), onResult);
+```
+
+The six helpers are `yesNo`, `count`, `moment`, `choice`, `points` and `boxes`. Omit the ID for an automatic one, as in `Question.count("How many people are visible?")`. IDs start at `q1` and skip all explicit IDs, including later ones. Points and boxes request heatmaps only when you pass `true`. The same question forms work with `Iterable<byte[]>` image sequences and with local encoding via `client.watch(source, question, true, onResult)`.
 
 ## Quickstart (Java 17+)
 

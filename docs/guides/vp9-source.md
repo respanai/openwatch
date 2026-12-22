@@ -8,7 +8,7 @@ or upload the video. Browsers use [WebCodecs](local-vp9.md) instead.
 
 ## Install OpenWatch Media
 
-OpenWatch alpha.9 sets up the shared GStreamer worker for RTSP and local VP9. Uploading an original file or sending an encoded image does not start the worker.
+OpenWatch alpha.10 sets up the shared GStreamer worker for RTSP and local VP9. Uploading an original file or sending an encoded image does not start the worker.
 
 | Environment | How the worker is obtained |
 |---|---|
@@ -18,7 +18,7 @@ OpenWatch alpha.9 sets up the shared GStreamer worker for RTSP and local VP9. Up
 | Go, Java and Rust | The first capture requiring a worker can download the matching release ZIP and verify it against the release SHA256SUMS file before caching it. Set `OPENWATCH_MEDIA_OFFLINE=1` to disable downloads. |
 | C++ | CMake downloads and verifies the release ZIP at configure time. Supply `-DOPENWATCH_MEDIA_DIR=/absolute/path/to/bin` for a local runtime or `-DOPENWATCH_INSTALL_MEDIA=OFF` to omit it. |
 
-For offline or source builds, set `OPENWATCH_MEDIA_BIN` to the absolute path to a compatible worker. Preserve the libraries and plugins alongside it. Use the [alpha.9 release assets](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.9) for your platform. Verify the ZIP against `SHA256SUMS` before extracting it. An older worker on `PATH` may lack RTSP forwarding.
+For offline or source builds, set `OPENWATCH_MEDIA_BIN` to the absolute path to a compatible worker. Preserve the libraries and plugins alongside it. Use the [alpha.10 release assets](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.10) for your platform. Verify the ZIP against `SHA256SUMS` before extracting it. An older worker on `PATH` may lack RTSP forwarding.
 
 | Platform | x64 | ARM64 |
 |---|---|---|

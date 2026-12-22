@@ -2,39 +2,34 @@
 
 OpenWatch lets you ask Span-03 questions about a video and read answers as they arrive. `watch()` uploads a file in its original format by default. To sample a video or RTSP camera locally and send VP9, set `encode_locally=True`. The SDK manages capture, timestamps and stream cleanup.
 
-[Alpha.9](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.9) includes `watch()` in all six SDKs. Set `RESPAN_API_KEY` on your server and save a clip as `wildlife.mp4`. The default gateway is `https://gateway.respan.ai`.
+## Ask a question
+
+Install [OpenWatch alpha.10](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.10), set `RESPAN_API_KEY` on your server and save a clip as `wildlife.mp4`.
 
 ```sh
-python -m pip install "openwatch==0.1.0a9"
+python -m pip install "openwatch==0.1.0a10"
 ```
 
 ```python
-import asyncio
 from openwatch import OpenWatch
 
-questions = [
-    {"id": "animals", "text": "How many animals are visible?", "type": "count"},
-    {"id": "arrival", "text": "An animal enters the scene", "type": "moment"},
-]
-
-async def main():
-    async with OpenWatch() as client:
-        async for result in client.watch("wildlife.mp4", questions=questions):
-            print(result["t"], result["answers"])
-
-asyncio.run(main())
+with OpenWatch() as client:
+    for result in client.watch("wildlife.mp4", "Is an animal visible?"):
+        print(result.t, result.answers)
 ```
 
-See the [quickstart](docs/quickstart.md) for all six languages. Use `connect()` for your own frame loop, timestamps or filtered events.
+A string asks a yes/no question. To [ask several questions](docs/quickstart.md#ask-several-questions-at-once), give each one an ID and match it to the `question` field in the answers. The [quickstart](docs/quickstart.md) shows all six languages. Python also offers [`AsyncOpenWatch`](docs/sdks/python.md#async-applications). Use `connect()` for your own frame loop, timestamps or filtered events.
 
-| Runtime | Install alpha.9 | Guide |
+The default gateway is `https://gateway.respan.ai`.
+
+| Runtime | Install alpha.10 | Guide |
 |---|---|---|
-| Python 3.11+ | `python -m pip install "openwatch==0.1.0a9"` | [Python SDK](docs/sdks/python.md) |
-| TypeScript (Node.js 22.4+ or browser) | `npm install openwatch@0.1.0-alpha.9` | [TypeScript SDK](docs/sdks/typescript.md) |
-| Go 1.22+ | `go get github.com/respanai/openwatch/go@v0.1.0-alpha.9` | [Go SDK](docs/sdks/go.md) |
-| Java 17+ | Maven Central · `dev.openwatch:openwatch:0.1.0-alpha.9` | [Java SDK](docs/sdks/java.md) |
-| C++17 | [CMake FetchContent](docs/sdks/cpp.md#install-with-cmake) · `v0.1.0-alpha.9` | [C++ SDK](docs/sdks/cpp.md) |
-| Rust | `cargo add openwatch@=0.1.0-alpha.9` | [Rust SDK](docs/sdks/rust.md) |
+| Python 3.11+ | `python -m pip install "openwatch==0.1.0a10"` | [Python SDK](docs/sdks/python.md) |
+| TypeScript (Node.js 22.4+ or browser) | `npm install openwatch@0.1.0-alpha.10` | [TypeScript SDK](docs/sdks/typescript.md) |
+| Go 1.22+ | `go get github.com/respanai/openwatch/go@v0.1.0-alpha.10` | [Go SDK](docs/sdks/go.md) |
+| Java 17+ | Maven Central · `dev.openwatch:openwatch:0.1.0-alpha.10` | [Java SDK](docs/sdks/java.md) |
+| C++17 | [CMake FetchContent](docs/sdks/cpp.md#install-with-cmake) · `v0.1.0-alpha.10` | [C++ SDK](docs/sdks/cpp.md) |
+| Rust | `cargo add openwatch@=0.1.0-alpha.10` | [Rust SDK](docs/sdks/rust.md) |
 
 OpenWatch sets up [Media](docs/guides/vp9-source.md#install-openwatch-media) automatically. Forwarding compressed RTSP or HLS requires a gateway that [confirms the input format](spec/ingress-forwarding.md). For RTSP on gateways without this support, enable [local VP9](docs/quickstart.md#encode-a-local-file-or-rtsp-camera-as-vp9).
 
