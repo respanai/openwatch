@@ -350,6 +350,21 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
       times.push(row.t);
     expect(times).toEqual([0, 0.2, 0.4, 0.6, 0.8]);
   });
+  it.each(["mock:dropped", "mock:large-dropped"])(
+    "skips a numbered drop and reads on to ended (%s)",
+    async (model) => {
+      const client = new OpenWatch({ apiKey: "test", baseUrl });
+      const rows = [];
+      for await (const row of client.watch(new Blob(["movie"]), { questions, model }))
+        rows.push([row.seq, row.t]);
+      expect(rows).toEqual([
+        [0, 0],
+        [1, 0.2],
+        [3, 0.6],
+        [4, 0.8],
+      ]);
+    },
+  );
   it.each(["mock:truncated", "mock:error"])(
     "propagates %s after incremental results",
     async (model) => {

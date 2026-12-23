@@ -29,12 +29,12 @@ export function resultsFor(settings: Settings) {
   const kinds = new Map<string, AnswerValueKey>(
     settings.questions.map((q) => [q.id, questionKind(q)]),
   );
-  return (raw: string): FrameResult | "ended" | undefined => {
+  // A numbered drop takes the place of that frame's result: its seq comes back, nothing is yielded.
+  return (raw: string): FrameResult | number | "ended" | undefined => {
     const msg = decodeMessage(raw, kinds);
     if (msg.type === "error") throw new OpenWatchError(msg.message, msg.code);
     if (msg.type === "ended") return "ended";
-    if (msg.type === "dropped")
-      throw new OpenWatchError("Video frame dropped: " + msg.reason, "frame_dropped");
+    if (msg.type === "dropped") return msg.seq;
     if (msg.type !== "result") return;
     const ms = parseServerMessage(raw).video_ms ?? (msg.seq * 1000) / settings.fps;
     if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) invalid("Invalid video_ms");
@@ -160,7 +160,7 @@ export async function* upload(source: Blob | Response, settings: Settings, gatew
           signal.throwIfAborted();
           const row = decode(line);
           if (row === "ended") return;
-          if (row) yield row;
+          if (typeof row === "object") yield row;
         }
         invalid("Video stream closed before ended");
       }
@@ -210,10 +210,11 @@ export async function* upload(source: Blob | Response, settings: Settings, gatew
       for (const entry of data) {
         signal.throwIfAborted();
         const row = decode(JSON.stringify(entry));
-        if (!row || row === "ended" || row.seq < after || row.seq >= next_after)
+        const seq = typeof row === "object" ? row.seq : row;
+        if (typeof seq !== "number" || seq < after || seq >= next_after)
           invalid("Unexpected video result");
-        after = row.seq + 1;
-        yield row;
+        after = seq + 1;
+        if (typeof row === "object") yield row;
       }
       after = next_after;
       if (!has_more) break;

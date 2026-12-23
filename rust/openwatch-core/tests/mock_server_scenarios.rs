@@ -1363,6 +1363,24 @@ async fn watch_forwarded_sources() {
         .await
         .unwrap();
     assert_eq!(n, 5);
+    // A numbered drop stands for frame 2: skip it and read on to ended.
+    for model in ["mock:dropped", "mock:large-dropped"] {
+        let mut dropped = cfg.clone();
+        dropped.model = model.into();
+        let mut seqs = Vec::new();
+        client
+            .watch(
+                &format!("{}/source/clip.mp4", srv.url()),
+                dropped,
+                |frame| {
+                    seqs.push(frame.seq);
+                    true
+                },
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{model}: {e}"));
+        assert_eq!(seqs, [0, 1, 3, 4], "{model}");
+    }
     let mut legacy = cfg.clone();
     legacy.model = "mock:legacy".into();
     let error = client
