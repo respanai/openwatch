@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- `watch()` on a video file no longer stops on a numbered `{"type":"dropped","seq":N}` line. The dropped frame is skipped and the upload reads on to `ended`, for single-request and multipart uploads.
+
 ## [0.1.0a10]
 
 - Ask a yes/no question by passing a string to `watch`. Helpers for all six question types assign IDs in order and skip any explicit IDs.

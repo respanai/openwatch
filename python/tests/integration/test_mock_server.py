@@ -124,6 +124,20 @@ async def test_watch_remote(mock_server_url: str, name: str, count: int) -> None
         assert [r["seq"] for r in rows] == list(range(count))
 
 
+@pytest.mark.parametrize("model", ["mock:dropped", "mock:large-dropped"])
+async def test_watch_upload_skips_numbered_drop(mock_server_url: str, model: str) -> None:
+    # Frame 2 comes back as {"type":"dropped","seq":2}: skip it and read on to `ended`.
+    async with OpenWatch(api_key="test", base_url=mock_server_url) as client:
+        rows = [
+            r
+            async for r in client.watch(
+                mock_server_url + "/source/clip.mp4", model=model, questions=_default_questions()
+            )
+        ]
+    assert [r["seq"] for r in rows] == [0, 1, 3, 4]
+    assert [r["t"] for r in rows] == [0, 0.2, 0.6, 0.8]
+
+
 @pytest.mark.parametrize("model", ["mock:truncated", "mock:error", "mock:large"])
 async def test_watch_job(mock_server_url: str, model: str) -> None:
     async with OpenWatch(api_key="test", base_url=mock_server_url) as client:
