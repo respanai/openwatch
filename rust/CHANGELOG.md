@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.0-alpha.11]
+
+- No changes. Version aligned with the Python and TypeScript fix release.
+
 ## [0.1.0-alpha.10]
 
 - Ask a yes/no question by passing a string to `watch`. Helpers for all six question types assign IDs in order and skip any explicit IDs.
