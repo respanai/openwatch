@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Video files upload to `/v1/streams/videos` (and `/uploads`, `/{id}`, `/results`), the uploads' own path under the streams API, instead of `/v1/videos`, which the gateway shares with the OpenAI Videos API. Request and response shapes are unchanged; `/v1/videos` stays served for earlier releases.
 - `watch()` on a video file no longer stops on a numbered `{"type":"dropped","seq":N}` line. The dropped frame is skipped and the upload reads on to `ended`, for single-request and multipart uploads.
 
 ## [0.1.0-alpha.10]
