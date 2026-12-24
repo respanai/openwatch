@@ -65,7 +65,7 @@ try (var client = new OpenWatchClient(System.getenv("RESPAN_API_KEY"))) {
 }
 ```
 
-Return `false` to stop. A video file uploads in its original format. A large upload uses multipart transfer, then polls the job and reads paginated results. HTTP(S) files are downloaded locally to temporary storage and deleted after use. Image files and `Iterable<byte[]>` sequences send one encoded image at a time. HTTP MJPEG works the same way.
+Return `false` to stop. A video file uploads in its original format. A large upload uses multipart transfer, then polls the job and reads paginated results. HTTP(S) files are downloaded locally to temporary storage and deleted after use. Image files and `Iterable<byte[]>` sequences send one encoded image at a time. HTTP MJPEG works the same way. For images and locally encoded VP9, sending continues independently of decisions. A receiver thread runs callbacks serially, possibly while the next input is being read. At EOF, watch drains remaining results before returning.
 
 For an RTSP or RTSPS camera, pass the camera URL in place of the filename. The worker forwards H.264, H.265 or JPEG without re-encoding. HLS accepts unencrypted TS and fMP4 playlists without byte ranges. Chunked HTTP `video/mp2t` sends groups of TS packets. Compressed video requires compatible gateway support. The SDK checks the negotiated encoding before sending data. For compressed streams the SDK serializes callbacks on a receiver thread.
 

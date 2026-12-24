@@ -155,6 +155,8 @@ client.watch("wildlife.mp4", "Is an animal visible?", [](const openwatch::FrameR
 | Rust | `client.watch_with_options(source, config, openwatch::WatchOptions { encode_locally: true }, on_result).await` |
 | C++ | `client.watch(source, config, on_result, true)` |
 
+`watch()` keeps sending frames while it waits for results. A stream can produce fewer results than input frames, including none. Keep reading through the end of the stream to receive any remaining results. If you manage the WebSocket yourself, send frames and read results in separate tasks.
+
 Video sampling defaults to 5 fps. Forwarded files use the video endpoint's sampling clock. For local encoding, the SDK samples and scales before VP9 encoding. File timestamps follow the sampled video timeline. Live streams use elapsed time. Python and TypeScript accept `fps` on `watch()`. Use [Vp9Source](guides/vp9-source.md) for custom capture settings in other languages. The existing image endpoint processes individual submissions without resampling them. Pace image submissions at the source if needed.
 
 Use `connect()` for direct packets, [filters](concepts/filters.md) and [image input](guides/sources-and-formats.md).

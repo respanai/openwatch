@@ -82,7 +82,7 @@ void watch_lobby(const std::string& api_key) {
 }
 ```
 
-Return `false` to stop. Video files upload in their original format. Large videos use multipart transfer, job polling and paginated results. HTTP(S) files use local temporary storage. Still images, `watch_images(next, config, handler)` and HTTP MJPEG send one encoded image at a time. The image supplier returns an optional byte vector, with an empty optional marking the end.
+Return `false` to stop. Video files upload in their original format. Large videos use multipart transfer, job polling and paginated results. HTTP(S) files use local temporary storage. Still images, `watch_images(next, config, handler)` and HTTP MJPEG send one encoded image at a time. For images and locally encoded VP9, sending continues independently of decisions. A receiver thread runs callbacks serially, possibly while the next input is being read. At EOF, watch drains remaining results before returning. The image supplier returns an optional byte vector, with an empty optional marking the end.
 
 Pass an RTSP or RTSPS camera URL to forward H.264, H.265 or JPEG via the worker without re-encoding. HLS accepts unencrypted TS and fMP4 playlists without byte ranges. Chunked HTTP `video/mp2t` sends groups of TS packets. Compressed streams require gateway support, checked before transmitting data. Callbacks for these streams run serially on a receiver thread.
 
