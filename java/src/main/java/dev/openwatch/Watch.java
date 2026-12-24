@@ -15,6 +15,8 @@ import static java.net.http.HttpRequest.BodyPublishers.*;
 
 final class Watch {
     static final int LIMIT = 16 << 20;
+    /** Uploaded videos: their own path under the streams API. */
+    static final String VIDEOS = "/v1/streams/videos";
     private final OpenWatchClient client;
     private final HttpClient http;
     private final Protocol.StreamConfig config;
@@ -194,7 +196,7 @@ final class Watch {
                     .append(URLEncoder.encode(value instanceof String s ? s : Json.stringify(value), UTF_8));
         });
         if (Files.size(path) <= 500_000_000L) {
-            var req = client.request("/v1/videos" + query, Duration.ofMinutes(15))
+            var req = client.request(VIDEOS + query, Duration.ofMinutes(15))
                     .header("Content-Type","application/octet-stream").POST(ofFile(path)).build();
             HttpResponse<InputStream> res;
             try {
@@ -238,7 +240,7 @@ final class Watch {
     }
 
     private Map<String,Object> json(String path, boolean post) {
-        var builder = client.request("/v1/videos" + path, Duration.ofMinutes(2));
+        var builder = client.request(VIDEOS + path, Duration.ofMinutes(2));
         return Json.parseObject(client.sendWithRetry((post ? builder.POST(noBody()) : builder.GET()).build()));
     }
 
@@ -250,7 +252,7 @@ final class Watch {
         try (var in = Files.newInputStream(path)) {
             byte[] buffer = new byte[LIMIT];
             for (int part = 1, n; (n = in.readNBytes(buffer, 0, LIMIT)) > 0; part++) {
-                client.sendWithRetry(client.request("/v1/videos" + upload + "/parts/" + part, Duration.ofMinutes(3))
+                client.sendWithRetry(client.request(VIDEOS + upload + "/parts/" + part, Duration.ofMinutes(3))
                         .header("Content-Type", "application/octet-stream").PUT(ofByteArray(buffer,0,n)).build());
             }
         }
