@@ -1426,8 +1426,8 @@ async def test_stalled_verifier_after_peer_close(
         def no_observer(ws: object) -> None:
             return None
 
-        monkeypatch.setattr("openwatch.stream.observe_close", no_observer)
-    monkeypatch.setattr("openwatch.stream.END_DRAIN_TIMEOUT_S", 0.2)
+        monkeypatch.setattr("respan.span03.stream.observe_close", no_observer)
+    monkeypatch.setattr("respan.span03.stream.END_DRAIN_TIMEOUT_S", 0.2)
     started = asyncio.Event()
     cancelled = asyncio.Event()
 
@@ -1472,7 +1472,7 @@ def test_ack_during_drain_renews_from_drop_time(monkeypatch: pytest.MonkeyPatch)
     from openwatch.transport import ReconnectController
 
     now = 0
-    monkeypatch.setattr("openwatch.transport.time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr("respan.span03.transport.time", SimpleNamespace(monotonic=lambda: now))
     retry = ReconnectController(5)
     assert retry.begin(0, 0) == 5
     now = 1
@@ -1490,7 +1490,7 @@ async def test_open_socket_backpressure_survives_drain_timeout(
 ) -> None:
     from openwatch.events import Verification
 
-    monkeypatch.setattr("openwatch.stream.END_DRAIN_TIMEOUT_S", 0.1)
+    monkeypatch.setattr("respan.span03.stream.END_DRAIN_TIMEOUT_S", 0.1)
     started, release = asyncio.Event(), asyncio.Event()
 
     async def verify(event: Any, context: Any) -> Verification:
@@ -1528,7 +1528,7 @@ async def test_stalled_verifier_preserves_fatal_write(monkeypatch: pytest.Monkey
     from openwatch._websocket import WebSocketClosed, WebSocketConnection, default_ws_connect
 
     started = asyncio.Event()
-    monkeypatch.setattr("openwatch.stream.END_DRAIN_TIMEOUT_S", 0.2)
+    monkeypatch.setattr("respan.span03.stream.END_DRAIN_TIMEOUT_S", 0.2)
 
     async def connect(url: str) -> WebSocketConnection:
         ws = await default_ws_connect(url)

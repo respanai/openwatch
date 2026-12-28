@@ -1,6 +1,6 @@
 # Releasing OpenWatch SDKs
 
-OpenWatch publishes six pure-native SDKs under a single coordinated version (`vX.Y.Z` or `vX.Y.Z-alpha.N`):
+OpenWatch publishes six SDKs under a single coordinated version (`vX.Y.Z` or `vX.Y.Z-alpha.N`):
 
 | SDK | Registry | Package / Coordinate | Version Format |
 |---|---|---|---|
@@ -31,6 +31,12 @@ OpenWatch publishes six pure-native SDKs under a single coordinated version (`vX
    - GitHub Packages uses the built-in `GITHUB_TOKEN`. Central signs the JARs and POM from the verified build and waits for publication.
 5. **Go & C++17**
    - Zero registry accounts required — publishing is automatic on git tag push.
+
+## Respan dependencies
+
+The OpenWatch clients delegate Span-03 requests, streaming, reconnection, result delivery and media input to the [Respan SDKs](https://github.com/respanai/respan). Keep public OpenWatch names, configuration and examples in this repository. Fix protocol behavior in Respan first, publish it and test the OpenWatch adapters against those published packages.
+
+Check the Python and npm manifests, Go module, Cargo manifests, Maven POM and CMake archive checksum when updating Respan. Its versions are independent of the OpenWatch version. Remove local dependency overrides before running the release checks. For offline deployments, set `OPENWATCH_MEDIA_BIN` to the installed worker if the new SDK cache is empty.
 
 ## Cutting a Release
 
