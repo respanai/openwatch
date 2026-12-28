@@ -6,7 +6,7 @@ import httpx
 from respan.span03._websocket import WebSocketConnector
 from respan.span03.api import DEFAULT_BASE_URL as DEFAULT_BASE_URL
 from respan.span03.api import AsyncSpan, Span
-from respan.span03.api import resolve_base_url as _resolve
+from respan.span03.errors import SpanError
 from respan.span03.stream import Stream as Stream
 from respan.span03.transport import HTTP_REQUEST_TIMEOUT_S, WS_CONNECT_TIMEOUT_S
 
@@ -18,7 +18,7 @@ def _override(explicit: str | None) -> str:
 
 
 def resolve_base_url(explicit: str | None) -> str:
-    return _resolve(_override(explicit))
+    return (_override(explicit) or DEFAULT_BASE_URL).rstrip("/")
 
 
 class AsyncOpenWatch(AsyncSpan):
@@ -47,9 +47,15 @@ class AsyncOpenWatch(AsyncSpan):
                 "",
             )
         ).strip()
+        # Never redirect an OpenWatch key via another client's RESPAN_GATEWAY_URL.
+        override = _override(base_url)
+        if not key and not override:
+            raise SpanError(
+                "set RESPAN_API_KEY or configure an authenticating proxy", code="invalid_config"
+            )
         super().__init__(
             key,
-            base_url=_override(base_url) or None,
+            base_url=override or DEFAULT_BASE_URL,
             timeout=timeout,
             ws_connect_timeout_s=ws_connect_timeout_s,
             max_http_retries=max_http_retries,

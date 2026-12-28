@@ -26,3 +26,8 @@ async def test_openwatch_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     async with OpenWatch("explicit", base_url="https://explicit.invalid") as sync:
         assert sync.base_url == "https://explicit.invalid"
         assert sync._api_key == "explicit"
+    monkeypatch.delenv("OPENWATCH_BASE_URL")
+    async with AsyncOpenWatch() as default:
+        assert default.base_url == "https://gateway.respan.ai"
+    with pytest.raises(OpenWatchError, match="authenticating proxy"):
+        AsyncOpenWatch("")
