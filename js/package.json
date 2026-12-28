@@ -81,6 +81,6 @@
     "vitest": "^4.1.12"
   },
   "dependencies": {
-    "openwatch-media": "0.1.0-alpha.9"
+    "openwatch-media": "0.1.0-alpha.11"
   }
 }
