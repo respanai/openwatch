@@ -13,7 +13,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { OpenWatchError } from "../../src/error.js";
+import { OpenWatchError } from "../../src/index.js";
 import {
   HTTP_RETRY_STATUSES,
   LIMITS,
@@ -23,15 +23,15 @@ import {
   classifyHttpError,
   type CloseAction,
   type HttpErrorType,
-} from "../../src/protocol.js";
-import { Vp9ReplayBuffer, encodeFrame, parseVp9Header } from "../../src/vp9.js";
+} from "@respan/respan/dist/span03/protocol.js";
+import { Vp9ReplayBuffer, encodeFrame, parseVp9Header } from "@respan/respan/dist/span03/vp9.js";
 import { decodeFrame, syntheticVp9Delta, syntheticVp9Keyframe } from "../fakes/vp9.js";
-import { validateQuestion } from "../../src/questions.js";
+import { validateQuestion } from "@respan/respan/dist/span03/questions.js";
 import {
   ImageResend,
   MAX_RESEND_BYTES,
   MAX_RESEND_IMAGES,
-} from "../../src/internal/image-resend.js";
+} from "@respan/respan/dist/span03/internal/image-resend.js";
 
 interface ImageResendStep {
   op: "send" | "result" | "reattach";

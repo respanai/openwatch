@@ -1,32 +1,74 @@
-/** openwatch: build real-time video applications and agents on Span-03. */
+import { Span, SpanError, type SpanOptions } from "@respan/respan/span03";
+import { apiKey, defaultGateway, gateway } from "./gateway.js";
 
 export { VERSION } from "./version.js";
-export type { Where } from "./coordinates.js";
-export { imageBytes, sniffImageType, type FrameData, type ImageType } from "./image.js";
-export { observation, type Observation } from "./observations.js";
-export * from "./signals/index.js";
-export { Timeline, type Segment } from "./timeline.js";
 export {
+  imageBytes,
+  sniffImageType,
+  observation,
+  Timeline,
   CountChanged,
   EventFired,
   StateStarted,
   StateEnded,
   SignalEvent,
-  type Verification,
-} from "./events.js";
-export { OpenWatchError } from "./error.js";
-export { Question, type QuestionKind, type QuestionInput, type Questions } from "./questions.js";
-export {
-  type Answer,
-  type AnswerValue,
-  type FrameResult,
-  type StreamConfig,
-  type CreateStreamResponse,
-  type FilterOptions,
-  type StreamState,
-} from "./protocol.js";
-export { OpenWatch, type OpenWatchOptions, type ConnectOptions } from "./api.js";
-export { FilterEngine } from "./filters.js";
-export { Stream } from "./stream.js";
-export { WebCodecsVp9Encoder } from "./webcodecs.js";
-export type { WatchOptions, WatchSource } from "./watch.js";
+  SpanError as OpenWatchError,
+  Question,
+  FilterEngine,
+  Stream,
+  WebCodecsVp9Encoder,
+  EventSelector,
+  Signal,
+  CountSignal,
+  EventSignal,
+  LocationSignal,
+  StateSignal,
+  AskVerifier,
+  signalFor,
+} from "@respan/respan/span03";
+export type {
+  Where,
+  FrameData,
+  ImageType,
+  Observation,
+  Segment,
+  Verification,
+  QuestionKind,
+  QuestionInput,
+  Questions,
+  Answer,
+  AnswerValue,
+  FrameResult,
+  StreamConfig,
+  CreateStreamResponse,
+  FilterOptions,
+  StreamState,
+  SpanOptions as OpenWatchOptions,
+  ConnectOptions,
+  WatchOptions,
+  WatchSource,
+  VerifierContext,
+  VerifyOptions,
+  CountSignalOptions,
+  EventSignalOptions,
+  LocationSignalOptions,
+  StateSignalOptions,
+  VerifierFn,
+  VerifierLike,
+  SignalOptions,
+} from "@respan/respan/span03";
+
+export class OpenWatch extends Span {
+  constructor(options?: SpanOptions) {
+    const baseUrl = gateway(options?.baseUrl);
+    const key = options?.apiKey?.trim() ?? apiKey();
+    // Only an explicitly configured proxy may be used without credentials.
+    if (!key && !baseUrl) {
+      throw new SpanError(
+        "set RESPAN_API_KEY or configure an authenticating proxy",
+        "invalid_config",
+      );
+    }
+    super({ ...options, apiKey: key, baseUrl: baseUrl || defaultGateway });
+  }
+}

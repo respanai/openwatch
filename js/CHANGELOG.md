@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- OpenWatch now shares the Respan Span-03 client, streams, and errors. Keep catching `instanceof OpenWatchError` and checking `error.code`. The error name is now `SpanError`.
+
 ## [0.1.0-alpha.11]
 
 - `watch()` on a video file no longer stops on a numbered `{"type":"dropped","seq":N}` line. The dropped frame is skipped and the upload reads on to `ended`, for single-request and multipart uploads.

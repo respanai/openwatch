@@ -17,12 +17,12 @@ import {
   LocationSignal,
   FilterEngine,
   OpenWatch,
+  OpenWatchError,
   Question,
 } from "../../src/index.js";
 import { Vp9Source } from "../../src/node.js";
 import { JPEG, PNG } from "../fakes/images.js";
-import { OpenWatchError } from "../../src/error.js";
-import { LIMITS } from "../../src/protocol.js";
+import { LIMITS } from "@respan/respan/dist/span03/protocol.js";
 import { syntheticVp9Delta, syntheticVp9Keyframe } from "../fakes/vp9.js";
 
 const MOCK_SERVER_PATH = join(import.meta.dirname, "../../../spec/mock-server/server.mjs");
@@ -189,6 +189,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
       }
       expect(results).toEqual([0, 0.2, 0.4, 0.6, 0.8]);
     },
+    30_000, // Allow cold GStreamer startup and the worker’s 20s read deadline.
   );
 
   it("releases capture on abort and closes a late connection", async () => {
@@ -375,6 +376,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
       if (codec === "mjpeg") expect(out).toHaveLength(2);
       else expect(out).toEqual([0, 0.2]);
     },
+    30_000, // Allow cold GStreamer startup and the worker’s 20s read deadline.
   );
 
   it("watches a mixed image sequence", async () => {
@@ -703,7 +705,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
 
     const started = Date.now();
     await expect(stream.receive(5000)).rejects.toMatchObject({
-      name: "OpenWatchError",
+      name: OpenWatchError.name,
       code: "transport_error",
     });
     const elapsed = Date.now() - started;
@@ -731,7 +733,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
         metadata: { scenario: "fatal_on_connect_4001" },
       }),
     ).rejects.toMatchObject({
-      name: "OpenWatchError",
+      name: OpenWatchError.name,
       code: "fatal_auth",
     });
 
@@ -929,7 +931,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
 
     stream.sendVp9(kf);
     await expect(stream.receive(3000)).rejects.toMatchObject({
-      name: "OpenWatchError",
+      name: OpenWatchError.name,
       code: "fatal_protocol",
     });
     expect(stream.state).toBe("failed");
@@ -959,7 +961,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
 
     stream.sendVp9(kf);
     await expect(stream.receive(3000)).rejects.toMatchObject({
-      name: "OpenWatchError",
+      name: OpenWatchError.name,
       code: code,
     });
     expect(stream.state).toBe("failed");
@@ -1014,7 +1016,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     const started = Date.now();
     stream.sendVp9(kf);
     await expect(stream.receive(5000)).rejects.toMatchObject({
-      name: "OpenWatchError",
+      name: OpenWatchError.name,
       code: "fatal_auth",
     });
     expect(Date.now() - started).toBeLessThan(3500);
@@ -1032,7 +1034,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
         res: 0,
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
       }),
-    ).rejects.toMatchObject({ name: "OpenWatchError", code: "invalid_config" });
+    ).rejects.toMatchObject({ name: OpenWatchError.name, code: "invalid_config" });
     for (const metadata of ["text", [], null, new Date(0), new Map(), new Set()]) {
       await expect(
         client.createStream({
@@ -1055,21 +1057,21 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
           res,
           questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
         }),
-      ).rejects.toMatchObject({ name: "OpenWatchError", code: "invalid_config" });
+      ).rejects.toMatchObject({ name: OpenWatchError.name, code: "invalid_config" });
     }
 
     await expect(
       client.connect({
         questions: [],
       }),
-    ).rejects.toMatchObject({ name: "OpenWatchError", code: "invalid_config" });
+    ).rejects.toMatchObject({ name: OpenWatchError.name, code: "invalid_config" });
 
     await expect(
       client.connect({
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
         filters: { nonexistent: { debounce: 0.2 } },
       }),
-    ).rejects.toMatchObject({ name: "OpenWatchError", code: "invalid_config" });
+    ).rejects.toMatchObject({ name: OpenWatchError.name, code: "invalid_config" });
 
     // No stream should have been created on the server.
     const resp = await fetch(`${baseUrl}/_inspect/str_mock_1`);

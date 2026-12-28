@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-import { InputWindow } from "../../src/internal/relay.js";
-import { maxSegment } from "../../src/internal/input.js";
+import { InputWindow } from "@respan/respan/dist/span03/internal/relay.js";
+import { maxSegment } from "@respan/respan/dist/span03/internal/input.js";
 
 it("uses one outstanding unit if both window fields are absent", () => {
   const window = new InputWindow({});

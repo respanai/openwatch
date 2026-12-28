@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { OpenWatch, Question } from "../../src/index.js";
-import { mjpeg } from "../../src/internal/input.js";
+import { mjpeg } from "@respan/respan/dist/span03/internal/input.js";
 import { JPEG } from "../fakes/images.js";
 
 const client = new OpenWatch({
@@ -202,10 +202,14 @@ it("splits multipart boundaries across arbitrary network chunks", async () => {
 it("derives missing video timestamps from sequence and configured frame rate", async () => {
   vi.stubGlobal(
     "fetch",
-    () => new Response('{"type":"result","seq":3,"answers":[]}\n{"type":"ended"}\n'),
+    () =>
+      new Response(
+        [0, 1, 2, 3].map((seq) => JSON.stringify({ type: "result", seq, answers: [] })).join("\n") +
+          '\n{"type":"ended"}\n',
+      ),
   );
   const rows = client.watch(file, { questions, fps: 4 });
-  expect((await rows.next()).value.t).toBe(0.75);
+  for (const t of [0, 0.25, 0.5, 0.75]) expect((await rows.next()).value.t).toBe(t);
   expect((await rows.next()).done).toBe(true);
 });
 
@@ -245,4 +249,22 @@ it("rejects a relay ending before the source is exhausted", async () => {
     client.watch("https://camera.example/live.ts", { questions }).next(),
   ).rejects.toThrow("before source EOF");
   expect(cleanup).toHaveBeenCalledOnce();
+});
+
+it("skips a numbered drop while keeping the next video timestamp", async () => {
+  vi.stubGlobal(
+    "fetch",
+    () =>
+      new Response(`{"type":"result","seq":0,"answers":[]}
+{"type":"dropped","seq":1,"count":1,"reason":"backpressure"}
+{"type":"result","seq":2,"answers":[]}
+{"type":"ended"}
+`),
+  );
+  const results = [];
+  for await (const row of client.watch(file, { questions, fps: 5 })) results.push([row.seq, row.t]);
+  expect(results).toEqual([
+    [0, 0],
+    [2, 0.4],
+  ]);
 });

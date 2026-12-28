@@ -1,5 +1,5 @@
-import { OpenWatchError } from "../../src/error.js";
-import { FRAME_HEADER_BYTES, parseVp9Header } from "../../src/vp9.js";
+import { OpenWatchError } from "../../src/index.js";
+import { FRAME_HEADER_BYTES, parseVp9Header } from "@respan/respan/dist/span03/vp9.js";
 
 export function decodeFrame(payload: Uint8Array): { seq: number; tMs: bigint; vp9: Uint8Array } {
   if (payload.length <= FRAME_HEADER_BYTES) {

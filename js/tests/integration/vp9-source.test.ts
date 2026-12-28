@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Vp9Source } from "../../src/node.js";
-import { parseVp9Header } from "../../src/vp9.js";
+import { parseVp9Header } from "@respan/respan/dist/span03/vp9.js";
 
 describe("Node VP9 source", () => {
   it("checks settings and cancellation before starting a worker", async () => {
@@ -23,5 +23,6 @@ describe("Node VP9 source", () => {
         height: 360,
       });
     },
+    30_000, // Allow cold GStreamer startup and the worker’s 20s read deadline.
   );
 });

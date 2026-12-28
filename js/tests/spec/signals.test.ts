@@ -1,4 +1,3 @@
-import type { Where } from "../../src/coordinates.js";
 /**
  * Shared signal conformance cases (`spec/signals/*.json`).
  *
@@ -20,11 +19,12 @@ import {
   StateEnded,
   StateSignal,
   StateStarted,
+  observation,
+  type Where,
   type Signal,
   type SignalEvent,
   type Question,
 } from "../../src/index.js";
-import { observation } from "../../src/observations.js";
 
 const SPEC_DIR = join(import.meta.dirname, "../../../spec/signals");
 const TOLERANCE = 1e-6;
