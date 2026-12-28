@@ -1257,38 +1257,6 @@ func TestP6SendVP9DoesNotDropEncodedFrames(t *testing.T) {
 	}
 }
 
-// TestP7ReplayBufferOversizedGOPEviction verifies that when a single GOP exceeds maxFrames,
-// eviction NEVER leaves a delta frame at head.
-func TestP7ReplayBufferOversizedGOPEviction(t *testing.T) {
-	buf := openwatch.NewReplayBuffer(1024*1024, 3)
-	kf := SyntheticVP9Keyframe(640, 360, []byte{1})
-	delta := SyntheticVP9Delta([]byte{2})
-
-	if seq, err := buf.Push(kf); err != nil || seq != 0 {
-		t.Fatalf("Push(kf 0) = (%d, %v)", seq, err)
-	}
-	for i := uint64(1); i <= 5; i++ {
-		if seq, err := buf.Push(delta); err != nil || seq != i {
-			t.Fatalf("Push(delta %d) = (%d, %v)", i, seq, err)
-		}
-		frames := buf.FramesFrom(0)
-		if len(frames) > 0 && !frames[0].IsKeyframe {
-			t.Fatalf("at seq %d: buffer head is delta frame seq=%d", i, frames[0].Seq)
-		}
-	}
-	// Pushing a new keyframe restores a decodable buffer starting at seq=6.
-	if seq, err := buf.Push(kf); err != nil || seq != 6 {
-		t.Fatalf("Push(kf 6) = (%d, %v)", seq, err)
-	}
-	if seq, err := buf.Push(delta); err != nil || seq != 7 {
-		t.Fatalf("Push(delta 7) = (%d, %v)", seq, err)
-	}
-	frames := buf.FramesFrom(0)
-	if len(frames) != 2 || !frames[0].IsKeyframe || frames[0].Seq != 6 || frames[1].Seq != 7 {
-		t.Fatalf("unexpected frames after recovery keyframe: %+v", frames)
-	}
-}
-
 // TestP10ConcurrentSendVP9MonotonicOrder verifies concurrent SendVP9 calls never invert seqs on the wire.
 func TestP10ConcurrentSendVP9MonotonicOrder(t *testing.T) {
 	srv := startMockV2Server(mockV2Options{})

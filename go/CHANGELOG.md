@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- OpenWatch now uses the Respan Span-03 client. Existing imports, options, and methods work unchanged. Use `errors.Is` and `errors.As` for error checks. Messages now use the `span03` prefix.
+
 ## [0.1.0-alpha.11]
 
 - No changes. Version aligned with the Python and TypeScript fix release.
