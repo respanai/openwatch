@@ -3,7 +3,7 @@ on:
   workflow_call:
   workflow_dispatch:
   pull_request:
-    paths: ["media/**", "cpp/src/vp9_source.cpp", ".github/workflows/media.yml"]
+    paths: ["media/**", "cpp/CMakeLists.txt", "cpp/include/**", ".github/workflows/media.yml"]
 permissions:
   contents: read
 jobs:
@@ -53,12 +53,18 @@ jobs:
           mkdir -p include/nlohmann
           curl -fsSL --retry 4 https://raw.githubusercontent.com/nlohmann/json/9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03/single_include/nlohmann/json.hpp -o include/nlohmann/json.hpp
           python -c 'import hashlib; assert hashlib.sha256(open("include/nlohmann/json.hpp","rb").read()).hexdigest() == "9bea4c8066ef4a1c206b2be5a36302f8926f7fdc6087af5d20b417d0cf103ea6"'
-          files="media/packaging/capture.cpp cpp/src/vp9_source.cpp cpp/src/vp9.cpp"
+          version=$(awk -F'"' '/^set\(_respan_version / {print $2}' cpp/CMakeLists.txt)
+          sha=$(awk -F'"' '/^set\(_respan_sha256 / {print $2}' cpp/CMakeLists.txt)
+          curl -fsSL --retry 4 "https://github.com/respanai/respan/releases/download/cpp-sdks/respan/v$version/respan-cpp-$version.tar.gz" -o respan.tar.gz
+          python -c 'import hashlib, sys; assert hashlib.sha256(open("respan.tar.gz","rb").read()).hexdigest() == sys.argv[1]' "$sha"
+          mkdir .respan
+          tar -xzf respan.tar.gz --strip-components=1 -C .respan
+          files="media/packaging/capture.cpp .respan/src/vp9_source.cpp .respan/src/vp9.cpp"
           if [ "$RUNNER_OS" = Windows ]; then
-            cl -EHsc -std:c++17 -Icpp/include -Iinclude $files -Fecapture.exe
+            cl -EHsc -std:c++17 -Icpp/include -I.respan/include -Iinclude $files -Fecapture.exe
             export OPENWATCH_MEDIA_BIN="$RUNNER_TEMP/worker/openwatch-gst-vp9.exe"
           else
-            c++ -std=c++17 -Icpp/include -Iinclude $files -o capture
+            c++ -std=c++17 -Icpp/include -I.respan/include -Iinclude $files -o capture
             export OPENWATCH_MEDIA_BIN="$RUNNER_TEMP/worker/openwatch-gst-vp9"
           fi
           ./capture media/packaging/test.mp4
