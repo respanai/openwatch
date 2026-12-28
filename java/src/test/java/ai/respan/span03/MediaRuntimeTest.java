@@ -1,4 +1,4 @@
-package dev.openwatch;
+package ai.respan.span03;
 
 import static org.junit.jupiter.api.Assertions.*;
 import java.io.IOException;

@@ -1,4 +1,10 @@
-package dev.openwatch;
+package ai.respan.span03;
+
+import dev.openwatch.OpenWatchClient;
+import dev.openwatch.OpenWatchException;
+import dev.openwatch.OpenWatchStream;
+import dev.openwatch.Protocol;
+import dev.openwatch.FilterEngine;
 
 import dev.openwatch.Protocol.Question;
 import org.junit.jupiter.api.AfterAll;
@@ -310,13 +316,13 @@ class MockServerIntegrationTest {
     void rejectsMalformedDropFields() {
         for (String json : List.of("{\"type\":\"dropped\",\"count\":1}",
                 "{\"type\":\"dropped\",\"count\":1,\"reason\":false}")) {
-            var error = assertThrows(OpenWatchException.class, () -> ServerMessage.parse(json));
-            assertEquals(OpenWatchException.ErrorCode.PROTOCOL, error.code());
+            var error = assertThrows(SpanException.class, () -> ServerMessage.parse(json));
+            assertEquals(SpanException.ErrorCode.PROTOCOL, error.code());
         }
         for (String invalid : List.of("0", "-1", "1.5", "null")) {
             String text = "{\"type\":\"dropped\",\"reason\":\"overload\",\"count\":" + invalid + "}";
-            var error = assertThrows(OpenWatchException.class, () -> ServerMessage.parse(text));
-            assertEquals(OpenWatchException.ErrorCode.PROTOCOL, error.code());
+            var error = assertThrows(SpanException.class, () -> ServerMessage.parse(text));
+            assertEquals(SpanException.ErrorCode.PROTOCOL, error.code());
         }
     }
 
@@ -324,8 +330,8 @@ class MockServerIntegrationTest {
     void rejectsMalformedEndFields() {
         for (String text : List.of("{\"type\":\"ended\",\"reason\":42}",
                 "{\"type\":\"ended\",\"duration_s\":\"1.5\"}")) {
-            var error = assertThrows(OpenWatchException.class, () -> ServerMessage.parse(text));
-            assertEquals(OpenWatchException.ErrorCode.PROTOCOL, error.code());
+            var error = assertThrows(SpanException.class, () -> ServerMessage.parse(text));
+            assertEquals(SpanException.ErrorCode.PROTOCOL, error.code());
         }
         assertEquals("ended", ServerMessage.parse("{\"type\":\"ended\"}").type());
     }
@@ -735,16 +741,16 @@ class MockServerIntegrationTest {
     @Test
     void fullQueueDrainsAllFinalItemsBeforeFailure() {
         var queue = new DeliveryQueue<Integer>(1);
-        var failure = new OpenWatchException(OpenWatchException.ErrorCode.PROTOCOL, "failed");
+        var failure = new SpanException(SpanException.ErrorCode.PROTOCOL, "failed");
         queue.push(-1);
         queue.push(0);
         queue.push(1);
         queue.close(failure, List.of(2, 3));
         queue.close(null, List.of());
-        assertEquals(OpenWatchException.ErrorCode.RESULT_OVERFLOW,
-                assertThrows(OpenWatchException.class, () -> queue.receive(0)).code());
+        assertEquals(SpanException.ErrorCode.RESULT_OVERFLOW,
+                assertThrows(SpanException.class, () -> queue.receive(0)).code());
         for (int n = 1; n <= 3; n++) assertEquals(n, queue.receive(0).orElseThrow());
-        assertEquals(failure, assertThrows(OpenWatchException.class, () -> queue.receive(0)));
+        assertEquals(failure, assertThrows(SpanException.class, () -> queue.receive(0)));
     }
 
     @Test

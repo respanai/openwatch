@@ -1,6 +1,7 @@
 package dev.openwatch;
 
-import java.util.Map;
+import ai.respan.span03.SpanException;
+import java.util.function.Supplier;
 
 /**
  * Typed unchecked exception thrown by OpenWatch SDK operations.
@@ -84,7 +85,7 @@ public class OpenWatchException extends RuntimeException {
     }
 
     public static boolean isRetryableHttpStatus(int status) {
-        return status == 429 || status == 500 || status == 502 || status == 503 || status == 504;
+        return SpanException.isRetryableHttpStatus(status);
     }
 
     private static boolean defaultRetryable(ErrorCode code) {
@@ -93,118 +94,39 @@ public class OpenWatchException extends RuntimeException {
                 || code == ErrorCode.SERVER_ERROR;
     }
 
-    /**
-     * Build a typed exception from an HTTP error response (supports both v2 flat error bodies
-     * {@code {"error":"no_room","message":"..."}} and legacy nested envelopes).
-     */
     public static OpenWatchException fromHttp(int status, String body) {
-        String apiCode = "";
-        String message = null;
-        if (body != null && !body.isBlank()) {
-            try {
-                Object parsed = Json.parse(body);
-                if (parsed instanceof Map<?, ?> map) {
-                    Object errObj = map.get("error");
-                    if (errObj instanceof String s) {
-                        apiCode = s;
-                        Object msgObj = map.get("message");
-                        message = (msgObj instanceof String m && !m.isEmpty()) ? m : s;
-                    } else if (errObj instanceof Map<?, ?> nested) {
-                        Object c = nested.get("code");
-                        if (c instanceof String cs) {
-                            apiCode = cs;
-                        }
-                        Object m = nested.get("message");
-                        if (m instanceof String ms && !ms.isEmpty()) {
-                            message = ms;
-                        }
-                    }
-                }
-            } catch (RuntimeException ignored) {
-                // Non-JSON body; fall through to raw snippet.
-            }
-        }
-        if (message == null || message.isEmpty()) {
-            String trimmed = body == null ? "" : body.trim();
-            message = trimmed.isEmpty()
-                    ? "HTTP " + status
-                    : trimmed.substring(0, Math.min(300, trimmed.length()));
-        }
-        ErrorCode mapped = mapApiCode(apiCode, status);
-        boolean retryable = isRetryableHttpStatus(status);
-        return new OpenWatchException(mapped, status, null, retryable, "[" + status + " " + mapped + "] " + message, null);
+        return wrap(SpanException.fromHttp(status, body));
     }
 
-    /**
-     * Build a typed exception from a WebSocket close code and reason.
-     */
     public static OpenWatchException fromWsClose(int closeCode, String reason) {
-        CloseCodes.CloseAction action = CloseCodes.classify(closeCode);
-        ErrorCode mapped = switch (action) {
-            case FATAL_AUTH -> ErrorCode.AUTH;
-            case FATAL_NOT_FOUND -> ErrorCode.NOT_FOUND;
-            case FATAL_CONFLICT -> ErrorCode.CONFLICT;
-            case FATAL_CREDITS -> ErrorCode.OUT_OF_CREDITS;
-            case RECONNECT -> ErrorCode.TRANSPORT;
-            case CLEAN_END -> ErrorCode.CLOSED;
-            case FATAL_PROTOCOL -> ErrorCode.PROTOCOL;
-        };
-        String detail = (reason == null || reason.isBlank())
-                ? "WebSocket closed with code " + closeCode
-                : "WebSocket closed with code " + closeCode + ": " + reason;
-        return new OpenWatchException(mapped, null, closeCode, action.isRetryable(), detail, null);
+        return wrap(SpanException.fromWsClose(closeCode, reason));
     }
 
-    static OpenWatchException fromServer(String code, String detail) {
-        ErrorCode kind = code == null || code.equals("protocol_error") ? ErrorCode.PROTOCOL : mapApiCode(code, 0);
-        return new OpenWatchException(kind, null, null, false, detail, null);
-    }
-
-    private static ErrorCode mapApiCode(String apiCode, int status) {
-        if (apiCode != null && !apiCode.isEmpty()) {
-            switch (apiCode) {
-                case "unauthorized":
-                case "forbidden":
-                    return ErrorCode.AUTH;
-                case "not_found":
-                case "no_such_stream":
-                case "unknown_stream":
-                    return ErrorCode.NOT_FOUND;
-                case "conflict":
-                case "already_attached":
-                    return ErrorCode.CONFLICT;
-                case "out_of_credits":
-                    return ErrorCode.OUT_OF_CREDITS;
-                case "bad_frame":
-                case "seq_gap":
-                    return ErrorCode.PROTOCOL;
-                case "invalid_request":
-                case "validation_error":
-                case "bad_request":
-                case "unknown_model":
-                    return ErrorCode.INVALID_REQUEST;
-                case "capacity_exceeded":
-                case "rate_limited":
-                case "no_room":
-                case "too_many_streams":
-                    return ErrorCode.RATE_LIMITED;
-                case "server_error":
-                case "internal_error":
-                case "bad_gateway":
-                case "service_unavailable":
-                case "gateway_timeout":
-                    return ErrorCode.SERVER_ERROR;
-                default:
-                    break;
-            }
+    static OpenWatchException wrap(SpanException error) {
+        Throwable cause = error.getCause();
+        var mapped = new OpenWatchException(ErrorCode.valueOf(error.code().name()), error.httpStatus(),
+                error.wsCloseCode(), error.isRetryable(), error.getMessage(),
+                cause instanceof SpanException nested ? wrap(nested) : cause);
+        mapped.setStackTrace(error.getStackTrace());
+        for (var suppressed : error.getSuppressed()) {
+            mapped.addSuppressed(suppressed instanceof SpanException nested ? wrap(nested) : suppressed);
         }
-        if (status == 401 || status == 403) return ErrorCode.AUTH;
-        if (status == 402) return ErrorCode.OUT_OF_CREDITS;
-        if (status == 404) return ErrorCode.NOT_FOUND;
-        if (status == 409) return ErrorCode.CONFLICT;
-        if (status == 400 || status == 422) return ErrorCode.INVALID_REQUEST;
-        if (status == 429) return ErrorCode.RATE_LIMITED;
-        if (status >= 500) return ErrorCode.SERVER_ERROR;
-        return ErrorCode.PROTOCOL;
+        return mapped;
+    }
+
+    static <T> T call(Supplier<T> operation) {
+        try {
+            return operation.get();
+        } catch (SpanException e) {
+            throw wrap(e);
+        }
+    }
+
+    static void run(Runnable operation) {
+        try {
+            operation.run();
+        } catch (SpanException e) {
+            throw wrap(e);
+        }
     }
 }

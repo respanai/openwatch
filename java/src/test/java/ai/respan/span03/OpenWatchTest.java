@@ -1,4 +1,9 @@
-package dev.openwatch;
+package ai.respan.span03;
+
+import dev.openwatch.OpenWatchClient;
+import dev.openwatch.OpenWatchException;
+import dev.openwatch.OpenWatchStream;
+import dev.openwatch.Protocol;
 
 import com.sun.net.httpserver.HttpServer;
 import dev.openwatch.Protocol.Question;
@@ -159,7 +164,7 @@ class OpenWatchTest {
                 "\"\uDC00\""
         };
         for (String bad : badInputs) {
-            assertThrows(OpenWatchException.class, () -> Json.parse(bad),
+            assertThrows(SpanException.class, () -> Json.parse(bad),
                     "expected Json.parse to reject: " + bad);
         }
 
@@ -393,7 +398,7 @@ class OpenWatchTest {
             }
         });
         server.start();
-        try (OpenWatchClient client = new OpenWatchClient("test-key",
+        try (SpanClient client = new SpanClient("test-key",
                 "http://127.0.0.1:" + server.getAddress().getPort())) {
             client.deleteStreamBestEffort("str_fast_close");
             assertEquals(1, deleteCount.get(), "best-effort DELETE on close must never retry");
@@ -410,9 +415,9 @@ class OpenWatchTest {
             String url = "ws://127.0.0.1:" + server.getLocalPort() + "/";
             long start = System.nanoTime();
             long deadline = start + TimeUnit.MILLISECONDS.toNanos(150);
-            var err = assertThrows(OpenWatchException.class,
+            var err = assertThrows(SpanException.class,
                     () -> WebSocketTransport.connectAndAwaitAck(http, url, deadline, true));
-            assertEquals(OpenWatchException.ErrorCode.TRANSPORT, err.code());
+            assertEquals(SpanException.ErrorCode.TRANSPORT, err.code());
             long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
             assertTrue(elapsed < 1500, "150 ms budget stretched to " + elapsed + " ms");
         }
@@ -421,9 +426,9 @@ class OpenWatchTest {
     @Test
     void awaitWebSocketFutureAbortsLateSocketAfterTimeout() {
         CompletableFuture<WebSocket> future = new CompletableFuture<>();
-        OpenWatchException err = assertThrows(OpenWatchException.class,
+        SpanException err = assertThrows(SpanException.class,
                 () -> WebSocketTransport.awaitWebSocketFuture(future, TimeUnit.MILLISECONDS.toNanos(25)));
-        assertEquals(OpenWatchException.ErrorCode.TRANSPORT, err.code());
+        assertEquals(SpanException.ErrorCode.TRANSPORT, err.code());
 
         StubWebSocket lateSocket = new StubWebSocket();
         future.complete(lateSocket);
@@ -509,15 +514,15 @@ class OpenWatchTest {
         }
     }
 
-    private static OpenWatchStream startWithStalledSocket(OpenWatchClient client, StubWebSocket socket,
+    private static SpanStream startWithStalledSocket(SpanClient client, StubWebSocket socket,
                                                          WebSocketTransport.StreamListener listener) {
         socket.stallClose = true;
         var attachment = new WebSocketTransport.Attachment(socket, 0, listener);
         var ws = client.baseUrl().replace("http://", "ws://") + "/v1/streams/str_mini/ws";
-        var created = new Protocol.CreateStreamResponse("str_mini", ws, "tok", 1);
-        var questions = java.util.List.of(Protocol.Question.yesNo("door", "is it open?"));
+        var created = new ai.respan.span03.Protocol.CreateStreamResponse("str_mini", ws, "tok", 1);
+        var questions = java.util.List.of(ai.respan.span03.Protocol.Question.yesNo("door", "is it open?"));
         var engine = new FilterEngine(questions, java.util.Map.of());
-        return OpenWatchStream.start(client, java.net.http.HttpClient.newHttpClient(), created, questions, engine, attachment);
+        return SpanStream.start(client, java.net.http.HttpClient.newHttpClient(), created, questions, engine, attachment);
     }
 
     @Test
@@ -528,7 +533,7 @@ class OpenWatchTest {
         try (var server = new MiniWsServer(1, (index, in, out) -> {
             MiniWsServer.sendWsText(out, "{\"type\":\"ack\",\"seq\":0}");
             MiniWsServer.serveEchoResults(in, out);
-        }); var client = new OpenWatchClient("test-key", server.baseUrl());
+        }); var client = new SpanClient("test-key", server.baseUrl());
              var stream = startWithStalledSocket(client, socket, listener)) {
             stream.sendVp9(Vp9Fixtures.syntheticKeyframe(640, 360, new byte[]{1}));
             assertEquals(0, stream.receiveResult(3000).orElseThrow().seq());
@@ -542,11 +547,11 @@ class OpenWatchTest {
         var listener = new WebSocketTransport.StreamListener();
         listener.onText(socket, "{\"type\":\"ended\"}", true);
         try (var server = new MiniWsServer(1, (index, in, out) -> {});
-             var client = new OpenWatchClient("test-key", server.baseUrl());
+             var client = new SpanClient("test-key", server.baseUrl());
              var stream = startWithStalledSocket(client, socket, listener)) {
             assertTrue(stream.receiveResult(500).isEmpty());
             assertTrue(stream.receiveEvent(500).isEmpty());
-            assertEquals(OpenWatchStream.State.CLOSED, stream.state());
+            assertEquals(SpanStream.State.CLOSED, stream.state());
         }
         assertTrue(socket.closeSent.get());
     }
@@ -557,11 +562,11 @@ class OpenWatchTest {
         var listener = new WebSocketTransport.StreamListener();
         listener.onText(socket, "{bad json", true);
         try (var server = new MiniWsServer(1, (index, in, out) -> {});
-             var client = new OpenWatchClient("test-key", server.baseUrl());
+             var client = new SpanClient("test-key", server.baseUrl());
              var stream = startWithStalledSocket(client, socket, listener)) {
-            var error = assertThrows(OpenWatchException.class, () -> stream.receiveResult(500));
-            assertEquals(OpenWatchException.ErrorCode.PROTOCOL, error.code());
-            assertEquals(OpenWatchStream.State.FAILED, stream.state());
+            var error = assertThrows(SpanException.class, () -> stream.receiveResult(500));
+            assertEquals(SpanException.ErrorCode.PROTOCOL, error.code());
+            assertEquals(SpanStream.State.FAILED, stream.state());
             assertTrue(socket.aborted.get());
         }
     }

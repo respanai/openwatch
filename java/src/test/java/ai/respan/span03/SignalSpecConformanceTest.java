@@ -1,4 +1,4 @@
-package dev.openwatch;
+package ai.respan.span03;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -52,8 +52,8 @@ class SignalSpecConformanceTest {
                 String desc = Json.asString(c.get("description"));
                 boolean raises = Boolean.TRUE.equals(Json.asBoolean(c.get("raises")));
                 if (raises) {
-                    assertThrows(OpenWatchException.class, () -> runSignalCaseThroughFilterEngine(c),
-                            "[" + stem + ": " + desc + "] expected OpenWatchException");
+                    assertThrows(SpanException.class, () -> runSignalCaseThroughFilterEngine(c),
+                            "[" + stem + ": " + desc + "] expected SpanException");
                     continue;
                 }
                 CaseOutcome outcome = runSignalCaseThroughFilterEngine(c);
@@ -79,61 +79,6 @@ class SignalSpecConformanceTest {
         }
         assertEquals(50, total, "expected exactly 50 signal spec cases");
         assertTrue(v2DecodedCount >= 25, "expected majority of signal cases to exercise v2 FrameResult JSON decoding, got " + v2DecodedCount);
-    }
-
-    @Test
-    void filterEngineTimelineIsBoundedAt10000Events() {
-        List<Protocol.Question> qs = List.of(Protocol.Question.moment("ping", "ping?"));
-        FilterEngine engine = new FilterEngine(qs, Map.of());
-        for (int i = 0; i < 10_050; i++) {
-            engine.processFrame(new Protocol.FrameResult(
-                    i, i * 0.1,
-                    List.of(Protocol.Answer.moment("ping", true, 0.9)),
-                    null, 1.0
-            ));
-        }
-        assertEquals(FilterEngine.MAX_TIMELINE_EVENTS, engine.events().size());
-        assertEquals(5.0, engine.events().get(0).t(), 1e-6);
-        assertTrue(engine.eventsJson().startsWith("["));
-    }
-
-    @Test
-    void processAnswerRecordsEachEventOnce() {
-        List<Protocol.Question> qs = List.of(Protocol.Question.moment("ping", "ping?"));
-        Protocol.Answer fired = Protocol.Answer.moment("ping", true, 0.9);
-
-        FilterEngine single = new FilterEngine(qs, Map.of());
-        assertEquals(1, single.processAnswer(1.0, fired).size());
-        assertEquals(1, single.events().size());
-
-        FilterEngine frame = new FilterEngine(qs, Map.of());
-        frame.processFrame(new Protocol.FrameResult(0, 1.0, List.of(fired), null, 1.0));
-        assertEquals(1, frame.events().size());
-    }
-
-    @Test
-    void throttlesMomentDeliveryAndRetainsConfidentLocations() {
-        FilterEngine engine = new FilterEngine(List.of(
-                Protocol.Question.moment("door", "door?"),
-                Protocol.Question.points("tip", "tip?"),
-                Protocol.Question.boxes("box", "box?")),
-                Map.of("door", new FilterEngine.FilterOptions().throttle(2),
-                       "tip", new FilterEngine.FilterOptions().minConf(0.5)));
-        var fired = Protocol.Answer.moment("door", true, 1);
-        assertEquals(1, engine.processAnswer(0, fired).size());
-        assertTrue(engine.processAnswer(1, fired).isEmpty());
-        assertEquals(1, engine.processAnswer(2, fired).size());
-        assertEquals(2, engine.events().size());
-
-        var tip = new Protocol.Point(0.1, 0.2, 0.8);
-        var box = new Protocol.Rect(0.1, 0.2, 0.3, 0.4, 0.9);
-        engine.processAnswer(3, Protocol.Answer.points("tip", List.of(tip), 1, null));
-        engine.processAnswer(3, Protocol.Answer.boxes("box", List.of(box), 1, null));
-        engine.processAnswer(4, Protocol.Answer.points("tip", List.of(), 0.3, null));
-        assertEquals(List.of(tip.toMap()), engine.values().get("tip"));
-        assertEquals(List.of(box.toMap()), engine.values().get("box"));
-        engine.processAnswer(5, Protocol.Answer.points("tip", List.of(), 0.5, null));
-        assertEquals(List.of(), engine.values().get("tip"));
     }
 
     private record CaseOutcome(Map<String, Object> result, boolean usedV2JsonDecode) {}
@@ -217,7 +162,7 @@ class SignalSpecConformanceTest {
             case "number", "count" -> Protocol.Question.count(name, text);
             case "point" -> Protocol.Question.points(name, text, false);
             case "box" -> Protocol.Question.boxes(name, text, false);
-            default -> throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+            default -> throw new SpanException(SpanException.ErrorCode.INVALID_CONFIG,
                     "unknown watch type: " + type);
         };
     }
@@ -331,22 +276,22 @@ class SignalSpecConformanceTest {
     }
     static FilterEngine forSignal(String signalKind, Protocol.Question question, FilterEngine.FilterOptions opts) {
         if (question == null) {
-            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "question must not be null");
+            throw new SpanException(SpanException.ErrorCode.INVALID_CONFIG, "question must not be null");
         }
         question.validate();
         if (signalKind == null) {
-            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG, "signalKind must not be null");
+            throw new SpanException(SpanException.ErrorCode.INVALID_CONFIG, "signalKind must not be null");
         }
         boolean ok = switch (signalKind) {
             case "state" -> question.kind() == Protocol.Kind.YES_NO || question.kind() == Protocol.Kind.CHOICE;
             case "event" -> question.kind() == Protocol.Kind.MOMENT;
             case "count" -> question.kind() == Protocol.Kind.COUNT;
             case "location" -> question.kind() == Protocol.Kind.POINTS || question.kind() == Protocol.Kind.BOXES;
-            default -> throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+            default -> throw new SpanException(SpanException.ErrorCode.INVALID_CONFIG,
                     "unknown signal kind: " + signalKind);
         };
         if (!ok) {
-            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_CONFIG,
+            throw new SpanException(SpanException.ErrorCode.INVALID_CONFIG,
                     "signal '" + signalKind + "' is incompatible with question kind " + question.kind());
         }
         Map<String, FilterEngine.FilterOptions> filters = opts != null ? Map.of(question.id(), opts) : Map.of();

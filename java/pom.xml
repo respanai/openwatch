@@ -53,8 +53,12 @@
         <junit.version>5.11.4</junit.version>
     </properties>
 
-    <!-- Zero external runtime dependencies: test-scoped JUnit 5 only. -->
     <dependencies>
+        <dependency>
+            <groupId>ai.respan</groupId>
+            <artifactId>respan</artifactId>
+            <version>0.1.0-alpha.4</version>
+        </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

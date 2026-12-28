@@ -1,4 +1,9 @@
-package dev.openwatch;
+package ai.respan.span03;
+
+import dev.openwatch.OpenWatchClient;
+import dev.openwatch.OpenWatchException;
+import dev.openwatch.OpenWatchStream;
+import dev.openwatch.Protocol;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -123,9 +128,9 @@ class ProtocolSpecConformanceTest {
                 assertEquals(Json.asInt(c.get("height")), info.height(), desc + ": height");
                 assertEquals(info.isKeyframe(), Vp9.isKeyframe(bytes), desc + ": isKeyframe helper");
             } else {
-                OpenWatchException ex = assertThrows(OpenWatchException.class, () -> Vp9.parseHeader(bytes),
+                SpanException ex = assertThrows(SpanException.class, () -> Vp9.parseHeader(bytes),
                         desc + ": expected INVALID_VP9");
-                assertEquals(OpenWatchException.ErrorCode.INVALID_VP9, ex.code(), desc);
+                assertEquals(SpanException.ErrorCode.INVALID_VP9, ex.code(), desc);
             }
         }
 
@@ -149,9 +154,9 @@ class ProtocolSpecConformanceTest {
             Map<String, Object> c = Json.asMap(item);
             String desc = Json.asString(c.get("description"));
             byte[] wire = TestSupport.fromHex(Json.asString(c.get("wire_hex")));
-            OpenWatchException ex = assertThrows(OpenWatchException.class, () -> Vp9Fixtures.decodeV2Frame(wire),
+            SpanException ex = assertThrows(SpanException.class, () -> Vp9Fixtures.decodeV2Frame(wire),
                     desc + ": expected INVALID_VP9");
-            assertEquals(OpenWatchException.ErrorCode.INVALID_VP9, ex.code(), desc);
+            assertEquals(SpanException.ErrorCode.INVALID_VP9, ex.code(), desc);
         }
 
         byte[] kf = Vp9Fixtures.syntheticKeyframe(1280, 720, new byte[]{1, 2, 3});
@@ -193,8 +198,8 @@ class ProtocolSpecConformanceTest {
                     case "push_keyframe" -> assertEquals(Json.asLong(step.get("expect_seq")), buf.push(kf), desc);
                     case "push_delta" -> {
                         if (Boolean.TRUE.equals(Json.asBoolean(step.get("expect_error")))) {
-                            OpenWatchException ex = assertThrows(OpenWatchException.class, () -> buf.push(delta), desc);
-                            assertEquals(OpenWatchException.ErrorCode.INVALID_VP9, ex.code(), desc);
+                            SpanException ex = assertThrows(SpanException.class, () -> buf.push(delta), desc);
+                            assertEquals(SpanException.ErrorCode.INVALID_VP9, ex.code(), desc);
                         } else {
                             assertEquals(Json.asLong(step.get("expect_seq")), buf.push(delta), desc);
                         }
@@ -207,8 +212,8 @@ class ProtocolSpecConformanceTest {
                     case "resume", "frames_from" -> {
                         long seq = Json.asLong(step.get("seq"));
                         if (Boolean.TRUE.equals(Json.asBoolean(step.get("expect_error")))) {
-                            var gap = assertThrows(OpenWatchException.class, () -> buf.resume(seq));
-                            assertEquals(OpenWatchException.ErrorCode.TRANSPORT, gap.code());
+                            var gap = assertThrows(SpanException.class, () -> buf.resume(seq));
+                            assertEquals(SpanException.ErrorCode.TRANSPORT, gap.code());
                             continue;
                         }
                         var frames = op.equals("resume") ? buf.resume(seq) : buf.framesFrom(seq);
@@ -303,16 +308,16 @@ class ProtocolSpecConformanceTest {
 
         Map<String, Object> timeouts = Json.asMap(root.get("timeouts_s"));
         assertEquals(Json.asLong(timeouts.get("http_request")), OpenWatchClient.HTTP_REQUEST_TIMEOUT.toSeconds(), "http_request timeout");
-        assertEquals(Json.asLong(timeouts.get("ws_connect")), OpenWatchClient.WS_CONNECT_TIMEOUT.toSeconds(), "ws_connect timeout");
-        assertEquals(Json.asLong(timeouts.get("end_drain")), OpenWatchStream.END_DRAIN_TIMEOUT_SECONDS, "end_drain timeout");
-        assertEquals(Json.asLong(timeouts.get("ack_interval")), OpenWatchStream.ACK_INTERVAL_SECONDS, "ack_interval timeout");
+        assertEquals(Json.asLong(timeouts.get("ws_connect")), SpanClient.WS_CONNECT_TIMEOUT.toSeconds(), "ws_connect timeout");
+        assertEquals(Json.asLong(timeouts.get("end_drain")), SpanStream.END_DRAIN_TIMEOUT_SECONDS, "end_drain timeout");
+        assertEquals(Json.asLong(timeouts.get("ack_interval")), SpanStream.ACK_INTERVAL_SECONDS, "ack_interval timeout");
         assertEquals(Json.asLong(timeouts.get("default_hold_seconds")), Protocol.DEFAULT_HOLD_SECONDS, "default_hold_seconds");
 
         Map<String, Object> limits = Json.asMap(root.get("limits"));
-        assertEquals(Json.asInt(limits.get("max_result_queue")), OpenWatchStream.MAX_RESULT_QUEUE, "max_result_queue");
-        assertEquals(Json.asInt(limits.get("max_event_queue")), OpenWatchStream.MAX_EVENT_QUEUE, "max_event_queue");
-        assertEquals(Json.asInt(limits.get("ack_every_results")), OpenWatchStream.ACK_EVERY_RESULTS);
-        assertEquals(Json.asInt(limits.get("max_outbound_queue")), OpenWatchStream.MAX_OUTBOUND_QUEUE, "max_outbound_queue");
+        assertEquals(Json.asInt(limits.get("max_result_queue")), SpanStream.MAX_RESULT_QUEUE, "max_result_queue");
+        assertEquals(Json.asInt(limits.get("max_event_queue")), SpanStream.MAX_EVENT_QUEUE, "max_event_queue");
+        assertEquals(Json.asInt(limits.get("ack_every_results")), SpanStream.ACK_EVERY_RESULTS);
+        assertEquals(Json.asInt(limits.get("max_outbound_queue")), SpanStream.MAX_OUTBOUND_QUEUE, "max_outbound_queue");
 
         List<Long> retryStatuses = TestSupport.toLongList(Json.asList(root.get("http_retry_statuses")));
         List<Long> actualRetryStatuses = new ArrayList<>();

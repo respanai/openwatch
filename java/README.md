@@ -1,6 +1,6 @@
 # OpenWatch Java SDK
 
-Java 17 SDK for Span-03, Respan's real-time video understanding model. The JDK handles HTTP and WebSocket connections. RTSP capture and optional local VP9 encoding use a separate native worker process.
+Java 17 SDK for Span-03, Respan's real-time video understanding model. The `dev.openwatch` API delegates HTTP, WebSocket connections and signal processing to the Respan Java SDK, which Maven installs automatically. RTSP capture and optional local VP9 encoding use a separate native worker process.
 
 > **Status:** alpha pre-release (`0.1.0-alpha.10`). The API is stabilizing.
 

@@ -1,4 +1,4 @@
-package dev.openwatch;
+package ai.respan.span03;
 
 import java.util.Arrays;
 
@@ -77,7 +77,7 @@ final class Vp9Fixtures {
     /** Decode the sequence, elapsed milliseconds and VP9 payload. */
     public static V2Frame decodeV2Frame(byte[] payload) {
         if (payload == null || payload.length <= Vp9.FRAME_HEADER_BYTES) {
-            throw new OpenWatchException(OpenWatchException.ErrorCode.INVALID_VP9, "binary frame too short");
+            throw new SpanException(SpanException.ErrorCode.INVALID_VP9, "binary frame too short");
         }
         java.nio.ByteBuffer header = java.nio.ByteBuffer.wrap(payload);
         byte[] vp9 = Arrays.copyOfRange(payload, Vp9.FRAME_HEADER_BYTES, payload.length);

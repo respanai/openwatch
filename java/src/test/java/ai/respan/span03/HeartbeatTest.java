@@ -1,4 +1,8 @@
-package dev.openwatch;
+package ai.respan.span03;
+
+import dev.openwatch.OpenWatchClient;
+import dev.openwatch.OpenWatchException;
+import dev.openwatch.Protocol;
 
 import java.lang.reflect.Proxy;
 import java.net.http.WebSocket;
@@ -45,7 +49,7 @@ class HeartbeatTest {
     @Test
     void urlErrorsOmitCredentials() {
         var base = assertThrows(OpenWatchException.class, () -> new OpenWatchClient("", "bad://marker-base"));
-        var scheme = assertThrows(OpenWatchException.class, () ->
+        var scheme = assertThrows(SpanException.class, () ->
                 WebSocketTransport.buildWsAttachUrl("https://example.invalid/?token=marker-query", "marker-token", 0, null, 0));
         var syntax = assertThrows(IllegalArgumentException.class, () ->
                 WebSocketTransport.connectAndAwaitAck(java.net.http.HttpClient.newHttpClient(),

@@ -1,4 +1,4 @@
-package dev.openwatch;
+package ai.respan.span03;
 
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -21,8 +21,8 @@ class InputWindowTest {
                 "{\"input_window\":33,\"input_window_bytes\":16777216}",
                 "{\"input_window\":8,\"input_window_bytes\":16777215}",
                 "{\"input_window\":8,\"input_window_bytes\":33554433}"}) {
-            var error = assertThrows(OpenWatchException.class, () -> InputWindow.negotiate(Json.parseObject(hello)));
-            assertEquals(OpenWatchException.ErrorCode.PROTOCOL, error.code());
+            var error = assertThrows(SpanException.class, () -> InputWindow.negotiate(Json.parseObject(hello)));
+            assertEquals(SpanException.ErrorCode.PROTOCOL, error.code());
         }
     }
 
@@ -40,7 +40,7 @@ class InputWindowTest {
         for (int i = 3; i < 10; i++) assertEquals(i, window.reserve(1));
         assertFalse(window.fits(1));
         for (Object bad : new Object[]{null, "3", 3.0, 1L, 2L, 11L})
-            assertThrows(OpenWatchException.class, () -> window.acknowledge(bad));
+            assertThrows(SpanException.class, () -> window.acknowledge(bad));
         window.acknowledge(10L);
         assertTrue(window.empty());
         assertTrue(window.fits(Watch.LIMIT));
