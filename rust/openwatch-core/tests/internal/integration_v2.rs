@@ -6,11 +6,8 @@ use std::time::Duration;
 mod mock;
 use crate::fixtures;
 use crate::{
-    parse_vp9_header,
-    replay_buffer::ReplayBuffer,
-    vp9::{decode_v2_frame, encode_v2_frame},
-    Answer, DebounceSpec, FilterEngine, FilterOptions, FrameResult, Kind, OpenWatchClient,
-    Question, StreamConfig, StreamEvent, Value,
+    parse_vp9_header, wire::decode_v2_frame, Answer, DebounceSpec, FilterEngine, FilterOptions,
+    FrameResult, Kind, OpenWatchClient, Question, StreamConfig, StreamEvent, Value,
 };
 use fixtures::{synthetic_vp9_delta, synthetic_vp9_keyframe};
 use mock::{MockV2Options, MockV2Server};
@@ -38,6 +35,7 @@ fn base_url_precedence() {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
         cmd.args(["--exact", "integration_v2::base_url_precedence"])
             .env_remove("OPENWATCH_BASE_URL")
+            .env("RESPAN_GATEWAY_URL", "https://independent.example")
             .env("SPAN03_BASE_URL", "https://legacy.example")
             .env("OPENWATCH_TEST_EXPECTED_URL", expected);
         if let Some(value) = env {
@@ -116,40 +114,6 @@ fn parses_real_ffmpeg_libvpx_vp9_frames() {
 
     let second = parse_vp9_header(&frames[1]).expect("parse real VP9 delta frame");
     assert!(!second.is_keyframe, "frame 1 should be a VP9 delta frame");
-}
-
-#[test]
-fn v2_frame_encoding_and_replay_buffer_keyframe_alignment() {
-    let kf = synthetic_vp9_keyframe(640, 360, &[1, 2, 3]);
-    let delta = synthetic_vp9_delta(&[4, 5]);
-
-    let encoded = encode_v2_frame(42, &kf).unwrap();
-    let crate::V2Frame {
-        seq, vp9: payload, ..
-    } = decode_v2_frame(&encoded).unwrap();
-    assert_eq!(seq, 42);
-    assert_eq!(payload, kf.as_slice());
-
-    let mut buf = ReplayBuffer::with_defaults();
-    // Reject non-keyframe at seq 0.
-    assert!(buf.push(delta.clone()).is_err());
-
-    // Push GOP 0: [0(K), 1(D), 2(D)] and GOP 1: [3(K), 4(D)].
-    assert_eq!(buf.push(kf.clone()).unwrap(), 0);
-    assert_eq!(buf.push(delta.clone()).unwrap(), 1);
-    assert_eq!(buf.push(delta.clone()).unwrap(), 2);
-    assert_eq!(buf.push(kf.clone()).unwrap(), 3);
-    assert_eq!(buf.push(delta.clone()).unwrap(), 4);
-
-    // Asking for replay from seq=2 snaps back to keyframe seq=0!
-    let replay_from_2: Vec<u64> = buf.frames_from(2).into_iter().map(|f| f.seq).collect();
-    assert_eq!(replay_from_2, vec![0, 1, 2, 3, 4]);
-
-    // Server ack at seq=3 trims GOP 0 cleanly.
-    buf.apply_server_ack(3);
-    assert_eq!(buf.len(), 2);
-    let replay_from_4: Vec<u64> = buf.frames_from(4).into_iter().map(|f| f.seq).collect();
-    assert_eq!(replay_from_4, vec![3, 4]);
 }
 
 #[test]

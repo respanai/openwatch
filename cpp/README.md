@@ -19,6 +19,8 @@ target_link_libraries(my_app PRIVATE openwatch::openwatch)
 
 ## Build from source
 
+The source build fetches a checksum-pinned Respan C++ SDK for Span-03. To supply that dependency locally, set `-DFETCHCONTENT_SOURCE_DIR_RESPAN=/path/to/unpacked/respan-cpp`. The installed `openwatch::openwatch` target includes the required Respan library and headers.
+
 ```bash
 cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release
 cmake --build cpp/build -j

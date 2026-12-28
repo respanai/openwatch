@@ -11,6 +11,8 @@ cargo add openwatch@=0.1.0-alpha.10
 cargo add tokio --features full
 ```
 
+The source crate delegates Span-03 to `respanai`. OpenWatch re-exports the same question, result, error and stream types. Keep using `OpenWatchClient` and `OPENWATCH_BASE_URL` for OpenWatch configuration.
+
 ## Ask a question
 
 ```rust

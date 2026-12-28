@@ -757,24 +757,15 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 name = "openwatch"
 version = "0.1.0-alpha.11"
 dependencies = [
- "base64 0.22.1",
- "bytes",
- "dirs",
  "futures-util",
- "m3u8-rs",
- "mime",
- "multer",
  "reqwest",
+ "respanai",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
- "thiserror",
  "tokio",
  "tokio-tungstenite",
- "tokio-util",
  "url",
- "zip",
 ]
 
 [[package]]
@@ -1035,6 +1026,32 @@ dependencies = [
  "wasm-streams",
  "web-sys",
  "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "respanai"
+version = "0.1.0-alpha.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72e6b4561ac744c635685b77a7d9363ffee8d9fc7e2ea3986fa11b8f81813f74"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "dirs",
+ "futures-util",
+ "m3u8-rs",
+ "mime",
+ "multer",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "url",
+ "zip",
 ]
 
 [[package]]
