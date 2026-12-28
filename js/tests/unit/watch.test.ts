@@ -86,7 +86,7 @@ it("does not follow gateway redirects or send gateway credentials to a source", 
       expect(new Headers(init.headers).has("authorization")).toBe(false);
       return new Response(file, { headers: { "content-length": String(file.size) } });
     }
-    expect(url.startsWith("https://gateway.example/v1/videos?")).toBe(true);
+    expect(url.startsWith("https://gateway.example/v1/streams/videos?")).toBe(true);
     expect(init.redirect).toBe("manual");
     return Response.redirect("https://other.example/", 307);
   });
@@ -146,17 +146,17 @@ it("retries only a failed multipart part and reports a failed job", async () => 
     const path = new URL(url).pathname;
     calls.push(path);
     switch (path) {
-      case "/v1/videos":
+      case "/v1/streams/videos":
         return new Response(null, { status: 413 });
-      case "/v1/videos/uploads":
+      case "/v1/streams/videos/uploads":
         return Response.json({ id: "job", min_part_bytes: 5242880, max_parts: 10000 });
-      case "/v1/videos/uploads/job/parts/1":
+      case "/v1/streams/videos/uploads/job/parts/1":
         expect(init.body).toBeInstanceOf(Blob);
         if (++puts === 1) return Response.json({ error: "part_failed" }, { status: 400 });
         return Response.json({ part: 1 });
-      case "/v1/videos/uploads/job:complete":
+      case "/v1/streams/videos/uploads/job:complete":
         return Response.json({ id: "job", status: "processing" });
-      case "/v1/videos/job":
+      case "/v1/streams/videos/job":
         return Response.json({ status: "failed", error: "transcode error" });
       default:
         throw new Error("unexpected request");

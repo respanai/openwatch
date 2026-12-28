@@ -274,7 +274,7 @@ impl OpenWatchClient {
         query: &str,
     ) -> Result<Response> {
         let mut request = http
-            .post(format!("{}/v1/videos?{query}", self.base_url))
+            .post(format!("{}/v1/streams/videos?{query}", self.base_url))
             .header("Content-Length", size)
             .header("Content-Type", "application/octet-stream")
             .body(reqwest::Body::wrap_stream(ReaderStream::new(source)));
