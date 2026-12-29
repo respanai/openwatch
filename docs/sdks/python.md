@@ -1,14 +1,14 @@
 # OpenWatch for Python
 
-Use Python 3.11 or newer. Set `RESPAN_API_KEY` on the server.
+Use Python 3.11–3.14. Set `RESPAN_API_KEY` on the server.
 
 ```sh
-python -m pip install "openwatch==0.1.0a10"
+python -m pip install "openwatch==0.1.0a12"
 ```
 
 ## Watch a video
 
-Save a clip as `wildlife.mp4`. The SDK uploads the original file and yields the elapsed time in seconds and answers for each processed frame.
+Save the [sample clip](https://www.respan.ai/blog/span-03-feed.mp4) as `wildlife.mp4`. The SDK uploads the original file and yields the elapsed time in seconds and answers for each processed frame.
 
 ```python
 from openwatch import OpenWatch
@@ -18,7 +18,7 @@ with OpenWatch() as client:
         print(result.t, result.answers)
 ```
 
-A string asks a yes/no question. For several questions, pass a list of dictionaries with distinct IDs. Here the two counts come from the same frame of `traffic.mp4`. The `question` field tells you which count is which.
+A string asks a yes/no question. For several questions, pass a list of dictionaries with distinct IDs. Here the two counts come from each frame of `wildlife.mp4`. The `question` field tells you which count is which.
 
 ```python
 from openwatch import OpenWatch
@@ -29,7 +29,7 @@ questions = [
 ]
 
 with OpenWatch() as client:
-    for result in client.watch("traffic.mp4", questions):
+    for result in client.watch("wildlife.mp4", questions):
         for answer in result.answers:
             print(result.t, answer["question"], answer["value"]["count"])
 ```
@@ -74,8 +74,8 @@ async def main():
 asyncio.run(main())
 ```
 
-Use Python 3.11 or newer. `await stream.send_vp9(packet, t_ms=731)` sends one raw VP9 frame. `async for result in stream.results()` consumes responses continuously. The default stream returns raw results only. To read changes with `stream.events()`, include the question ID in `filters` when connecting. Set `OpenWatch(base_url=...)` to override the environment.
+`await stream.send_vp9(packet, t_ms=731)` sends one raw VP9 frame. `async for result in stream.results()` consumes responses continuously. The default stream returns raw results only. To read changes with `stream.events()`, include the question ID in `filters` when connecting. Set `OpenWatch(base_url=...)` to override the environment.
 
 The API root defaults to `https://gateway.respan.ai`. Set `OPENWATCH_BASE_URL` to use another gateway. Omit `/v1` from the base URL.
 
-See [local VP9 capture](../guides/vp9-source.md), [filters](../concepts/filters.md) and the [migration guide](../quickstart.md#upgrading-to-alpha9).
+See [local VP9 capture](../guides/vp9-source.md), [filters](../concepts/filters.md) and the [migration guide](../quickstart.md#upgrading-to-alpha12).

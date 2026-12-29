@@ -1,14 +1,14 @@
 # OpenWatch for TypeScript
 
-Use Node.js 22.4 or newer with ES modules. Keep npm optional dependencies enabled for RTSP and local VP9. Set `RESPAN_API_KEY` on the server.
+Use Node.js 22.12 or newer with ES modules. Keep npm optional dependencies enabled for RTSP and local VP9. Set `RESPAN_API_KEY` on the server.
 
 ```sh
-npm install openwatch@0.1.0-alpha.10
+npm install openwatch@0.1.0-alpha.12
 ```
 
 ## Watch a video
 
-Save this example as `watch.mjs` alongside `doorway.mp4` and run `node watch.mjs`.
+Save this example as `watch.mjs` alongside the [sample clip](https://www.respan.ai/blog/span-03-feed.mp4) saved as `wildlife.mp4` and run `node watch.mjs`.
 
 A string asks a yes/no question. Each result includes the time `t` in seconds and the answers for that frame.
 
@@ -16,8 +16,7 @@ A string asks a yes/no question. Each result includes the time `t` in seconds an
 import { OpenWatch } from "openwatch";
 
 const client = new OpenWatch();
-const source = "doorway.mp4";
-for await (const result of client.watch(source, "Is anyone here?")) {
+for await (const result of client.watch("wildlife.mp4", "Is an animal visible?")) {
   console.log(result.t, result.answers);
 }
 ```
@@ -25,14 +24,19 @@ for await (const result of client.watch(source, "Is anyone here?")) {
 For several questions, pass an array of objects with distinct IDs. Here both questions ask for a count. Use `answer.question` to identify the count. Options such as `fps` go in the third argument.
 
 ```ts
-const results = client.watch("traffic.mp4", [
+import { OpenWatch } from "openwatch";
+
+const client = new OpenWatch();
+const results = client.watch("wildlife.mp4", [
   { id: "people", text: "How many people are visible?", type: "count" },
   { id: "cars", text: "How many cars are visible?", type: "count" },
 ], { fps: 4 });
 
 for await (const result of results) {
   for (const answer of result.answers ?? []) {
-    console.log(result.t, answer.question, answer.value.count);
+    if (answer.value && "count" in answer.value) {
+      console.log(result.t, answer.question, answer.value.count);
+    }
   }
 }
 ```
@@ -61,11 +65,11 @@ try {
 }
 ```
 
-Use Node.js 22.4 or newer. `stream.sendVp9(packet, 731)` sends one raw VP9 frame. The default stream returns raw results only. To read changes with `stream.events()`, include the question ID in `filters` when connecting. Set `new OpenWatch({ baseUrl })` to override the environment. In a browser, create streams through your authenticated application server and keep the API key there.
+`stream.sendVp9(packet, 731)` sends one raw VP9 frame. The default stream returns raw results only. To read changes with `stream.events()`, include the question ID in `filters` when connecting. Set `new OpenWatch({ baseUrl })` to override the environment. In a browser, create streams through your authenticated application server and keep the API key there.
 
 The API root defaults to `https://gateway.respan.ai`. Set `OPENWATCH_BASE_URL` to use another gateway. Omit `/v1` from the base URL.
 
-See [local VP9 capture](../guides/vp9-source.md), [filters](../concepts/filters.md) and the [migration guide](../quickstart.md#upgrading-to-alpha9).
+See [local VP9 capture](../guides/vp9-source.md), [filters](../concepts/filters.md) and the [migration guide](../quickstart.md#upgrading-to-alpha12).
 
 ### Reading events on long streams
 

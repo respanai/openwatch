@@ -4,7 +4,7 @@ All six SDKs use [protocol v2](spec.md). The HTTP API path remains `/v1/streams`
 
 ## Source selection
 
-In alpha.10, `watch()` opens the source locally. Files use `/v1/streams/videos` (from alpha.12; earlier releases use `/v1/videos`, which stays served) with multipart upload for large inputs. Images and local VP9 use the stream API. [Compressed live sources](../../spec/ingress-forwarding.md) require the gateway to confirm the encoding and advertise the packet and byte limits. The SDK pipelines data within those limits and advances the window on cumulative acknowledgements.
+`watch()` opens the source locally. OpenWatch alpha.12 delegates uploads to Respan at `/v1/streams/videos`. This path covers single requests, multipart uploads, job status and results. Earlier releases use `/v1/videos`. If you run a proxy, allow both paths while upgrading. Keep the gateway base URL unchanged. Images and local VP9 use the stream API. [Compressed live sources](../../spec/ingress-forwarding.md) require the gateway to confirm the encoding and advertise the packet and byte limits. The SDK pipelines data within those limits and advances the window on cumulative acknowledgements.
 
 ## Sending
 
@@ -37,16 +37,22 @@ Closing drains the stream, finishes active states and requests deletion. Check t
 
 ## Where to make a change
 
-The public clients compose the following modules. Paths are relative to each SDK's source directory.
+### Respan adapters
 
-| SDK | Wire format and validation | VP9 and replay | Connection and delivery | Filters and timeline |
-| --- | --- | --- | --- | --- |
-| Python | `protocol.py`, `errors.py` | `send_log.py`, `vp9.py`, `ffmpeg.py`, `media.py` | `api.py`, `_websocket.py`, `transport.py`, `stream.py`, `_delivery.py` | `answer.py`, `filters.py`, `signals/`, `timeline.py` |
-| TypeScript | `protocol.ts`, `error.ts` | `internal/send-log.ts`, `vp9.ts`, `webcodecs.ts`, `node.ts` | `api.ts`, `transport.ts`, `stream.ts`, `queue.ts` | `filters.ts`, `signals/`, `timeline.ts` |
-| Go | `protocol.go`, `errors.go`, `close_codes.go` | `send_log.go`, `vp9.go`, `replay_buffer.go` | `client.go`, `transport.go`, `stream.go`, `worker.go`, `reconnect.go`, `queue.go` | `engine.go`, `state.go` |
-| Java | `Protocol.java`, `ServerMessage.java`, `OpenWatchException.java` | `SendLog.java`, `Vp9.java`, `ReplayBuffer.java` | `OpenWatchClient.java`, `WebSocketTransport.java`, `ReconnectWindow.java`, `OpenWatchStream.java`, `DeliveryQueue.java` | `FilterEngine.java` |
-| Rust | `protocol.rs`, `error.rs` | `client/send_log.rs`, `vp9.rs`, `replay_buffer.rs` | `client.rs`, `client/{transport,reconnect,queue,delivery}.rs` | `engine.rs` |
-| C++ | `protocol.cpp`, `error.hpp` | `send_log.hpp`, `vp9.cpp`, `replay_buffer.cpp` | `http.cpp`, `client.cpp`, `reconnect_window.hpp`, `transport.hpp`, `delivery_queue.hpp` | `engine.cpp`, `filter_core.hpp` |
+OpenWatch alpha.12 uses the [Respan SDKs](https://github.com/respanai/respan) for Span-03. Application code keeps its OpenWatch imports and calls. Respan handles requests, media inputs, WebSocket acknowledgements, replay, filtering and result delivery. OpenWatch Media still provides the local worker. If you only need the model API, see the [Respan SDK guides](https://www.respan.ai/docs/span-03/sdks).
+
+To work on the adapters, clone the OpenWatch repository. Run these commands from the repository root unless noted.
+
+| SDK | Local development setup | OpenWatch entry point |
+|---|---|---|
+| Python | `python -m pip install -e ./python` in a virtual environment | [api.py](../../python/src/openwatch/api.py) |
+| TypeScript | `cd js && npm ci && npm run build`, then `npm install /absolute/path/to/openwatch/js` in the app | [index.ts](../../js/src/index.ts) |
+| Go | In the app, run `go mod edit -replace github.com/respanai/openwatch/go=/absolute/path/to/openwatch/go`, then `go mod tidy` | [openwatch.go](../../go/openwatch.go) |
+| Java | `mvn -f java/pom.xml install` with an isolated Maven repository | [OpenWatchClient.java](../../java/src/main/java/dev/openwatch/OpenWatchClient.java) |
+| Rust | In the app, run `cargo add --path /absolute/path/to/openwatch/rust/openwatch-core` | [lib.rs](../../rust/openwatch-core/src/lib.rs) |
+| C++ | Use `add_subdirectory(/absolute/path/to/openwatch/cpp openwatch)` and link `openwatch::openwatch` | [client.cpp](../../cpp/src/client.cpp) |
+
+OpenWatch keeps the [original gateway configuration](../quickstart.md#api-base-url). If you specify a worker path, `RESPAN_MEDIA_BIN` takes priority over `OPENWATCH_MEDIA_BIN` in alpha.12. Match errors by type and code. The underlying exception name in Python and TypeScript is `SpanError`, and Go error strings use the `span03` prefix.
 
 When changing a wire field, add a vector to [the shared protocol fixtures](../../spec/protocol/) and exercise both encoding and decoding. A new socket must acknowledge before replay begins. A repeated acknowledgement alone cannot renew the reconnect window. Keep expensive filter snapshots and timeline formatting outside the lock that protects outbound sequence numbers and replay state.
 

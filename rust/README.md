@@ -1,21 +1,35 @@
 # OpenWatch Rust SDK
 
-Install the alpha.10 crate and Tokio in your project.
+Install the alpha.12 crate and Tokio in your project.
 
 ```bash
-cargo add openwatch@=0.1.0-alpha.10
+cargo add openwatch@=0.1.0-alpha.12
 cargo add tokio --features macros,rt-multi-thread
 ```
 
 Start with the [Rust quickstart](../docs/quickstart.md#rust) to watch a file. See the [crate README](openwatch-core/README.md) for live sources, local VP9, image sequences and the lower-level stream API.
 
-## Ask a question
+OpenWatch alpha.12 uses the Respan SDK for Span-03 requests. The package manager resolves this dependency automatically. `watch()` uploads the original file to `/v1/streams/videos` by default. Set `RESPAN_API_KEY` on the server.
+
+## Ask questions with watch
+
+Save the [sample clip](https://www.respan.ai/blog/span-03-feed.mp4) as `wildlife.mp4` in your working directory.
 
 ```rust
-client.watch("entrance.mp4", "Is anyone here?", |r| {
-    println!("{} {:?}", r.t, r.answers);
-    true
-}).await?;
+use openwatch::{FrameResult, OpenWatchClient};
+
+#[tokio::main]
+async fn main() -> openwatch::Result<()> {
+    let key = std::env::var("RESPAN_API_KEY").unwrap_or_default();
+    let client = OpenWatchClient::new(key, None)?;
+    let source = "wildlife.mp4";
+    let on_result = |r: FrameResult| {
+        println!("{} {:?}", r.t, r.answers);
+        true
+    };
+    client.watch(source, "Is an animal visible?", on_result).await?;
+    Ok(())
+}
 ```
 
-A string asks a yes/no question. You can also pass `openwatch::Question::count("How many people?")` or a vector of questions.
+[Full Rust guide](https://openwatch.dev/docs/sdks/rust/) · [Multiple questions](https://openwatch.dev/docs/quickstart/#ask-several-questions-at-once) · [Media setup](https://openwatch.dev/docs/guides/vp9-source/) · [Migration guide](https://openwatch.dev/docs/quickstart/#upgrading-to-alpha12)
