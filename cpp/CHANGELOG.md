@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Video files upload to `/v1/streams/videos` (and `/uploads`, `/{id}`, `/results`), the uploads' own path under the streams API, instead of `/v1/videos`, which the gateway shares with the OpenAI Videos API. Request and response shapes are unchanged; `/v1/videos` stays served for earlier releases.
+
 ## [0.1.0-alpha.11]
 
 - No changes. Version aligned with the Python and TypeScript fix release.

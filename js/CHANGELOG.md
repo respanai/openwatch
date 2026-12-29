@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 - OpenWatch now shares the Respan Span-03 client, streams, and errors. Keep catching `instanceof OpenWatchError` and checking `error.code`. The error name is now `SpanError`.
+- Video files upload to `/v1/streams/videos` (and `/uploads`, `/{id}`, `/results`), the uploads' own path under the streams API, instead of `/v1/videos`, which the gateway shares with the OpenAI Videos API. Request and response shapes are unchanged; `/v1/videos` stays served for earlier releases.
 
 ## [0.1.0-alpha.11]
 

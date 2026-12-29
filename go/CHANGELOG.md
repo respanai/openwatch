@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - OpenWatch now uses the Respan Span-03 client. Existing imports, options, and methods work unchanged. Use `errors.Is` and `errors.As` for error checks. Messages now use the `span03` prefix.
+- Video files upload to `/v1/streams/videos` (and `/uploads`, `/{id}`, `/results`), the uploads' own path under the streams API, instead of `/v1/videos`, which the gateway shares with the OpenAI Videos API. Request and response shapes are unchanged; `/v1/videos` stays served for earlier releases.
 
 ## [0.1.0-alpha.11]
 

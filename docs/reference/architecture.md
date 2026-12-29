@@ -4,7 +4,7 @@ All six SDKs use [protocol v2](spec.md). The HTTP API path remains `/v1/streams`
 
 ## Source selection
 
-In alpha.10, `watch()` opens the source locally. Files use `/v1/videos` with multipart upload for large inputs. Images and local VP9 use the stream API. [Compressed live sources](../../spec/ingress-forwarding.md) require the gateway to confirm the encoding and advertise the packet and byte limits. The SDK pipelines data within those limits and advances the window on cumulative acknowledgements.
+In alpha.10, `watch()` opens the source locally. Files use `/v1/streams/videos` (from alpha.12; earlier releases use `/v1/videos`, which stays served) with multipart upload for large inputs. Images and local VP9 use the stream API. [Compressed live sources](../../spec/ingress-forwarding.md) require the gateway to confirm the encoding and advertise the packet and byte limits. The SDK pipelines data within those limits and advances the window on cumulative acknowledgements.
 
 ## Sending
 

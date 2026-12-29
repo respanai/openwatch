@@ -338,7 +338,9 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pathname.startsWith("/source/")) return source(url, req, res);
-  if (pathname.startsWith("/v1/videos")) {
+  // Uploaded videos: the SDKs use /v1/streams/videos. The live API also keeps /v1/videos for
+  // older SDKs; this mock serves only the new path, so a test on the old one fails.
+  if (pathname === "/v1/streams/videos" || pathname.startsWith("/v1/streams/videos/")) {
     if (!hasBearerAuth(req)) return res.writeHead(401).end();
     try { return await video(url, req, res, buildAnswers); }
     catch { res.destroy(); return; }
