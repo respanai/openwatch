@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.18)
 project(openwatch_cpp VERSION 0.1.0 LANGUAGES CXX)
 # CMake package compatibility uses the numeric version. Preserve the full SDK tag at runtime.
-set(OPENWATCH_SDK_VERSION "${PROJECT_VERSION}-alpha.11")
+set(OPENWATCH_SDK_VERSION "${PROJECT_VERSION}-alpha.12")
 
 if(POLICY CMP0077)
     cmake_policy(SET CMP0077 NEW)
@@ -51,8 +51,8 @@ set(RESPAN_INSTALL_MEDIA OFF)
 if(POLICY CMP0135)
     cmake_policy(SET CMP0135 NEW)
 endif()
-set(_respan_version "0.1.0-alpha.4")
-set(_respan_sha256 "f969de8255b9f702c7a757c3b933f41ba429b05da73ac205e5adfd0902c853c6")
+set(_respan_version "0.1.0-alpha.5")
+set(_respan_sha256 "253beda49167fa1dd8164fc10ffaae1789e88816ab51b2bacd46d45b0c011f3f")
 FetchContent_Declare(respan
     URL "https://github.com/respanai/respan/releases/download/cpp-sdks/respan/v${_respan_version}/respan-cpp-${_respan_version}.tar.gz"
     URL_HASH SHA256=${_respan_sha256}

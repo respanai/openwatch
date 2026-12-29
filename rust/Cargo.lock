@@ -755,7 +755,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openwatch"
-version = "0.1.0-alpha.11"
+version = "0.1.0-alpha.12"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -1030,9 +1030,9 @@ dependencies = [
 
 [[package]]
 name = "respanai"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72e6b4561ac744c635685b77a7d9363ffee8d9fc7e2ea3986fa11b8f81813f74"
+checksum = "2da6f5b9105676690781e6d6196ae99ddb724fb35568d9b6a6036bd54f22ac58"
 dependencies = [
  "base64 0.22.1",
  "bytes",

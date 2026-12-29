@@ -24,8 +24,8 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "respan-ai[models]==4.3.3",
-    "openwatch-media==0.1.0a11",
+    "respan-ai[models]==4.3.4",
+    "openwatch-media==0.1.0a12",
 ]
 
 [project.optional-dependencies]

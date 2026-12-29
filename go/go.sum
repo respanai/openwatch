@@ -4,5 +4,5 @@ github.com/gorilla/websocket v1.5.3 h1:saDtZ6Pbx/0u+bgYQ3q96pZgCzfhKXGPqt7kZ72aN
 github.com/gorilla/websocket v1.5.3/go.mod h1:YR8l580nyteQvAITg2hZ9XVh4b55+EU/adAjf1fMHhE=
 github.com/matryer/is v1.4.1 h1:55ehd8zaGABKLXQUe2awZ99BD/PTc2ls+KV/dXphgEQ=
 github.com/matryer/is v1.4.1/go.mod h1:8I/i5uYgLzgsgEloJE1U6xx5HkBQpAZvepWuujKwMRU=
-github.com/respanai/respan/go-sdks/respan v0.1.0-alpha.5 h1:0Nxg/mW3LIPvKxxuOxkkjAoEvJGB+Qh8PeSYiI1I3To=
-github.com/respanai/respan/go-sdks/respan v0.1.0-alpha.5/go.mod h1:gosN1RBU/oBtUbCWWxnIzuDV8CQZnmv2ws1UJiF+vTQ=
+github.com/respanai/respan/go-sdks/respan v0.1.0-alpha.6 h1:Ke7+1MH6nmjAVaGFr/R/TZ3jEHQpTrKkR2VJzXQjBog=
+github.com/respanai/respan/go-sdks/respan v0.1.0-alpha.6/go.mod h1:gosN1RBU/oBtUbCWWxnIzuDV8CQZnmv2ws1UJiF+vTQ=

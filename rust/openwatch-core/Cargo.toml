@@ -16,7 +16,7 @@ categories = ["multimedia::video", "api-bindings"]
 include = ["src/**", "tests/internal/**", "tests/support/**", "tests/public_api.rs", "README.md", "LICENSE"]
 
 [dependencies]
-respan = { package = "respanai", version = "=0.1.0-alpha.4" }
+respan = { package = "respanai", version = "=0.1.0-alpha.5" }
 
 [dev-dependencies]
 futures-util = "0.3"
