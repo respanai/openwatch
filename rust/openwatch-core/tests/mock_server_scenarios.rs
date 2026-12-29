@@ -1509,19 +1509,32 @@ async fn watch_images() {
         b"RIFFxxxxWEBP",
         b"\x89PNG\r\n\x1a\n",
     ];
-    let count = std::cell::Cell::new(0);
-    let source = images.iter().enumerate().map(|(i, img)| {
-        assert_eq!(i, count.get());
-        img.to_vec()
-    });
+    for (question, expected) in [("sparse-watch", 1), ("silent-watch", 0)] {
+        let mut got = 0;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            client.watch_images(vec![b"BMFixture".to_vec(); 3], question, |r| {
+                assert_eq!(r.seq, 0);
+                assert_eq!(r.client_seq, Some(2));
+                got += 1;
+                true
+            }),
+        )
+        .await
+        .expect("sending stalled waiting for a result")
+        .unwrap();
+        assert_eq!(got, expected);
+    }
+    let source = images.iter().map(|img| img.to_vec());
+    let mut count = 0;
     client
         .watch_images(source, cfg.clone(), |_| {
-            count.set(count.get() + 1);
+            count += 1;
             true
         })
         .await
         .unwrap();
-    assert_eq!(count.get(), images.len());
+    assert_eq!(count, images.len());
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("animation.bin");
     std::fs::write(&file, images[0]).unwrap();

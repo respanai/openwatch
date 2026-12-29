@@ -9,8 +9,8 @@ import {
   type SignalEvent,
   type VerifierContext,
 } from "../../src/index.js";
-import { parseServerMessage, validateAndParseAnswer } from "../../src/protocol.js";
-import { BoundedQueue } from "../../src/queue.js";
+import { parseServerMessage, validateAndParseAnswer } from "@respan/respan/dist/span03/protocol.js";
+import { BoundedQueue } from "@respan/respan/dist/span03/queue.js";
 
 const context = {
   weight: "test",
@@ -575,4 +575,30 @@ it("records each verdict independently when the same object is reused", async ()
     source: "first",
     answer: "original",
   });
+});
+
+it("uses the OpenWatch key and endpoint independently of the Respan gateway environment", async () => {
+  vi.stubEnv("RESPAN_GATEWAY_URL", "https://other.example");
+  vi.stubEnv("RESPAN_API_KEY", undefined);
+  vi.stubEnv("SPAN03_API_KEY", undefined);
+  vi.stubEnv("OPENWATCH_BASE_URL", undefined);
+  vi.stubEnv("OPENWATCH_API_KEY", undefined);
+  expect(() => new OpenWatch()).toThrow("set RESPAN_API_KEY");
+  vi.stubEnv("OPENWATCH_API_KEY", "legacy");
+  const requests: Request[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    requests.push(new Request(url, init));
+    return Response.json({});
+  });
+  await new OpenWatch().getStream("s");
+  vi.stubEnv("OPENWATCH_BASE_URL", " https://proxy.example/ ");
+  await new OpenWatch().getStream("s");
+  expect(requests.map((r) => r.url)).toEqual([
+    "https://gateway.respan.ai/v1/streams/s",
+    "https://proxy.example/v1/streams/s",
+  ]);
+  expect(requests.map((r) => r.headers.get("authorization"))).toEqual([
+    "Bearer legacy",
+    "Bearer legacy",
+  ]);
 });

@@ -72,8 +72,8 @@ function(openwatch_install_media)
     if(NOT EXISTS "${payload}/${exe}")
         message(FATAL_ERROR "Missing ${payload}/${exe}")
     endif()
-    target_compile_definitions(openwatch PRIVATE
-        OPENWATCH_MEDIA_PATH="${CMAKE_INSTALL_FULL_BINDIR}/openwatch-media/${exe}")
+    target_compile_definitions(respan PRIVATE
+        RESPAN_MEDIA_PATH="${CMAKE_INSTALL_FULL_BINDIR}/openwatch-media/${exe}")
     add_custom_command(TARGET openwatch POST_BUILD COMMAND "${CMAKE_COMMAND}" -E
         copy_directory "${payload}" "$<TARGET_FILE_DIR:openwatch>/openwatch-media" VERBATIM)
     install(DIRECTORY "${payload}/" DESTINATION "${CMAKE_INSTALL_BINDIR}/openwatch-media"

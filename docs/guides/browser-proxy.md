@@ -1,6 +1,6 @@
 # Connect from a browser
 
-Keep `RESPAN_API_KEY` on your server. The proxy forwards authenticated stream creation, status, deletion and video upload requests. The browser uses the WebSocket URL and short-lived token returned by the gateway.
+Keep `RESPAN_API_KEY` on your server. The proxy forwards authenticated stream creation, status, deletion and video upload requests. Allow `/v1/streams/videos` and its subpaths for alpha.12 uploads. Older clients use `/v1/videos`. The browser uses the WebSocket URL and short-lived token returned by the gateway.
 
 ## Next.js route
 

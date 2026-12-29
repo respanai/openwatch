@@ -8,17 +8,17 @@ or upload the video. Browsers use [WebCodecs](local-vp9.md) instead.
 
 ## Install OpenWatch Media
 
-OpenWatch alpha.10 sets up the shared GStreamer worker for RTSP and local VP9. Uploading an original file or sending an encoded image does not start the worker.
+OpenWatch alpha.12 sets up the shared GStreamer worker for RTSP and local VP9. Uploading an original file or sending an encoded image does not start the worker.
 
 | Environment | How the worker is obtained |
 |---|---|
 | Python | Installing the SDK pulls the matching platform wheel. The old `[media]` extra remains compatible. |
 | Node.js | Installing the SDK pulls the loader and one optional platform dependency. Keep npm optional dependencies enabled. |
 | Browser | JPEG capture or WebCodecs in the browser. No worker executable is launched. |
-| Go, Java and Rust | The first capture requiring a worker can download the matching release ZIP and verify it against the release SHA256SUMS file before caching it. Set `OPENWATCH_MEDIA_OFFLINE=1` to disable downloads. |
+| Go, Java and Rust | The first capture requiring a worker can download the compatible alpha.11 ZIP pinned by Respan and verify it against the release SHA256SUMS file before caching it. Set `OPENWATCH_MEDIA_OFFLINE=1` to disable downloads. |
 | C++ | CMake downloads and verifies the release ZIP at configure time. Supply `-DOPENWATCH_MEDIA_DIR=/absolute/path/to/bin` for a local runtime or `-DOPENWATCH_INSTALL_MEDIA=OFF` to omit it. |
 
-For offline or source builds, set `OPENWATCH_MEDIA_BIN` to the absolute path to a compatible worker. Preserve the libraries and plugins alongside it. Use the [alpha.10 release assets](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.10) for your platform. Verify the ZIP against `SHA256SUMS` before extracting it. An older worker on `PATH` may lack RTSP forwarding.
+For offline or source builds, set `OPENWATCH_MEDIA_BIN` to the absolute path to a compatible worker. Preserve the libraries and plugins alongside it. Use the [alpha.12 release assets](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.12) for your platform. Verify the ZIP against `SHA256SUMS` before extracting it. An older worker on `PATH` may lack RTSP forwarding.
 
 | Platform | x64 | ARM64 |
 |---|---|---|
@@ -40,7 +40,7 @@ export OPENWATCH_MEDIA_BIN="/path/to/bin/openwatch-gst-vp9"
 $env:OPENWATCH_MEDIA_BIN = 'C:\OpenWatch\bin\openwatch-gst-vp9.exe'
 ```
 
-An explicit application override takes priority, followed by the environment variable.
+An explicit application override takes priority, followed by `RESPAN_MEDIA_BIN` and then `OPENWATCH_MEDIA_BIN`.
 Python and Node then look for the installed media package. Without the package
 the SDKs look on PATH. A Python installation can also provide the worker path
 to other SDKs with `openwatch-gst-vp9 --path`.
@@ -104,7 +104,7 @@ reconnect and replay logic is independent of camera recovery.
 ## Send frames to an existing stream
 
 The following examples assume an open v2 `stream` and a local file path or RTSP
-URL named `input`. The application can receive results concurrently as usual.
+URL named `input`. Read results concurrently. For prerecorded footage, supply the elapsed video time in milliseconds if you send faster than playback. The Rust example assumes a function returning `Result<(), Box<dyn std::error::Error>>` so it can propagate both I/O and SDK errors.
 
 ### Python
 

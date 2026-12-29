@@ -3,10 +3,8 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { describe, expect, it } from "vitest";
-import { StateStarted } from "../../src/index.js";
-import { OpenWatch } from "../../src/api.js";
-import { OpenWatchError } from "../../src/error.js";
-import { Vp9ReplayBuffer, encodeFrame, parseVp9Header } from "../../src/vp9.js";
+import { OpenWatch, OpenWatchError, StateStarted } from "../../src/index.js";
+import { Vp9ReplayBuffer, encodeFrame, parseVp9Header } from "@respan/respan/dist/span03/vp9.js";
 import { decodeFrame, syntheticVp9Delta, syntheticVp9Keyframe } from "../fakes/vp9.js";
 
 function sendWsFrame(socket: Duplex, opcode: number, payload: string | Buffer) {
@@ -391,7 +389,7 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
         stream.sendVp9(syntheticVp9Keyframe(640, 480));
         const started = Date.now();
         await expect(stream.receive(5000)).rejects.toMatchObject({
-          name: "OpenWatchError",
+          name: OpenWatchError.name,
           code: expectedAction,
         });
         // Must fail fast (well under hold_seconds=30s) and only reconnect once.
@@ -468,7 +466,7 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
         postKeys.length = 0;
         postStatuses = [status, 201];
         await expect(client.createStream(cfg)).rejects.toMatchObject({
-          name: "OpenWatchError",
+          name: OpenWatchError.name,
           status,
         });
         expect(postKeys.length).toBe(1);
@@ -506,7 +504,7 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
         client.createStream({
           questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
         }),
-      ).rejects.toMatchObject({ name: "OpenWatchError", code: "transport_error" });
+      ).rejects.toMatchObject({ name: OpenWatchError.name, code: "transport_error" });
       // Must fail fast after single timeout (no retry on POST timeout, body read aborted!).
       expect(Date.now() - started).toBeLessThan(1000);
     } finally {
@@ -597,7 +595,7 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
 
       stream.sendVp9(syntheticVp9Delta());
       await expect(stream.receive(3000)).rejects.toMatchObject({
-        name: "OpenWatchError",
+        name: OpenWatchError.name,
         code: "fatal_protocol",
       });
       await stream.close();
@@ -799,7 +797,7 @@ describe("Span-03 v2 VP9 framing, filters/events, and ingress image mode", () =>
 
       const started = Date.now();
       await expect(stream.receive(5000)).rejects.toMatchObject({
-        name: "OpenWatchError",
+        name: OpenWatchError.name,
         code: "fatal_auth",
         status: 401,
       });

@@ -316,6 +316,47 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		}
 	})
 
+	t.Run("watch_sparse_images", func(t *testing.T) {
+		for question, want := range map[string]int{"sparse-watch": 1, "silent-watch": 0} {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			sent, received := 0, 0
+			err := newClient(t).WatchImages(ctx, func() ([]byte, error) {
+				if sent == 3 {
+					return nil, io.EOF
+				}
+				sent++
+				return []byte("BMFixture"), nil
+			}, question, func(r *openwatch.FrameResult) error {
+				if r.Seq != 0 || r.ClientSeq == nil || *r.ClientSeq != 2 {
+					return errors.New("incorrect input mapping")
+				}
+				received++
+				return nil
+			})
+			cancel()
+			if err != nil || sent != 3 || received != want {
+				t.Fatalf("%s: sent %d, received %d: %v", question, sent, received, err)
+			}
+		}
+	})
+
+	t.Run("watch_stalled_mjpeg", func(t *testing.T) {
+		src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+			_, _ = io.WriteString(w, "--frame\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8\xfffixture\r\n--frame\r\n")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		}))
+		defer src.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		stop := errors.New("stop")
+		err := newClient(t).Watch(ctx, src.URL, "Here?", func(*openwatch.FrameResult) error { return stop })
+		if !errors.Is(err, stop) {
+			t.Fatalf("callback blocked by pending image read: %v", err)
+		}
+	})
+
 	t.Run("watch_images", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -324,9 +365,6 @@ func TestSharedMockServerScenarios(t *testing.T) {
 		images := []string{"GIF89aFixture", "BMFixture", "II*\x00Fixture", "MM\x00*Fixture", "\x00\x00\x00\x18ftypavif", "\x00\x00\x00\x18ftypheic", "RIFFxxxxWEBP", "\x89PNG\r\n\x1a\n"}
 		sent, received := 0, 0
 		err := c.WatchImages(ctx, func() ([]byte, error) {
-			if sent != received {
-				t.Fatal("requested another image before result")
-			}
 			if sent == len(images) {
 				return nil, io.EOF
 			}
@@ -1216,38 +1254,6 @@ func TestP6SendVP9DoesNotDropEncodedFrames(t *testing.T) {
 	// SendVP9 must NOT drop delta frame even though ShouldSend() is false.
 	if seq, err := stream.SendVP9(delta); err != nil || seq != 1 {
 		t.Fatalf("SendVP9(1) = (%d, %v), want (1, nil)", seq, err)
-	}
-}
-
-// TestP7ReplayBufferOversizedGOPEviction verifies that when a single GOP exceeds maxFrames,
-// eviction NEVER leaves a delta frame at head.
-func TestP7ReplayBufferOversizedGOPEviction(t *testing.T) {
-	buf := openwatch.NewReplayBuffer(1024*1024, 3)
-	kf := SyntheticVP9Keyframe(640, 360, []byte{1})
-	delta := SyntheticVP9Delta([]byte{2})
-
-	if seq, err := buf.Push(kf); err != nil || seq != 0 {
-		t.Fatalf("Push(kf 0) = (%d, %v)", seq, err)
-	}
-	for i := uint64(1); i <= 5; i++ {
-		if seq, err := buf.Push(delta); err != nil || seq != i {
-			t.Fatalf("Push(delta %d) = (%d, %v)", i, seq, err)
-		}
-		frames := buf.FramesFrom(0)
-		if len(frames) > 0 && !frames[0].IsKeyframe {
-			t.Fatalf("at seq %d: buffer head is delta frame seq=%d", i, frames[0].Seq)
-		}
-	}
-	// Pushing a new keyframe restores a decodable buffer starting at seq=6.
-	if seq, err := buf.Push(kf); err != nil || seq != 6 {
-		t.Fatalf("Push(kf 6) = (%d, %v)", seq, err)
-	}
-	if seq, err := buf.Push(delta); err != nil || seq != 7 {
-		t.Fatalf("Push(delta 7) = (%d, %v)", seq, err)
-	}
-	frames := buf.FramesFrom(0)
-	if len(frames) != 2 || !frames[0].IsKeyframe || frames[0].Seq != 6 || frames[1].Seq != 7 {
-		t.Fatalf("unexpected frames after recovery keyframe: %+v", frames)
 	}
 }
 

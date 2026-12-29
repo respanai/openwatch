@@ -2,9 +2,11 @@
 
 Ask Span-03 a yes/no question about a video, count objects or [choose another question type](concepts/watches.md). Each result includes the frame time in seconds and the answers for that frame. Filters are opt-in.
 
-[OpenWatch alpha.10](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.10) includes `watch()` and sets up OpenWatch Media automatically. The default gateway is `https://gateway.respan.ai`.
+[OpenWatch alpha.12](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.12) includes `watch()` and sets up OpenWatch Media automatically. The default gateway is `https://gateway.respan.ai`.
 
-Set `RESPAN_API_KEY` on your server. Save a clip as `wildlife.mp4`. The SDK sends the original file to the video upload endpoint. Use [local VP9](guides/vp9-source.md) to reduce upload bandwidth or to send a camera stream to a gateway that only accepts images and VP9.
+Set `RESPAN_API_KEY` on your server. Save the [sample clip](https://www.respan.ai/blog/span-03-feed.mp4) as `wildlife.mp4` in your working directory. The SDK sends the original file to the video upload endpoint. Use [local VP9](guides/vp9-source.md) to reduce upload bandwidth or to send a camera stream to a gateway that only accepts images and VP9.
+
+OpenWatch uses the [Respan SDKs](reference/architecture.md#respan-adapters) for Span-03 requests. File uploads use `/v1/streams/videos` in alpha.12. Keep using the same OpenWatch imports, `watch()` calls and gateway base URL.
 
 ## Ask one question
 
@@ -36,10 +38,10 @@ The optional [question helpers](concepts/watches.md) assign `q1`, `q2` and so on
 
 ## Python
 
-Use Python 3.11 or newer.
+Use Python 3.11–3.14.
 
 ```sh
-python -m pip install "openwatch==0.1.0a10"
+python -m pip install "openwatch==0.1.0a12"
 ```
 
 ```python
@@ -54,10 +56,10 @@ Use [`AsyncOpenWatch`](sdks/python.md#async-applications) for asynchronous appli
 
 ## TypeScript
 
-Use Node.js 22.4 or newer with ES modules. Keep npm optional dependencies enabled for camera support.
+Use Node.js 22.12 or newer with ES modules. Keep npm optional dependencies enabled for camera support.
 
 ```sh
-npm install openwatch@0.1.0-alpha.10
+npm install openwatch@0.1.0-alpha.12
 npm install -D tsx
 ```
 
@@ -76,58 +78,125 @@ In the browser, pass a playing video element, a canvas or a `MediaStream` to `cl
 
 ## Go, Java, Rust and C++
 
-Install the package for your language. See [media setup](guides/vp9-source.md#install-openwatch-media) for offline and development builds. These examples use an initialized client. Return `false` to stop early in Java, Rust and C++. In Go, cancel the context or return an error.
+Install the package for your language. See [media setup](guides/vp9-source.md#install-openwatch-media) for offline and development builds. Set the `RESPAN_API_KEY` environment variable before running each program. Return `false` to stop early in Java, Rust and C++. In Go, cancel the context or return an error.
 
 ### Go
 
+Save as `main.go` in a Go module and run `go run .`. Start a new module with `go mod init wildlife`.
+
 ```sh
-go get github.com/respanai/openwatch/go@v0.1.0-alpha.10
+go get github.com/respanai/openwatch/go@v0.1.0-alpha.12
 ```
 
 ```go
-return client.Watch(ctx, "wildlife.mp4", "Is an animal visible?", func(r *openwatch.FrameResult) error {
-    fmt.Println(r.T, r.Answers)
-    return nil
-})
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"os"
+
+	openwatch "github.com/respanai/openwatch/go"
+)
+
+func main() {
+	client, err := openwatch.NewClient(os.Getenv("RESPAN_API_KEY"), "")
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx := context.Background()
+	source := "wildlife.mp4"
+	onResult := func(r *openwatch.FrameResult) error {
+		fmt.Println(r.T, r.Answers)
+		return nil
+	}
+	if err := client.Watch(ctx, source, "Is an animal visible?", onResult); err != nil {
+		log.Fatal(err)
+	}
+}
 ```
 
 ### Java
 
-Add [`dev.openwatch:openwatch:0.1.0-alpha.10`](sdks/java.md#installation-maven) to your Maven project.
+Add [`dev.openwatch:openwatch:0.1.0-alpha.12`](sdks/java.md#installation-maven) to your Maven project. Save the class as `Wildlife.java` and run its `main` method.
 
 ```java
-client.watch("wildlife.mp4", "Is an animal visible?", result -> {
-    System.out.println(result.t() + "s " + result.answers());
-    return true;
-});
+import dev.openwatch.OpenWatchClient;
+import dev.openwatch.Protocol;
+import dev.openwatch.Protocol.Question;
+import java.util.List;
+import java.util.function.Predicate;
+
+public class Wildlife {
+    public static void main(String[] args) throws Exception {
+        Predicate<Protocol.FrameResult> onResult = frame -> {
+            for (var answer : frame.answers()) {
+                System.out.println(frame.t() + "s " + answer.question() + " " + answer.value());
+            }
+            return true;
+        };
+        try (var client = new OpenWatchClient(System.getenv("RESPAN_API_KEY"))) {
+            String source = "wildlife.mp4";
+            client.watch(source, "Is an animal visible?", onResult);
+        }
+    }
+}
 ```
 
 ### Rust
 
+In a new Cargo binary project, save this as `src/main.rs` and use `cargo run`.
+
 ```sh
-cargo add openwatch@=0.1.0-alpha.10
+cargo add openwatch@=0.1.0-alpha.12
 cargo add tokio --features macros,rt-multi-thread
 ```
 
 ```rust
-client.watch("wildlife.mp4", "Is an animal visible?", |result| {
-    println!("{} {:?}", result.t, result.answers);
-    true
-}).await?;
+use openwatch::{FrameResult, OpenWatchClient};
+
+#[tokio::main]
+async fn main() -> openwatch::Result<()> {
+    let key = std::env::var("RESPAN_API_KEY").unwrap_or_default();
+    let client = OpenWatchClient::new(key, None)?;
+    let source = "wildlife.mp4";
+    let on_result = |r: FrameResult| {
+        println!("{} {:?}", r.t, r.answers);
+        true
+    };
+    client.watch(source, "Is an animal visible?", on_result).await?;
+    Ok(())
+}
 ```
 
 ### C++
 
-Use [CMake FetchContent](sdks/cpp.md#install-with-cmake) to link `openwatch::openwatch` from `v0.1.0-alpha.10`.
+Save the program as `main.cpp` and build it with C++17.
+
+Use [CMake FetchContent](sdks/cpp.md#install-with-cmake) to link `openwatch::openwatch` from `v0.1.0-alpha.12`.
 
 ```cpp
-client.watch("wildlife.mp4", "Is an animal visible?", [](const openwatch::FrameResult& result) {
-    for (const auto& answer : result.answers) {
-        if (const auto* visible = std::get_if<bool>(&answer.value))
-            std::cout << result.t << "s " << std::boolalpha << *visible << "\n";
-    }
-    return true;
-});
+#include "openwatch.hpp"
+#include <cstdlib>
+#include <iostream>
+
+int main() {
+    const char* api_key = std::getenv("RESPAN_API_KEY");
+    if (!api_key) return 1;
+    const std::string source = "wildlife.mp4";
+    openwatch::OpenWatchClient client(api_key);
+    auto on_result = [](const openwatch::FrameResult& frame) {
+        for (const auto& answer : frame.answers) {
+            std::cout << frame.t << "s " << answer.question << " " << answer.kind;
+            if (auto value = std::get_if<bool>(&answer.value)) std::cout << " " << std::boolalpha << *value;
+            if (auto count = std::get_if<double>(&answer.value)) std::cout << " " << *count;
+            std::cout << "\n";
+        }
+        return true;
+    };
+    client.watch(source, "Is an animal visible?", on_result);
+}
 ```
 
 ## Capture settings and other inputs
@@ -155,9 +224,19 @@ client.watch("wildlife.mp4", "Is an animal visible?", [](const openwatch::FrameR
 | Rust | `client.watch_with_options(source, config, openwatch::WatchOptions { encode_locally: true }, on_result).await` |
 | C++ | `client.watch(source, config, on_result, true)` |
 
+`watch()` keeps sending frames while it waits for results. A stream can produce fewer results than input frames, including none. Keep reading through the end of the stream to receive any remaining results. If you manage the WebSocket yourself, send frames and read results in separate tasks.
+
 Video sampling defaults to 5 fps. Forwarded files use the video endpoint's sampling clock. For local encoding, the SDK samples and scales before VP9 encoding. File timestamps follow the sampled video timeline. Live streams use elapsed time. Python and TypeScript accept `fps` on `watch()`. Use [Vp9Source](guides/vp9-source.md) for custom capture settings in other languages. The existing image endpoint processes individual submissions without resampling them. Pace image submissions at the source if needed.
 
 Use `connect()` for direct packets, [filters](concepts/filters.md) and [image input](guides/sources-and-formats.md).
+
+## Upgrading to alpha.12
+
+Update proxy rules to allow `/v1/streams/videos` and its subpaths for uploads, multipart operations, status and results. Keep `/v1/videos` while older clients still use it. The Next.js helper accepts both. Keep the existing `OPENWATCH_BASE_URL` without a `/v1` suffix. Respan is installed automatically.
+
+## Upgrading to alpha.11
+
+Local VP9 and image sequences can continue sending frames without waiting for one decision per input. Read the results through completion. If you run your own camera loop, keep result consumption independent from frame submission.
 
 ## Upgrading to alpha.10
 

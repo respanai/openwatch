@@ -17,11 +17,12 @@ import {
   LocationSignal,
   FilterEngine,
   OpenWatch,
+  OpenWatchError,
   Question,
 } from "../../src/index.js";
+import { Vp9Source } from "../../src/node.js";
 import { JPEG, PNG } from "../fakes/images.js";
-import { OpenWatchError } from "../../src/error.js";
-import { LIMITS } from "../../src/protocol.js";
+import { LIMITS } from "@respan/respan/dist/span03/protocol.js";
 import { syntheticVp9Delta, syntheticVp9Keyframe } from "../fakes/vp9.js";
 
 const MOCK_SERVER_PATH = join(import.meta.dirname, "../../../spec/mock-server/server.mjs");
@@ -188,6 +189,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
       }
       expect(results).toEqual([0, 0.2, 0.4, 0.6, 0.8]);
     },
+    30_000, // Allow cold GStreamer startup and the worker’s 20s read deadline.
   );
 
   it("releases capture on abort and closes a late connection", async () => {
@@ -213,22 +215,61 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     }
   });
 
-  it("stops a live capture immediately on break, without waiting for another frame", async () => {
+  it("stops a live capture on break even when the next read is pending", async () => {
     const client = new OpenWatch({ apiKey: "test", baseUrl });
-    let closed = false;
-    async function* capture() {
-      try {
-        yield JPEG;
-        throw new Error("camera read ahead");
-      } finally {
-        closed = true;
-      }
-    }
-    for await (const result of client.watch(capture(), { questions })) {
+    const close = vi.fn(async () => ({ value: undefined, done: true as const }));
+    let reads = 0;
+    const source = {
+      [Symbol.asyncIterator]() {
+        return {
+          next: async () => {
+            if (++reads === 1) return { value: JPEG, done: false as const };
+            return new Promise<IteratorResult<Uint8Array>>(() => {});
+          },
+          return: close,
+        };
+      },
+    };
+    for await (const result of client.watch(source, { questions })) {
       expect(result.seq).toBe(0);
       break;
     }
-    expect(closed).toBe(true);
+    expect(reads).toBe(2);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it.each(["sparse-watch", "silent-watch"])(
+    "sends all images before results (%s)",
+    async (mode) => {
+      const client = new OpenWatch({ apiKey: "test", baseUrl });
+      const out = [];
+      for await (const row of client.watch([JPEG, PNG, JPEG], mode)) out.push(row.client_seq);
+      expect(out).toEqual(mode === "silent-watch" ? [] : [2]);
+    },
+  );
+
+  it("sends local VP9 frames without waiting for a result and drains at EOF", async () => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl });
+    const frames = vi.spyOn(Vp9Source.prototype, "frames").mockImplementation(async function* () {
+      for (let i = 0; i < 3; i++) yield syntheticVp9Keyframe(640, 480);
+    });
+    try {
+      const out = [];
+      for await (const row of client.watch("clip.mp4", "sparse-watch", { encodeLocally: true }))
+        out.push(row.seq);
+      expect(out).toEqual([0]);
+    } finally {
+      frames.mockRestore();
+    }
+  });
+
+  it("surfaces a camera error while waiting for a result", async () => {
+    const client = new OpenWatch({ apiKey: "test", baseUrl });
+    async function* capture() {
+      yield JPEG;
+      throw new Error("camera stopped");
+    }
+    await expect(client.watch(capture(), "silent-watch").next()).rejects.toThrow("camera stopped");
   });
 
   it.each([
@@ -335,6 +376,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
       if (codec === "mjpeg") expect(out).toHaveLength(2);
       else expect(out).toEqual([0, 0.2]);
     },
+    30_000, // Allow cold GStreamer startup and the worker’s 20s read deadline.
   );
 
   it("watches a mixed image sequence", async () => {
@@ -663,7 +705,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
 
     const started = Date.now();
     await expect(stream.receive(5000)).rejects.toMatchObject({
-      name: "OpenWatchError",
+      name: OpenWatchError.name,
       code: "transport_error",
     });
     const elapsed = Date.now() - started;
@@ -691,7 +733,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
         metadata: { scenario: "fatal_on_connect_4001" },
       }),
     ).rejects.toMatchObject({
-      name: "OpenWatchError",
+      name: OpenWatchError.name,
       code: "fatal_auth",
     });
 
@@ -889,7 +931,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
 
     stream.sendVp9(kf);
     await expect(stream.receive(3000)).rejects.toMatchObject({
-      name: "OpenWatchError",
+      name: OpenWatchError.name,
       code: "fatal_protocol",
     });
     expect(stream.state).toBe("failed");
@@ -919,7 +961,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
 
     stream.sendVp9(kf);
     await expect(stream.receive(3000)).rejects.toMatchObject({
-      name: "OpenWatchError",
+      name: OpenWatchError.name,
       code: code,
     });
     expect(stream.state).toBe("failed");
@@ -974,7 +1016,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
     const started = Date.now();
     stream.sendVp9(kf);
     await expect(stream.receive(5000)).rejects.toMatchObject({
-      name: "OpenWatchError",
+      name: OpenWatchError.name,
       code: "fatal_auth",
     });
     expect(Date.now() - started).toBeLessThan(3500);
@@ -992,7 +1034,7 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
         res: 0,
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
       }),
-    ).rejects.toMatchObject({ name: "OpenWatchError", code: "invalid_config" });
+    ).rejects.toMatchObject({ name: OpenWatchError.name, code: "invalid_config" });
     for (const metadata of ["text", [], null, new Date(0), new Map(), new Set()]) {
       await expect(
         client.createStream({
@@ -1015,21 +1057,21 @@ describe("Shared mock-server scenario conformance (spec/mock-server/server.mjs)"
           res,
           questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
         }),
-      ).rejects.toMatchObject({ name: "OpenWatchError", code: "invalid_config" });
+      ).rejects.toMatchObject({ name: OpenWatchError.name, code: "invalid_config" });
     }
 
     await expect(
       client.connect({
         questions: [],
       }),
-    ).rejects.toMatchObject({ name: "OpenWatchError", code: "invalid_config" });
+    ).rejects.toMatchObject({ name: OpenWatchError.name, code: "invalid_config" });
 
     await expect(
       client.connect({
         questions: [{ id: "door", text: "is the door open?", type: "yes_no" }],
         filters: { nonexistent: { debounce: 0.2 } },
       }),
-    ).rejects.toMatchObject({ name: "OpenWatchError", code: "invalid_config" });
+    ).rejects.toMatchObject({ name: OpenWatchError.name, code: "invalid_config" });
 
     // No stream should have been created on the server.
     const resp = await fetch(`${baseUrl}/_inspect/str_mock_1`);

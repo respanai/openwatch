@@ -1,7 +1,7 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.18)
 project(openwatch_cpp VERSION 0.1.0 LANGUAGES CXX)
 # CMake package compatibility uses the numeric version. Preserve the full SDK tag at runtime.
-set(OPENWATCH_SDK_VERSION "${PROJECT_VERSION}-alpha.11")
+set(OPENWATCH_SDK_VERSION "${PROJECT_VERSION}-alpha.12")
 
 if(POLICY CMP0077)
     cmake_policy(SET CMP0077 NEW)
@@ -42,35 +42,32 @@ include(FetchContent)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
-# 1. nlohmann/json (header-only, pinned by commit for v3.11.3)
-find_package(nlohmann_json 3.11.0 CONFIG QUIET)
-if(NOT nlohmann_json_FOUND)
-    set(JSON_BuildTests OFF)
-    set(JSON_Install OFF)
-    FetchContent_Declare(
-        nlohmann_json
-        GIT_REPOSITORY https://github.com/nlohmann/json.git
-        GIT_TAG 9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03
-    )
-    FetchContent_MakeAvailable(nlohmann_json)
-endif()
-
-# 2. machinezone/IXWebSocket (HTTPS REST + WSS WebSocket, pinned by commit for v11.4.5)
+# Respan owns the transport, codec and filtering implementation. Resolve the
+# dependencies in this scope too, so imported targets are visible to our tests.
+find_package(nlohmann_json 3.11 CONFIG QUIET)
 find_package(ixwebsocket CONFIG QUIET)
-if(NOT ixwebsocket_FOUND)
-    set(USE_TLS ON)
-    set(USE_OPEN_SSL ON)
-    set(USE_SECURE_TRANSPORT OFF)
-    set(USE_MBED_TLS OFF)
-    set(USE_ZLIB OFF)
-    set(IXWEBSOCKET_INSTALL ON)
-    FetchContent_Declare(
-        ixwebsocket
-        GIT_REPOSITORY https://github.com/machinezone/IXWebSocket.git
-        GIT_TAG c5a02f1066fb0fde48f80f51178429a27f689a39
-    )
-    FetchContent_MakeAvailable(ixwebsocket)
+set(IXWEBSOCKET_INSTALL ON)
+set(RESPAN_INSTALL_MEDIA OFF)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
 endif()
+set(_respan_version "0.1.0-alpha.5")
+set(_respan_sha256 "253beda49167fa1dd8164fc10ffaae1789e88816ab51b2bacd46d45b0c011f3f")
+FetchContent_Declare(respan
+    URL "https://github.com/respanai/respan/releases/download/cpp-sdks/respan/v${_respan_version}/respan-cpp-${_respan_version}.tar.gz"
+    URL_HASH SHA256=${_respan_sha256}
+)
+FetchContent_MakeAvailable(respan)
+
+# The upstream CMake project is build-tree only. Export its runtime with
+# OpenWatch so installed consumers never fetch sources or need JSON headers.
+get_target_property(_respan_includes respan INTERFACE_INCLUDE_DIRECTORIES)
+get_target_property(_respan_libs respan INTERFACE_LINK_LIBRARIES)
+set_property(TARGET respan PROPERTY INTERFACE_INCLUDE_DIRECTORIES
+    "$<BUILD_INTERFACE:${_respan_includes}>"
+    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+list(TRANSFORM _respan_libs REPLACE "^nlohmann_json::nlohmann_json$" "$<BUILD_INTERFACE:nlohmann_json::nlohmann_json>")
+set_property(TARGET respan PROPERTY INTERFACE_LINK_LIBRARIES "${_respan_libs}")
 
 # Generate version header from CMake project version
 set(_openwatch_generated_include_dir "${CMAKE_CURRENT_BINARY_DIR}/generated/include")
@@ -81,16 +78,7 @@ configure_file(
 )
 
 # Pure C++17 static library
-add_library(openwatch STATIC
-    src/vp9.cpp
-    src/replay_buffer.cpp
-    src/engine.cpp
-    src/client.cpp
-    src/watch.cpp
-    src/http.cpp
-    src/protocol.cpp
-    src/vp9_source.cpp
-)
+add_library(openwatch STATIC src/client.cpp)
 add_library(openwatch::openwatch ALIAS openwatch)
 include(cmake/Media.cmake)
 openwatch_install_media()
@@ -102,17 +90,7 @@ target_include_directories(openwatch
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
-target_link_libraries(openwatch
-    PUBLIC
-        Threads::Threads
-    PRIVATE
-        $<BUILD_INTERFACE:nlohmann_json::nlohmann_json>
-        ixwebsocket::ixwebsocket
-        CURL::libcurl
-        OpenSSL::SSL
-        OpenSSL::Crypto
-)
-
+target_link_libraries(openwatch PUBLIC respan::respan)
 target_compile_features(openwatch PUBLIC cxx_std_17)
 set_target_properties(openwatch PROPERTIES CXX_EXTENSIONS OFF)
 
@@ -143,6 +121,7 @@ if(OPENWATCH_BUILD_TESTS)
     add_executable(test_openwatch tests/test_openwatch.cpp)
     add_executable(watch_e2e EXCLUDE_FROM_ALL tests/watch_e2e.cpp)
     target_link_libraries(watch_e2e PRIVATE openwatch::openwatch)
+    target_include_directories(test_openwatch PRIVATE "${respan_SOURCE_DIR}")
     target_link_libraries(test_openwatch PRIVATE nlohmann_json::nlohmann_json openwatch::openwatch ixwebsocket::ixwebsocket)
     target_compile_definitions(test_openwatch PRIVATE
         OPENWATCH_SPEC_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../spec"
@@ -154,7 +133,8 @@ if(OPENWATCH_BUILD_TESTS)
 endif()
 
 # Install & CMake package export rules
-install(TARGETS openwatch
+install(DIRECTORY "${respan_SOURCE_DIR}/include/respan/span03" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/respan" FILES_MATCHING PATTERN "*.hpp")
+install(TARGETS openwatch respan
     EXPORT openwatchTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}

@@ -32,6 +32,7 @@ describe("createOpenWatchProxy", () => {
   ] as const)("resolves upstream %s with environment %s", async (baseUrl, env, expected) => {
     vi.stubEnv("OPENWATCH_BASE_URL", env);
     vi.stubEnv("SPAN03_BASE_URL", "https://legacy.example");
+    vi.stubEnv("RESPAN_GATEWAY_URL", "https://other.example");
     const proxy = createOpenWatchProxy({
       baseUrl,
       apiKey: API_KEY,

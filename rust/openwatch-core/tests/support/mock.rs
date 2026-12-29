@@ -14,11 +14,16 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::protocol::{
-    Answer, ClientMsg, CreateStreamResponse, Heatmap, Kind, Point, Rect, StreamConfig,
-    StreamStatus, Value,
+use crate::{parse_vp9_header, wire::decode_v2_frame};
+use crate::{
+    Answer, CreateStreamResponse, Heatmap, Kind, Point, Rect, StreamConfig, StreamStatus, Value,
 };
-use crate::vp9::{decode_v2_frame, parse_vp9_header};
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ClientMsg {
+    Ack { seq: u64 },
+    End,
+}
 
 #[derive(Debug, Clone)]
 struct StreamState {

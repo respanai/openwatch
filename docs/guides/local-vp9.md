@@ -9,7 +9,7 @@ and handles sequence numbers, WebSocket framing and reconnect replay.
 |---|---|
 | OpenCV, NumPy or Pillow images | [Python webcam example](../../python/examples/vp9_camera.py) with `Vp9FrameEncoder` |
 | RTSP cameras and video files in all six server SDKs | [Vp9Source setup and examples](vp9-source.md) using the native GStreamer API with FFmpeg fallback |
-| Browser `VideoFrame` | [WebCodecsVp9Encoder](../../js/src/webcodecs.ts) with a VP9-capable browser, forwarding each chunk to `sendVp9` |
+| Browser `VideoFrame` | `WebCodecsVp9Encoder` from `openwatch` with a VP9-capable browser, forwarding each chunk to `sendVp9` |
 | C++17 | [GStreamer appsink example](../../cpp/examples/gstreamer_stream.cpp) |
 
 For files and RTSP cameras, follow the [Vp9Source examples](vp9-source.md#send-frames-to-an-existing-stream).
@@ -19,10 +19,10 @@ Strip any IVF or WebM container headers before sending.
 ## Encode OpenCV or Pillow images in Python
 
 The Python in-memory encoder requires FFmpeg with `libvpx-vp9`. Install FFmpeg separately.
-From the repository root, use a Python 3.11+ virtual environment to stream camera 0.
+From the repository root, use a Python 3.11–3.14 virtual environment to stream camera 0.
 
 ```bash
-python -m pip install "openwatch==0.1.0a10" opencv-python-headless
+python -m pip install "openwatch==0.1.0a12" opencv-python-headless
 python python/examples/vp9_camera.py
 ```
 

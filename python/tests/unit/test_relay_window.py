@@ -1,7 +1,7 @@
 import pytest
+from respan.span03._watch import _InputWindow
 
 from openwatch._inputs import MAX_UNIT
-from openwatch._watch import _InputWindow
 from openwatch.errors import OpenWatchError
 
 

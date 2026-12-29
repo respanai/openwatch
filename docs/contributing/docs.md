@@ -15,7 +15,7 @@ Everything a reader needs to use OpenWatch lives in `docs/`. It is published at
 | `docs/contributing/` | How the project is built and released |
 
 The hosted service (API keys, billing, quotas, model limits, the raw HTTP and WebSocket API reference) is documented
-at [respan.ai/docs](https://respan.ai/docs), not here.
+at [respan.ai/docs](https://www.respan.ai/docs/span-03/overview), not here.
 
 ## Rules
 

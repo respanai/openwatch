@@ -6,7 +6,7 @@
 
     <groupId>dev.openwatch</groupId>
     <artifactId>openwatch</artifactId>
-    <version>0.1.0-alpha.11</version>
+    <version>0.1.0-alpha.12</version>
     <packaging>jar</packaging>
 
     <name>OpenWatch Java SDK</name>
@@ -53,8 +53,12 @@
         <junit.version>5.11.4</junit.version>
     </properties>
 
-    <!-- Zero external runtime dependencies: test-scoped JUnit 5 only. -->
     <dependencies>
+        <dependency>
+            <groupId>ai.respan</groupId>
+            <artifactId>respan</artifactId>
+            <version>0.1.0-alpha.5</version>
+        </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

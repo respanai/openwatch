@@ -14,11 +14,11 @@ See [runtime setup](../guides/vp9-source.md#install-openwatch-media) for automat
 - **Span-03 protocol v2 HTTP + WebSocket transport**: `POST /v1/streams`, `GET /v1/streams/{id}`, `DELETE /v1/streams/{id}`, binary `seq:u64 | t_ms:u64 | vp9` framing, raw `send_image()` for gateway, bidirectional acks, keyframe-aligned VP9 replay on transient disconnects (`1001`, `1006`, `1011`), zero duplicate sequence numbers across reconnects, and fail-fast handling of permanent close codes (`4001`, `4004`, `4009`, `4400`, `4402`).
 - **Native VP9 header inspection**: Pure C++17 bitstream parser validating VP9 frame markers, profiles, keyframe sync codes (`0x49 0x83 0x42`), and dimensions.
 - **Complete 8-Filter perception engine**: Conforms to all 50 shared cases in `spec/signals/*.json` (`debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`, `integer` with round-half-to-even, and `min_conf`), plus `values_json()`, `events_json()`, and `timeline_text()` bounded at 10,000 events.
-- **Modern CMake integration**: Static library target `openwatch` with `openwatch::openwatch` alias, pinned `FetchContent` dependencies (`nlohmann/json` v3.11.3 and `IXWebSocket` v11.4.5 with OpenSSL), and cross-platform macOS + Linux support.
+- **Modern CMake integration**: Static library target `openwatch` with `openwatch::openwatch` alias, a pinned Respan archive fetched by CMake, IXWebSocket and OpenSSL, and cross-platform macOS + Linux support.
 
 ## Prerequisites
 
-- CMake >= 3.16
+- CMake >= 3.18
 - C++17 compiler (Clang, GCC, or MSVC)
 - OpenSSL 3 (auto-discovered from `/opt/homebrew/opt/openssl@3` on macOS or system OpenSSL on Linux)
 - libcurl 7.62 or newer
@@ -30,7 +30,7 @@ Use CMake 3.18 or newer for `SOURCE_SUBDIR`. Add the following to your project a
 ```cmake
 include(FetchContent)
 FetchContent_Declare(openwatch
-  URL https://github.com/respanai/openwatch/releases/download/v0.1.0-alpha.10/openwatch-cpp-0.1.0-alpha.10.tar.gz
+  URL https://github.com/respanai/openwatch/releases/download/v0.1.0-alpha.12/openwatch-cpp-0.1.0-alpha.12.tar.gz
   SOURCE_SUBDIR cpp)
 FetchContent_MakeAvailable(openwatch)
 target_link_libraries(my_app PRIVATE openwatch::openwatch)
@@ -48,11 +48,17 @@ If `gstreamer-1.0` and `gstreamer-app-1.0` are available via `pkg-config`, `exam
 
 ## Ask a question with watch
 
+Set `RESPAN_API_KEY` and save the [sample clip](https://www.respan.ai/blog/span-03-feed.mp4) as `wildlife.mp4` in your working directory.
+
 ```cpp
 #include "openwatch.hpp"
+#include <cstdlib>
 #include <iostream>
 
-void watch_lobby(const std::string& api_key) {
+int main() {
+    const char* api_key = std::getenv("RESPAN_API_KEY");
+    if (!api_key) return 1;
+    const std::string source = "wildlife.mp4";
     openwatch::OpenWatchClient client(api_key);
     auto on_result = [](const openwatch::FrameResult& frame) {
         for (const auto& answer : frame.answers) {
@@ -63,11 +69,11 @@ void watch_lobby(const std::string& api_key) {
         }
         return true;
     };
-    client.watch("lobby.mp4", "Is anyone here?", on_result);
+    client.watch(source, "Is an animal visible?", on_result);
 }
 ```
 
-Plain text asks a yes/no question with ID `q1`. Return `false` to stop. For several questions, give each one an ID in the JSON config. Here `answer.question` distinguishes the two counts.
+Plain text asks a yes/no question with ID `q1`. Return `false` to stop. For several questions, give each one an ID in the JSON config. Replace the watch call in the program above with the following block. Here `answer.question` distinguishes the two counts.
 
 ```cpp
 const auto config = R"({
@@ -90,10 +96,13 @@ and defaults to `https://gateway.respan.ai`. A nonblank URL passed as the second
 
 ```cpp
 #include "openwatch.hpp"
+#include <cstdlib>
 #include <iostream>
 
 int main() {
-    openwatch::OpenWatchClient client("your_respan_api_key");
+    const char* key = std::getenv("RESPAN_API_KEY");
+    if (!key) return 1;
+    openwatch::OpenWatchClient client(key);
     auto stream = client.connect(
         R"({
             "model": "span-03",
@@ -109,8 +118,8 @@ int main() {
         })"
     );
 
-    // Push raw VP9 frames from GStreamer, FFmpeg/libavcodec, or libvpx
-    stream.send_vp9(vp9_keyframe_bytes);
+    openwatch::Vp9Source source("wildlife.mp4");
+    if (auto first = source.next_frame()) stream.send_vp9(*first);
     if (auto res = stream.receive_result_json(5000)) {
         std::cout << *res << "\n";
     }

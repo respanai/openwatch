@@ -1,5 +1,5 @@
 import { inspect } from "node:util";
-import { attachWsUrl, ReconnectController } from "../../src/transport.js";
+import { attachWsUrl, ReconnectController } from "@respan/respan/dist/span03/transport.js";
 import { syntheticVp9Delta, syntheticVp9Keyframe } from "../fakes/vp9.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OpenWatch, WebCodecsVp9Encoder } from "../../src/index.js";

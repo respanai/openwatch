@@ -1,15 +1,15 @@
 # Releasing OpenWatch SDKs
 
-OpenWatch publishes six pure-native SDKs under a single coordinated version (`vX.Y.Z` or `vX.Y.Z-alpha.N`):
+OpenWatch publishes six SDKs under a single coordinated version (`vX.Y.Z` or `vX.Y.Z-alpha.N`):
 
 | SDK | Registry | Package / Coordinate | Version Format |
 |---|---|---|---|
-| **Python** | PyPI | `openwatch` | `0.1.0a10` (PEP 440) |
-| **TypeScript** | npm | `openwatch` | `0.1.0-alpha.10` |
-| **Rust** | crates.io | `openwatch` | `0.1.0-alpha.10` |
-| **Java 17+** | Maven Central & GitHub Packages | `dev.openwatch:openwatch` | `0.1.0-alpha.10` |
-| **Go** | Go Module Proxy (`pkg.go.dev`) | `github.com/respanai/openwatch/go` | tag `go/v0.1.0-alpha.10` |
-| **C++17** | GitHub Tag / CMake `FetchContent` | `respanai/openwatch` (`cpp/`) | tag `v0.1.0-alpha.10` |
+| **Python** | PyPI | `openwatch` | `0.1.0a12` (PEP 440) |
+| **TypeScript** | npm | `openwatch` | `0.1.0-alpha.12` |
+| **Rust** | crates.io | `openwatch` | `0.1.0-alpha.12` |
+| **Java 17+** | Maven Central & GitHub Packages | `dev.openwatch:openwatch` | `0.1.0-alpha.12` |
+| **Go** | Go Module Proxy (`pkg.go.dev`) | `github.com/respanai/openwatch/go` | tag `go/v0.1.0-alpha.12` |
+| **C++17** | GitHub Tag / CMake `FetchContent` | `respanai/openwatch` (`cpp/`) | tag `v0.1.0-alpha.12` |
 
 ## One-Time Registry Setup
 
@@ -32,14 +32,20 @@ OpenWatch publishes six pure-native SDKs under a single coordinated version (`vX
 5. **Go & C++17**
    - Zero registry accounts required — publishing is automatic on git tag push.
 
+## Respan dependencies
+
+The OpenWatch clients delegate Span-03 requests, streaming, reconnection, result delivery and media input to the [Respan SDKs](https://github.com/respanai/respan). Keep public OpenWatch names, configuration and examples in this repository. Fix protocol behavior in Respan first, publish it and test the OpenWatch adapters against those published packages.
+
+Check the Python and npm manifests, Go module, Cargo manifests, Maven POM and CMake archive checksum when updating Respan. Its versions are independent of the OpenWatch version. Remove local dependency overrides before running the release checks. For offline deployments, set `OPENWATCH_MEDIA_BIN` to the installed worker if the new SDK cache is empty.
+
 ## Cutting a Release
 
 1. Verify that the SDK versions match:
-   - `python/src/openwatch/_version.py` and the media dependency in `python/pyproject.toml` (`0.1.0a10`)
-   - `js/package.json`, `js/package-lock.json` and `js/src/version.ts` (`0.1.0-alpha.10`)
-   - `rust/Cargo.toml` and `rust/Cargo.lock` (`0.1.0-alpha.10`)
-   - `java/pom.xml` (`0.1.0-alpha.10`)
-   - `cpp/CMakeLists.txt` (numeric `0.1.0`, full SDK version `0.1.0-alpha.10`)
+   - `python/src/openwatch/_version.py` and the media dependency in `python/pyproject.toml` (`0.1.0a12`)
+   - `js/package.json`, `js/package-lock.json` and `js/src/version.ts` (`0.1.0-alpha.12`)
+   - `rust/Cargo.toml` and `rust/Cargo.lock` (`0.1.0-alpha.12`)
+   - `java/pom.xml` (`0.1.0-alpha.12`)
+   - `cpp/CMakeLists.txt` (numeric `0.1.0`, full SDK version `0.1.0-alpha.12`)
 2. Run the six SDK test suites on the intended commit before pushing tags. C++ consumers can use the root tag as soon as it is pushed. The release workflow repeats these tests before building new packages and blocks registry publication if any suite fails.
 3. (Optional) Trigger **Actions → Release SDKs → Run workflow (`dry_run: true`)** to verify all builds without publishing.
 4. Push the root version tag. The workflow creates the matching Go module tag on the same commit.

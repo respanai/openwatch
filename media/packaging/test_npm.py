@@ -1,4 +1,4 @@
-"""Exercise npm's own optional dependency selection using only the packed tarballs."""
+"""Exercise npm's own optional dependency selection with staged OpenWatch tarballs and published Respan dependencies."""
 import base64
 import hashlib
 import json
@@ -29,6 +29,13 @@ def verify_packages(dist):
                 fetched.append(key.split("/")[0])
                 data = tarballs[key].read_bytes()
                 content_type = "application/octet-stream"
+            elif not key.startswith("openwatch"):
+                # Respan and its transitive dependencies are published independently.
+                # Never fall back to an older public copy of a staged OpenWatch package.
+                self.send_response(302)
+                self.send_header("Location", "https://registry.npmjs.org/" + key)
+                self.end_headers()
+                return
             else:
                 self.send_error(404)
                 return
@@ -64,6 +71,7 @@ def verify_packages(dist):
         host = subprocess.check_output(["node", "-p", "process.platform+'-'+process.arch"], text=True).strip()
         env = os.environ.copy()
         env.pop("OPENWATCH_MEDIA_BIN", None)
+        env.pop("RESPAN_MEDIA_BIN", None)
         for system in ("linux", "darwin", "win32"):
             for cpu in ("arm64", "x64"):
                 platform = system + "-" + cpu

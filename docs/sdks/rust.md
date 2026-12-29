@@ -18,11 +18,13 @@ See [runtime setup](../guides/vp9-source.md#install-openwatch-media) for automat
 ## Installation
 
 ```bash
-cargo add openwatch@=0.1.0-alpha.10
+cargo add openwatch@=0.1.0-alpha.12
 cargo add tokio --features macros,rt-multi-thread
 ```
 
 ## Ask questions with watch
+
+Set `RESPAN_API_KEY` and save the [sample clip](https://www.respan.ai/blog/span-03-feed.mp4) as `wildlife.mp4` in your working directory.
 
 ```rust
 use openwatch::{FrameResult, OpenWatchClient};
@@ -31,19 +33,19 @@ use openwatch::{FrameResult, OpenWatchClient};
 async fn main() -> openwatch::Result<()> {
     let key = std::env::var("RESPAN_API_KEY").unwrap_or_default();
     let client = OpenWatchClient::new(key, None)?;
-    let source = "entrance.mp4";
+    let source = "wildlife.mp4";
     let on_result = |r: FrameResult| {
         println!("{} {:?}", r.t, r.answers);
         true
     };
-    client.watch(source, "Is anyone here?", on_result).await?;
+    client.watch(source, "Is an animal visible?", on_result).await?;
     Ok(())
 }
 ```
 
 The string asks a yes/no question with ID `q1`. Each result carries the time in seconds in `t` and typed answers in `answers`. Match `answer.question` to the question ID. Return `false` from the callback to stop.
 
-For several questions, use a vector with distinct IDs. Here `answer.question` distinguishes the two counts.
+For several questions, use a vector with distinct IDs. Replace the watch call in the program above with the following block. Here `answer.question` distinguishes the two counts.
 
 ```rust
 use openwatch::Question;
@@ -75,7 +77,7 @@ use openwatch::{
 };
 
 #[tokio::main]
-async fn main() -> openwatch::Result<()> {
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let api_key = std::env::var("RESPAN_API_KEY").unwrap_or_default();
     let client = OpenWatchClient::new(api_key, None)?;
 
@@ -109,7 +111,8 @@ async fn main() -> openwatch::Result<()> {
     let stream = client.connect(config, filters).await?;
 
     // Frame 0 must be a raw VP9 keyframe; subsequent frames can be keyframes or deltas.
-    let vp9_keyframe: Vec<u8> = load_vp9_keyframe();
+    let mut source = openwatch::Vp9Source::open("wildlife.mp4", Default::default()).await?;
+    let vp9_keyframe = source.next_frame().await?.expect("empty video");
     stream.send_vp9(vp9_keyframe)?;
 
     if let Some(result) = stream.receive_result(Some(Duration::from_secs(5))).await? {
@@ -137,7 +140,7 @@ use openwatch::{Kind, OpenWatchClient, Question, StreamConfig};
 #[tokio::main]
 async fn main() -> openwatch::Result<()> {
     let api_key = std::env::var("RESPAN_API_KEY").unwrap_or_default();
-    let client = OpenWatchClient::new(api_key, Some("https://ingress.example.com"))?;
+    let client = OpenWatchClient::new(api_key, None)?;
 
     let config = StreamConfig {
         model: "span-03".to_string(),
@@ -152,7 +155,7 @@ async fn main() -> openwatch::Result<()> {
 
     let stream = client.connect(config, BTreeMap::new()).await?;
 
-    let jpeg_bytes = std::fs::read("frame.jpg").expect("read JPEG frame");
+    let jpeg_bytes = std::fs::read("door.jpg").expect("read JPEG frame");
     stream.send_image(jpeg_bytes)?;
 
     if let Some(result) = stream.receive_result(Some(Duration::from_secs(5))).await? {

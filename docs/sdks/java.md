@@ -4,7 +4,7 @@ For files and RTSP cameras, use [`client.watch()` with OpenWatch Media](../quick
 
 A **100% pure Java 17+ SDK** for the OpenWatch Span-03 protocol v2 streaming perception API.
 
-- **Zero external runtime dependencies**: Built exclusively on the JDK 17+ standard library (`java.net.http.HttpClient`, `java.net.http.WebSocket`, and an internal strict JSON parser/serializer).
+- The SDK uses `java.net.http.HttpClient` and `java.net.http.WebSocket`. Maven resolves the Respan dependency automatically.
 - **Zero native libraries**: No JNI, no `.so`/`.dylib`/`.dll` artifacts required.
 - **Full Span-03 protocol v2**: `POST /v1/streams`, `GET /v1/streams/{id}`, `DELETE /v1/streams/{id}`, WebSocket binary `seq:u64 | t_ms:u64 | vp9`, raw image ingress (`sendImage`) with unanswered images resent after a reconnect, bidirectional acks, keyframe-aligned VP9 replay buffer, zero-duplicate reconnect replay, and fail-fast close-code handling.
 - **Complete 8-Filter perception engine**: `debounce`, `hysteresis`, `throttle`, `timeout`, `window`, `deadband`, `integer` (round-half-to-even), `min_conf`, typed semantic events, `valuesJson()`, `eventsJson()`, and `timelineText()`.
@@ -19,7 +19,7 @@ See [runtime setup](../guides/vp9-source.md#install-openwatch-media) for automat
 <dependency>
     <groupId>dev.openwatch</groupId>
     <artifactId>openwatch</artifactId>
-    <version>0.1.0-alpha.10</version>
+    <version>0.1.0-alpha.12</version>
 </dependency>
 ```
 
@@ -32,6 +32,8 @@ mvn test
 
 ## Ask a question with watch
 
+Set `RESPAN_API_KEY` and save the [sample clip](https://www.respan.ai/blog/span-03-feed.mp4) as `wildlife.mp4` in your working directory.
+
 ```java
 import dev.openwatch.OpenWatchClient;
 import dev.openwatch.Protocol;
@@ -39,18 +41,23 @@ import dev.openwatch.Protocol.Question;
 import java.util.List;
 import java.util.function.Predicate;
 
-Predicate<Protocol.FrameResult> onResult = frame -> {
-    for (var answer : frame.answers()) {
-        System.out.println(frame.t() + "s " + answer.question() + " " + answer.value());
+public class Wildlife {
+    public static void main(String[] args) throws Exception {
+        Predicate<Protocol.FrameResult> onResult = frame -> {
+            for (var answer : frame.answers()) {
+                System.out.println(frame.t() + "s " + answer.question() + " " + answer.value());
+            }
+            return true;
+        };
+        try (var client = new OpenWatchClient(System.getenv("RESPAN_API_KEY"))) {
+            String source = "wildlife.mp4";
+            client.watch(source, "Is an animal visible?", onResult);
+        }
     }
-    return true;
-};
-try (var client = new OpenWatchClient(System.getenv("RESPAN_API_KEY"))) {
-    client.watch("lobby.mp4", "Is anyone here?", onResult);
 }
 ```
 
-Plain text asks a yes/no question with ID `q1`. Return `false` to stop. For several questions, give each one an ID. Here `answer.question()` distinguishes the two counts.
+Plain text asks a yes/no question with ID `q1`. Return `false` to stop. For several questions, give each one an ID. Replace the watch call in the program above with the following block. Here `answer.question()` distinguishes the two counts.
 
 ```java
 client.watch(source, List.of(
@@ -73,29 +80,36 @@ import dev.openwatch.OpenWatchStream;
 import dev.openwatch.Protocol;
 import java.util.Map;
 
-Protocol.StreamConfig config = Protocol.StreamConfig.of(
-        Protocol.Question.yesNo("door", "is the door open?"),
-        Protocol.Question.count("people", "how many people are visible?"),
-        Protocol.Question.moment("spill", "did a spill happen?")
-).withRes(640);
+public class LiveWatch {
+    public static void main(String[] args) throws Exception {
+        Protocol.StreamConfig config = Protocol.StreamConfig.of(
+                Protocol.Question.yesNo("door", "is the door open?"),
+                Protocol.Question.count("people", "how many people are visible?"),
+                Protocol.Question.moment("spill", "did a spill happen?")
+        ).withRes(640);
 
-Map<String, FilterEngine.FilterOptions> filters = Map.of(
-        "door", FilterEngine.FilterOptions.defaults().debounce(0.6, 1.0),
-        "people", FilterEngine.FilterOptions.defaults().window(1.0).deadband(0.6).integer(true),
-        "spill", FilterEngine.FilterOptions.defaults().throttle(2.0).minConf(0.7)
-);
+        Map<String, FilterEngine.FilterOptions> filters = Map.of(
+                "door", FilterEngine.FilterOptions.defaults().debounce(0.6, 1.0),
+                "people", FilterEngine.FilterOptions.defaults().window(1.0).deadband(0.6).integer(true),
+                "spill", FilterEngine.FilterOptions.defaults().throttle(2.0).minConf(0.7)
+        );
 
-try (OpenWatchClient client = new OpenWatchClient(System.getenv("RESPAN_API_KEY"));
-     OpenWatchStream stream = client.connect(config, filters)) {
-    stream.sendVp9(vp9KeyframeBytes);
+        try (OpenWatchClient client = new OpenWatchClient(System.getenv("RESPAN_API_KEY"));
+             OpenWatchStream stream = client.connect(config, filters)) {
+            try (var source = new dev.openwatch.Vp9Source("wildlife.mp4")) {
+                byte[] first = source.nextFrame();
+                if (first != null) stream.sendVp9(first);
+            }
 
-    stream.receiveResult(5_000).ifPresent(result ->
-            System.out.println("Frame " + result.seq() + ": " + result.toJson()));
+            stream.receiveResult(5_000).ifPresent(result ->
+                    System.out.println("Frame " + result.seq() + ": " + result.toJson()));
 
-    stream.receiveEvent(1_000).ifPresent(event ->
-            System.out.println("Event: " + event.toJson()));
+            stream.receiveEvent(1_000).ifPresent(event ->
+                    System.out.println("Event: " + event.toJson()));
 
-    System.out.println("Values:   " + stream.valuesJson());
-    System.out.println("Timeline:\n" + stream.timelineText());
+            System.out.println("Values:   " + stream.valuesJson());
+            System.out.println("Timeline:\n" + stream.timelineText());
+        }
+    }
 }
 ```

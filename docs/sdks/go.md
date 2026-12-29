@@ -17,10 +17,12 @@ See [runtime setup](../guides/vp9-source.md#install-openwatch-media) for automat
 ## Installation
 
 ```bash
-go get github.com/respanai/openwatch/go@v0.1.0-alpha.10
+go get github.com/respanai/openwatch/go@v0.1.0-alpha.12
 ```
 
 ## Ask questions with Watch
+
+Set `RESPAN_API_KEY` and save the [sample clip](https://www.respan.ai/blog/span-03-feed.mp4) as `wildlife.mp4` in your working directory.
 
 ```go
 package main
@@ -40,12 +42,12 @@ func main() {
 		log.Fatal(err)
 	}
 	ctx := context.Background()
-	source := "entrance.mp4"
+	source := "wildlife.mp4"
 	onResult := func(r *openwatch.FrameResult) error {
 		fmt.Println(r.T, r.Answers)
 		return nil
 	}
-	if err := client.Watch(ctx, source, "Is anyone here?", onResult); err != nil {
+	if err := client.Watch(ctx, source, "Is an animal visible?", onResult); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -53,7 +55,7 @@ func main() {
 
 The string asks a yes/no question with ID `q1`. Each result carries the time in seconds in `T` and typed answers in `Answers`. Match `answer.Question` to the question ID. Cancel the context or return an error from the callback to stop.
 
-For several questions, use a slice with distinct IDs. Here `answer.Question` distinguishes the two counts.
+For several questions, use a slice with distinct IDs. Replace the final `if` statement in the program above with this block. Here `answer.Question` distinguishes the two counts.
 
 ```go
 questions := []openwatch.Question{
@@ -82,12 +84,14 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"time"
 
 	openwatch "github.com/respanai/openwatch/go"
 )
 
 func main() {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 
 	client, err := openwatch.NewClient(os.Getenv("RESPAN_API_KEY"), "")
 	if err != nil {
@@ -113,11 +117,12 @@ func main() {
 	}
 	defer stream.Close(ctx)
 
-	// Push raw VP9 frames (frame 0 must be a keyframe).
+	source, err := openwatch.NewVP9Source(ctx, "wildlife.mp4", openwatch.VP9SourceOptions{})
+	if err != nil { log.Fatal(err) }
+	defer source.Close()
+	vp9KeyframeBytes, err := source.Next()
+	if err != nil { log.Fatal(err) }
 	if _, err := stream.SendVP9(vp9KeyframeBytes); err != nil {
-		log.Fatal(err)
-	}
-	if _, err := stream.SendVP9(vp9DeltaBytes); err != nil {
 		log.Fatal(err)
 	}
 
@@ -133,7 +138,7 @@ func main() {
 
 ## Quickstart: Raw JPEG via gateway (`SendImage`)
 
-When connecting through an edge ingress transcoder (gateway), send raw JPEG/PNG/WebP frames directly with `SendImage`. The SDK skips local VP9 header validation and runs all returned answers through the same 8-filter engine:
+Save a JPEG as `door.jpg` in the working directory. To use the gateway, send raw JPEG/PNG/WebP frames directly with `SendImage`. Configure filters explicitly if you also want events or stable values.
 
 ```go
 package main
@@ -143,14 +148,16 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"time"
 
 	openwatch "github.com/respanai/openwatch/go"
 )
 
 func main() {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 
-	client, err := openwatch.NewClient(os.Getenv("RESPAN_API_KEY"), "https://ingress.example.com")
+	client, err := openwatch.NewClient(os.Getenv("RESPAN_API_KEY"), "")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -165,7 +172,7 @@ func main() {
 	}
 	defer stream.Close(ctx)
 
-	jpegBytes, err := os.ReadFile("frame.jpg")
+	jpegBytes, err := os.ReadFile("door.jpg")
 	if err != nil {
 		log.Fatal(err)
 	}

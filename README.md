@@ -2,12 +2,14 @@
 
 OpenWatch lets you ask Span-03 questions about a video and read answers as they arrive. `watch()` uploads a file in its original format by default. To sample a video or RTSP camera locally and send VP9, set `encode_locally=True`. The SDK manages capture, timestamps and stream cleanup.
 
+OpenWatch uses the [Respan SDKs](docs/reference/architecture.md#respan-adapters) for Span-03 requests. File uploads use `/v1/streams/videos` in alpha.12. Keep using the same OpenWatch imports, `watch()` calls and gateway base URL.
+
 ## Ask a question
 
-Install [OpenWatch alpha.10](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.10), set `RESPAN_API_KEY` on your server and save a clip as `wildlife.mp4`.
+Install [OpenWatch alpha.12](https://github.com/respanai/openwatch/releases/tag/v0.1.0-alpha.12), set `RESPAN_API_KEY` on your server and save a clip as `wildlife.mp4`.
 
 ```sh
-python -m pip install "openwatch==0.1.0a10"
+python -m pip install "openwatch==0.1.0a12"
 ```
 
 ```python
@@ -22,14 +24,14 @@ A string asks a yes/no question. To [ask several questions](docs/quickstart.md#a
 
 The default gateway is `https://gateway.respan.ai`.
 
-| Runtime | Install alpha.10 | Guide |
+| Runtime | Install alpha.12 | Guide |
 |---|---|---|
-| Python 3.11+ | `python -m pip install "openwatch==0.1.0a10"` | [Python SDK](docs/sdks/python.md) |
-| TypeScript (Node.js 22.4+ or browser) | `npm install openwatch@0.1.0-alpha.10` | [TypeScript SDK](docs/sdks/typescript.md) |
-| Go 1.22+ | `go get github.com/respanai/openwatch/go@v0.1.0-alpha.10` | [Go SDK](docs/sdks/go.md) |
-| Java 17+ | Maven Central · `dev.openwatch:openwatch:0.1.0-alpha.10` | [Java SDK](docs/sdks/java.md) |
-| C++17 | [CMake FetchContent](docs/sdks/cpp.md#install-with-cmake) · `v0.1.0-alpha.10` | [C++ SDK](docs/sdks/cpp.md) |
-| Rust | `cargo add openwatch@=0.1.0-alpha.10` | [Rust SDK](docs/sdks/rust.md) |
+| Python 3.11–3.14 | `python -m pip install "openwatch==0.1.0a12"` | [Python SDK](docs/sdks/python.md) |
+| TypeScript (Node.js 22.12+ or browser) | `npm install openwatch@0.1.0-alpha.12` | [TypeScript SDK](docs/sdks/typescript.md) |
+| Go 1.22+ | `go get github.com/respanai/openwatch/go@v0.1.0-alpha.12` | [Go SDK](docs/sdks/go.md) |
+| Java 17+ | Maven Central · `dev.openwatch:openwatch:0.1.0-alpha.12` | [Java SDK](docs/sdks/java.md) |
+| C++17 | [CMake FetchContent](docs/sdks/cpp.md#install-with-cmake) · `v0.1.0-alpha.12` | [C++ SDK](docs/sdks/cpp.md) |
+| Rust | `cargo add openwatch@=0.1.0-alpha.12` | [Rust SDK](docs/sdks/rust.md) |
 
 OpenWatch sets up [Media](docs/guides/vp9-source.md#install-openwatch-media) automatically. Forwarding compressed RTSP or HLS requires a gateway that [confirms the input format](spec/ingress-forwarding.md). For RTSP on gateways without this support, enable [local VP9](docs/quickstart.md#encode-a-local-file-or-rtsp-camera-as-vp9).
 
@@ -46,7 +48,7 @@ reads the same here on GitHub.
 - [Architecture](docs/reference/architecture.md) and the [shared spec](docs/reference/spec.md)
 
 API keys, billing, quotas and the raw HTTP and WebSocket API reference for Span-03 are at
-[respan.ai/docs](https://respan.ai/docs).
+[respan.ai/docs](https://www.respan.ai/docs/span-03/overview).
 
 ## Tracking image results
 

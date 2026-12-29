@@ -1,17 +1,17 @@
 #include "vp9_fixtures.hpp"
 #include "openwatch.hpp"
-#include "../src/filter_core.hpp"
-#include "../src/delivery_queue.hpp"
-#include "../src/protocol.hpp"
-#include "../src/replay_buffer.hpp"
-#include "../src/send_log.hpp"
-#include "../src/input_window.hpp"
-#include "../src/image_resend.hpp"
-#include "../src/reconnect_window.hpp"
-#include "../src/close_codes.hpp"
+#include "src/filter_core.hpp"
+#include "src/delivery_queue.hpp"
+#include "src/protocol.hpp"
+#include "src/replay_buffer.hpp"
+#include "src/send_log.hpp"
+#include "src/input_window.hpp"
+#include "src/image_resend.hpp"
+#include "src/reconnect_window.hpp"
+#include "src/close_codes.hpp"
 #include <nlohmann/json.hpp>
 
-namespace openwatch {
+namespace respan::span03 {
 struct FilterInspector {
     static nlohmann::json snapshot(const FilterCore& engine, const std::string& id) {
         auto it = engine.machines_.find(id);
@@ -62,7 +62,10 @@ struct FilterInspector {
         }, it->second);
     }
 };
-} // namespace openwatch
+} // namespace respan::span03
+
+// Exercise the same internal conformance vectors against the pinned dependency.
+namespace span = respan::span03;
 
 #include <ixwebsocket/IXHttpClient.h>
 #include <ixwebsocket/IXHttpServer.h>
@@ -236,7 +239,7 @@ void run_protocol_vp9_spec(const fs::path& path) {
         auto vp9 = hex_to_bytes(c.at("vp9_hex").get<std::string>());
         auto expected_wire = hex_to_bytes(c.at("wire_hex").get<std::string>());
 
-        auto encoded = openwatch::detail::pack_frame(seq, vp9.data(), vp9.size(), c.at("t_ms").get<uint64_t>());
+        auto encoded = span::detail::pack_frame(seq, vp9.data(), vp9.size(), c.at("t_ms").get<uint64_t>());
         OW_CHECK_MSG(encoded == expected_wire, desc);
 
         auto [dec_seq, t_ms, dec_vp9] = fixtures::decode_v2_frame(expected_wire);
@@ -282,7 +285,7 @@ void run_protocol_replay_buffer_spec(const fs::path& path) {
         std::string desc = c.value("description", "");
         size_t max_bytes = c.at("max_bytes").get<size_t>();
         size_t max_frames = c.at("max_frames").get<size_t>();
-        openwatch::ReplayBuffer buf(max_bytes, max_frames);
+        span::ReplayBuffer buf(max_bytes, max_frames);
 
         for (const auto& step : c.at("steps")) {
             std::string op = step.at("op").get<std::string>();
@@ -333,7 +336,7 @@ void run_protocol_replay_buffer_spec(const fs::path& path) {
     }
 
     {
-        openwatch::ReplayBuffer buf(1 << 20, 1);
+        span::ReplayBuffer buf(1 << 20, 1);
         buf.push(kf);
         buf.apply_server_ack(1);
         auto queued = buf.reserve(kf, 100);
@@ -343,7 +346,7 @@ void run_protocol_replay_buffer_spec(const fs::path& path) {
     }
 
     {
-        openwatch::SendLog log;
+        span::SendLog log;
         OW_CHECK(log.image() == 0);
         OW_CHECK(log.has_pending(false));
         log.images.record_sent({0xff});
@@ -354,7 +357,7 @@ void run_protocol_replay_buffer_spec(const fs::path& path) {
     // ReplayBuffer invariants across caught-up acks and oversized GOPs.
     {
         // Caught-up server ack emptying the buffer mid-GOP must NOT drop subsequent deltas.
-        openwatch::ReplayBuffer buf(1048576, 100);
+        span::ReplayBuffer buf(1048576, 100);
         OW_CHECK(buf.push(kf) == 0);
         OW_CHECK(buf.push(delta) == 1);
         OW_CHECK(buf.push(delta) == 2);
@@ -368,7 +371,7 @@ void run_protocol_replay_buffer_spec(const fs::path& path) {
     }
     {
         // A single GOP exceeding max_frames evicts the GOP and skips deltas until next keyframe.
-        openwatch::ReplayBuffer buf(1048576, 3);
+        span::ReplayBuffer buf(1048576, 3);
         OW_CHECK(buf.push(kf) == 0);
         OW_CHECK(buf.push(delta) == 1);
         OW_CHECK(buf.push(delta) == 2);
@@ -389,7 +392,7 @@ void run_protocol_replay_buffer_spec(const fs::path& path) {
     }
     {
         // A single oversized keyframe exceeding max_bytes must be evicted, not retained.
-        openwatch::ReplayBuffer buf(64 * 1024, 100);
+        span::ReplayBuffer buf(64 * 1024, 100);
         std::vector<uint8_t> huge_payload(70 * 1024, 0xAB);
         auto huge_kf = fixtures::synthetic_vp9_keyframe(1920, 1080, huge_payload);
         OW_CHECK(huge_kf.size() > 64 * 1024);
@@ -414,13 +417,13 @@ void run_protocol_close_codes_spec(const fs::path& path) {
         std::string expected_action = c.at("action").get<std::string>();
         bool expected_retryable = c.at("retryable").get<bool>();
 
-        auto action = openwatch::classify_close_code(code);
+        auto action = span::classify_close_code(code);
         OW_CHECK_MSG(
-            openwatch::close_action_to_string(action) == expected_action,
+            span::close_action_to_string(action) == expected_action,
             "close code " + std::to_string(code)
         );
         OW_CHECK_MSG(
-            openwatch::is_retryable_close_code(code) == expected_retryable,
+            span::is_retryable_close_code(code) == expected_retryable,
             "retryable mismatch for code " + std::to_string(code)
         );
     }
@@ -439,7 +442,7 @@ void run_protocol_http_errors_spec(const fs::path& path) {
         bool expected_retryable = c.at("retryable").get<bool>();
 
         std::string body = json{{"error", body_code}, {"message", "spec test"}}.dump();
-        auto err = openwatch::error_from_http(status, body);
+        auto err = span::error_from_http(status, body);
         OW_CHECK_MSG(
             err.error_type() == expected_type,
             "HTTP " + std::to_string(status) + " (" + body_code + "): got " + err.error_type()
@@ -541,12 +544,12 @@ void run_protocol_questions_spec(const fs::path& path) {
 void run_protocol_image_resend_spec(const fs::path& path) {
     const json spec = read_json_file(path.string());
     const auto& limits = spec.at("limits");
-    OW_CHECK(limits.at("max_images").get<size_t>() == openwatch::MAX_RESEND_IMAGES);
-    OW_CHECK(limits.at("max_bytes").get<size_t>() == openwatch::MAX_RESEND_BYTES);
+    OW_CHECK(limits.at("max_images").get<size_t>() == span::MAX_RESEND_IMAGES);
+    OW_CHECK(limits.at("max_bytes").get<size_t>() == span::MAX_RESEND_BYTES);
     size_t case_count = 0;
     for (const auto& c : spec.at("cases")) {
         const auto description = c.at("description").get<std::string>();
-        openwatch::ImageResend images(c.value("max_images", limits.at("max_images").get<size_t>()),
+        span::ImageResend images(c.value("max_images", limits.at("max_images").get<size_t>()),
                                       c.value("max_bytes", limits.at("max_bytes").get<size_t>()));
         for (const auto& step : c.at("steps")) {
             const auto op = step.at("op").get<std::string>();
@@ -602,7 +605,7 @@ void run_protocol_state_machine_spec(const fs::path& path) {
     OW_CHECK(openwatch::MAX_RESULT_QUEUE == limits.at("max_result_queue").get<size_t>());
     OW_CHECK(openwatch::MAX_EVENT_QUEUE == limits.at("max_event_queue").get<size_t>());
     OW_CHECK(openwatch::MAX_OUTBOUND_QUEUE == limits.at("max_outbound_queue").get<size_t>());
-    OW_CHECK(openwatch::ACK_EVERY_RESULTS == limits.at("ack_every_results").get<uint64_t>());
+    OW_CHECK(span::ACK_EVERY_RESULTS == limits.at("ack_every_results").get<uint64_t>());
 
     // Verify HTTP retry statuses.
     for (int s : spec.at("http_retry_statuses").get<std::vector<int>>()) {
@@ -613,7 +616,7 @@ void run_protocol_state_machine_spec(const fs::path& path) {
 }
 
 void test_relay_input_window() {
-    using openwatch::detail::InputWindow;
+    using span::detail::InputWindow;
     InputWindow legacy(json::object());
     OW_CHECK(legacy.reserve(1) == 0 && !legacy.fits(1));
     legacy.acknowledge(1u);
@@ -679,11 +682,12 @@ void test_vp9_source() {
 void test_base_url_precedence() {
     // Run before any worker threads are started and restore the caller's environment.
     std::map<std::string, std::optional<std::string>> saved;
-    for (const auto* name : {"OPENWATCH_BASE_URL", "SPAN03_BASE_URL"}) {
+    for (const auto* name : {"OPENWATCH_BASE_URL", "SPAN03_BASE_URL", "RESPAN_GATEWAY_URL"}) {
         const char* value = std::getenv(name);
         saved[name] = value ? std::optional<std::string>(value) : std::nullopt;
     }
     unsetenv("OPENWATCH_BASE_URL");
+    setenv("RESPAN_GATEWAY_URL", "https://independent.example", 1);
     setenv("SPAN03_BASE_URL", "https://legacy.example", 1);
     OW_CHECK(openwatch::OpenWatchClient("test-key").base_url() == "https://gateway.respan.ai");
     setenv("OPENWATCH_BASE_URL", "  ", 1);
@@ -768,7 +772,7 @@ json run_signal_case_via_filter_engine(const json& c) {
     json filters = json{{watch_name, filter_opts}};
 
     // Construct v2 FilterEngine (validates signal/watch compatibility and filter options!).
-    openwatch::FilterCore engine(questions, filters);
+    span::FilterCore engine(questions, filters);
 
     json defaults = c.contains("defaults") ? c["defaults"] : json::object();
     json observations = c.contains("observations") ? c["observations"] : json::array();
@@ -858,7 +862,7 @@ json run_signal_case_via_filter_engine(const json& c) {
 
     return json{
         {"events", std::move(ev_arr)},
-        {"final", openwatch::FilterInspector::snapshot(engine, watch_name)},
+        {"final", span::FilterInspector::snapshot(engine, watch_name)},
     };
 }
 
@@ -914,7 +918,7 @@ void test_all_signal_specs_autodiscovered_via_v2_engine() {
 // ============================================================================
 
 void test_large_reconnect_window() {
-    using namespace openwatch;
+    using namespace respan::span03;
     for (uint64_t seconds : std::vector<uint64_t>{10'000'000'000ULL, UINT64_MAX}) {
         ReconnectWindow window(seconds);
         ReplayBuffer replay;
@@ -929,8 +933,8 @@ void test_large_reconnect_window() {
 
 void test_outbound_slot_held_during_write() {
     using namespace openwatch;
-    SendLog log;
-    detail::OutboundQueue queue;
+    span::SendLog log;
+    span::detail::OutboundQueue queue;
     std::mutex mutex;
     auto submit = [&](size_t i) {
         const uint8_t data[] = {static_cast<uint8_t>(i >> 8), static_cast<uint8_t>(i)};
@@ -968,7 +972,7 @@ void test_outbound_slot_held_during_write() {
 }
 
 void test_delivery_preserves_endings() {
-    openwatch::detail::DeliveryQueue<int> queue(2, [](const int& item) { return item < 0; });
+    span::detail::DeliveryQueue<int> queue(2, [](const int& item) { return item < 0; });
     // Negative items stand for state endings.
     for (int item : {-1, 1, 2}) queue.push(item);
     OW_CHECK(queue.receive(0) == -1);
@@ -979,7 +983,7 @@ void test_delivery_preserves_endings() {
 }
 
 void test_delivery_drains_before_failure() {
-    openwatch::detail::DeliveryQueue<int> queue(1);
+    span::detail::DeliveryQueue<int> queue(1);
     queue.push(-1);
     queue.push(0);
     queue.push(1);
@@ -1247,7 +1251,7 @@ json make_scenario_config(
 void test_watch_questions() {
     using openwatch::Question;
     const auto points = Question::points("Where?");
-    const auto cfg = openwatch::detail::parse_config(openwatch::detail::watch_config({
+    const auto cfg = span::detail::parse_config(span::detail::watch_config({
         points, Question::boxes("Cars").with_id("q1"), Question::points("Hands", true),
         Question::boxes("People", true), Question::moment("Arrival").with_id("q3"), points
     }));
@@ -1306,7 +1310,7 @@ void test_shared_mock_server_scenarios() {
 
         bool sent = false;
         client.watch_images([&]() -> std::optional<std::vector<uint8_t>> {
-            OW_CHECK(!sent);
+            if (sent) return std::nullopt;
             sent = true;
             return std::vector<uint8_t>{0xff, 0xd8, 0xff};
         }, Question::yes_no("Here?"), first);
@@ -1364,12 +1368,43 @@ void test_shared_mock_server_scenarios() {
         });
         OW_CHECK(count == expected);
     }
+    for (bool fail : {false, true}) {
+        size_t sent = 0, received = 0;
+        bool failed = false;
+        try {
+            client.watch_images([&]() -> std::optional<std::vector<uint8_t>> {
+                if (sent++ == 32) return std::nullopt;
+                return std::vector<uint8_t>{0xff, 0xd8, 0xff};
+            }, "Here?", [&](const auto&) {
+                ++received;
+                if (fail) throw std::logic_error("handler failed");
+                return false;
+            });
+        } catch (const std::logic_error& error) {
+            OW_CHECK(std::string(error.what()) == "handler failed");
+            failed = true;
+        }
+        OW_CHECK(received == 1 && failed == fail);
+    }
+    for (const std::string mode : {"sparse-watch", "silent-watch"}) {
+        size_t sent = 0, received = 0;
+        client.watch_images([&]() -> std::optional<std::vector<uint8_t>> {
+            if (sent == 3) return std::nullopt;
+            ++sent;
+            return std::vector<uint8_t>{0xff, 0xd8, 0xff};
+        }, mode, [&](const auto& row) {
+            OW_CHECK(row.client_seq == 2);
+            ++received;
+            return true;
+        });
+        OW_CHECK(sent == 3);
+        OW_CHECK(received == (mode == "sparse-watch" ? 1u : 0u));
+    }
     {
         const std::vector<std::string> signatures = {"\xff\xd8\xff", "\x89PNG\r\n\x1a\n",
             "RIFF0000WEBP", "GIF89a", "BM", std::string("II*\0",4), "0000ftypavif", "0000ftypheic", "0000ftypmif1"};
         size_t sent = 0, received = 0;
         client.watch_images([&]() -> std::optional<std::vector<uint8_t>> {
-            OW_CHECK(sent == received);
             if (sent == signatures.size()) return std::nullopt;
             const auto& bytes = signatures[sent++];
             return std::vector<uint8_t>(bytes.begin(), bytes.end());
@@ -2650,7 +2685,7 @@ void test_malformed_frame_result_is_rejected() {
                                     R"({"type":"dropped","count":0,"reason":"overload"})",
                                     R"({"type":"dropped","count":1,"reason":false})"}) {
         try {
-            (void)openwatch::detail::parse_message(bad_message);
+            (void)span::detail::parse_message(bad_message);
             OW_CHECK(false);
         } catch (const openwatch::OpenWatchError& e) {
             OW_CHECK(e.code() == openwatch::ErrorCode::Protocol);
@@ -2658,13 +2693,13 @@ void test_malformed_frame_result_is_rejected() {
     }
     auto frame = json::parse(R"({"seq":0,"answers":[{"question":"door","value":{"yes_no":true},"confidence":0.9,"heatmap":[1,1,"AA=="]}]})");
     try {
-        (void)openwatch::detail::parse_result(frame);
+        (void)span::detail::parse_result(frame);
         OW_CHECK(false);
     } catch (const openwatch::OpenWatchError& e) {
         OW_CHECK(e.code() == openwatch::ErrorCode::Protocol);
     }
     frame["answers"][0]["heatmap"] = {{"w",1},{"h",1},{"cells","AA=="}};
-    (void)openwatch::detail::parse_result(frame);
+    (void)span::detail::parse_result(frame);
     openwatch::FilterEngine engine(
         json::array({{{"id", "door"}, {"text", "is the door open?"}, {"type", "yes_no"}}}).dump()
     );
@@ -2691,20 +2726,20 @@ void test_malformed_frame_result_is_rejected() {
 } // namespace
 
 void test_image_reattach_url() {
-    const auto url = openwatch::detail::build_ws_attach_url(
+    const auto url = span::detail::build_ws_attach_url(
         "wss://example.invalid/ws?tag=%2f&ack&to%6Ben=old&tag=x+y&image_base=7&image_elapsed%5fms=50",
         "a+b &", 4, 5, 100);
     OW_CHECK(url == "wss://example.invalid/ws?tag=%2f&tag=x+y&token=a%2Bb%20%26&ack=4&image_base=5&image_elapsed_ms=100");
     // An image stream names its base even when it is 0; a stream with no image omits it.
-    OW_CHECK(openwatch::detail::build_ws_attach_url("wss://example.invalid/ws", "t", 2, 0u, 9)
+    OW_CHECK(span::detail::build_ws_attach_url("wss://example.invalid/ws", "t", 2, 0u, 9)
              == "wss://example.invalid/ws?token=t&ack=2&image_base=0&image_elapsed_ms=9");
-    OW_CHECK(openwatch::detail::build_ws_attach_url("wss://example.invalid/ws", "t", 2)
+    OW_CHECK(span::detail::build_ws_attach_url("wss://example.invalid/ws", "t", 2)
              == "wss://example.invalid/ws?token=t&ack=2");
 }
 
 int main() {
     test_image_reattach_url();
-    using openwatch::round_half_to_even;
+    using span::round_half_to_even;
     OW_CHECK(round_half_to_even(2.5) == 2.0);
     OW_CHECK(round_half_to_even(-3.5) == -4.0);
     OW_CHECK(round_half_to_even(std::nextafter(2.5, 3.0)) == 3.0);
